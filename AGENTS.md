@@ -25,8 +25,9 @@ concepts in `docs/design/` do not override the current system.
 
 ## Ownership and autonomy
 
-Carry the requested work through implementation, focused tests, a running app,
-and a visual review. Drew authorizes routine implementation choices, fixes,
+Carry the requested work through implementation, a running app, and a visual
+review. Add a focused test only for finance math, dates, ownership or other
+logic that can break silently; run the relevant existing tests either way. Drew authorizes routine implementation choices, fixes,
 development-backend updates, and repeated QA in this project without asking for
 confirmation each time. Keep working on independent parts when an external
 service needs the account holder. Preserve unrelated work. Real bank consent,
@@ -35,9 +36,10 @@ authorization covering that specific action; reuse authorization already given.
 
 ## Quality bar
 
-Aim for a complete, polished product, roughly a 9/10 experience. Proactively fix
-nearby usability defects within the requested scope. This includes spacing,
-clear copy, motion, keyboard use, tablet/laptop layouts, and functional accuracy.
+Hold the work you touch to a polished standard (spacing, copy, motion, keyboard
+use, tablet/laptop layouts, accuracy). Fix a usability defect you find in the
+screen you were asked to change; list defects elsewhere in the report instead of
+fixing them.
 Do not equate more features or abstractions with higher quality. Finish and
 verify the current experience before expanding it.
 
@@ -57,8 +59,7 @@ verify the current experience before expanding it.
   padding, overflow, loading, and failures.
 - Use only fictional or authorized QA data for fixtures and saved screenshots.
   Test imports, exports, receipts, and persistence with real browser interactions.
-- Choose meaningful regression tests for finance, dates, ownership, and state
-  changes. Run the relevant checks and repeat them after material fixes. Record
+- Run the relevant existing checks and repeat them after material fixes. Record
   observed results and remaining limits honestly in [verification](docs/verification.md).
 - Research competitors and user feedback when extending the product. Retain
   Marten's calm visual style and adopt improvements that solve a concrete need.
@@ -95,10 +96,11 @@ One product, one vocabulary. Before adding a control, look for the shared one:
 
 ## Tools and references
 
-- Design polish: use the `impeccable` and `frontend-design` skills for
-  redesigns and audits, and the Mobbin MCP (`search_screens`, `search_flows`)
-  to compare against Monarch Money, Origin, Copilot, Simplifi, Quicken, Stripe
-  and similar well-designed products before inventing a pattern.
+- Design polish: for a redesign or a new interface pattern, `impeccable`,
+  `frontend-design` and the Mobbin MCP (`search_screens`, `search_flows`; compare
+  against Monarch Money, Origin, Copilot, Simplifi, Quicken, Stripe) are
+  available for comparison. Small changes reuse the shared components above and
+  need none of them.
 - Verification: drive the running app in the Claude Browser pane (or the
   `agent-browser` CLI) with fictional data at `/demo` or a fictional QA
   account; screenshot both themes and desktop/tablet/phone widths.
