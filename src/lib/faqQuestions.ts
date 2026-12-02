@@ -1,8 +1,10 @@
 export const faqQuestions = [
   {
     question: "Can I choose default charts for reports and cash flow?",
-    answer: "Yes. Choose spending, income and cash-flow defaults in Preferences. Spending and income offer trend bars, pie charts and treemaps; cash flow also offers Sankey. These choices follow your workspace. Saved reports retain their own chart, and temporary chart changes do not replace your defaults.",
-    to: "/settings/preferences#chart-defaults", linkLabel: "Choose default charts",
+    answer:
+      "Yes. Choose spending, income and cash-flow defaults in Preferences. Spending and income offer trend bars, pie charts and treemaps; cash flow also offers Sankey. These choices follow your workspace. Saved reports retain their own chart, and temporary chart changes do not replace your defaults.",
+    to: "/settings/preferences#chart-defaults",
+    linkLabel: "Choose default charts",
   },
   {
     question: "Can I show Marten without showing my balances?",
@@ -138,7 +140,7 @@ export const faqQuestions = [
   {
     question: "How do I reset my password?",
     answer:
-      "Choose Forgot password on the sign-in screen. Marten emails a one-time code to your account’s address. Enter that code and a new password of at least 12 characters. The code expires after 15 minutes. A successful reset signs out your other sessions.",
+      "Choose Forgot password on the sign-in screen. Marten emails a one-time code to your account’s address. Enter that code and a new password of at least 12 characters. The code expires after 15 minutes. A successful reset signs out your other sessions and disconnects any AI apps, access keys, and the browser assistant.",
   },
   {
     question: "Can I plan for retirement and trips each year?",

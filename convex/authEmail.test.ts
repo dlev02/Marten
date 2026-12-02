@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
+import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { exportPKCS8, generateKeyPair } from "jose";
 import {
   afterEach,
@@ -10,7 +11,8 @@ import {
   test,
   vi,
 } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
+import { AGENT_ACCESS_MS, AGENT_IDLE_MS, hashSecret } from "./lib/agentAuth";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -217,4 +219,121 @@ describe("real Password provider reset flow", () => {
       expect(deliveries).toHaveLength(0);
     },
   );
+
+  test("completing a password reset revokes AI grants and access keys, deletes tokens, and disables browser access", async () => {
+    const { t, signUp, request, verify, signIn } = authFixture();
+    rateLimiterTest.register(t);
+    await signUp(alice);
+    const user = await t.run((ctx) => ctx.db.query("users").unique());
+    if (!user) throw new Error("Expected fictional signup user");
+    await t.run((ctx) =>
+      ctx.db.insert("profiles", {
+        userId: user._id,
+        name: "Alice",
+        demo: false,
+        reviewNew: true,
+        allowPending: false,
+        widgets: [],
+      }),
+    );
+    const asUser = t.withIdentity({ subject: user._id });
+    await asUser.mutation(api.agentAccess.setBrowserAccess, {
+      enabled: true,
+      allowEdits: true,
+    });
+    const createdKey = await asUser.action(api.agentAccess.createAccessKey, {
+      name: "Fictional key",
+      allowEdits: true,
+      lifetime: "never",
+    });
+    const keyHash = hashSecret(createdKey.key);
+    const oauthAccessHash = hashSecret("fictional-oauth-access-token");
+    const oauthRefreshHash = hashSecret("fictional-oauth-refresh-token");
+    const oauthGrantId = await t.run(async (ctx) => {
+      const grantId = await ctx.db.insert("agentGrants", {
+        userId: user._id,
+        clientId: "marten-local",
+        clientName: "Fictional AI app",
+        scopes: ["finance:read", "finance:write", "offline_access"],
+        resource: "https://fictional-auth.convex.site/mcp",
+        issuer: "https://fictional-auth.convex.site/agent",
+        createdAt: now,
+        expiresAt: now + AGENT_IDLE_MS,
+        lifetime: "idle",
+        credential: "oauth",
+      });
+      await ctx.db.insert("agentTokens", {
+        grantId,
+        tokenHash: oauthAccessHash,
+        kind: "access",
+        expiresAt: now + AGENT_ACCESS_MS,
+      });
+      await ctx.db.insert("agentTokens", {
+        grantId,
+        tokenHash: oauthRefreshHash,
+        kind: "refresh",
+        expiresAt: now + AGENT_IDLE_MS,
+      });
+      return grantId;
+    });
+
+    // Ordinary sign-in and requesting a reset code must leave AI access intact.
+    expect((await signIn(oldPassword)).tokens?.token !== undefined).toBe(true);
+    await request();
+    expect(
+      await t.query(internal.agentAccess.authenticateMcp, {
+        tokenHash: keyHash,
+        now,
+      }),
+    ).toMatchObject({ grantId: createdKey.id });
+    expect(
+      await t.query(internal.agentAccess.authenticateMcp, {
+        tokenHash: oauthAccessHash,
+        now,
+      }),
+    ).toMatchObject({ grantId: oauthGrantId });
+    expect(await asUser.query(api.agentAccess.browserStatus, {})).toMatchObject(
+      { enabled: true, allowEdits: true },
+    );
+
+    now += 10_000;
+    expect((await verify(deliveries[0].code)).tokens?.token !== undefined).toBe(
+      true,
+    );
+
+    const [oauthGrant, keyGrant, remainingTokens, pref] = await t.run(
+      async (ctx) => [
+        await ctx.db.get(oauthGrantId),
+        await ctx.db.get(createdKey.id),
+        await ctx.db.query("agentTokens").collect(),
+        await ctx.db
+          .query("agentPreferences")
+          .withIndex("by_userId", (q) => q.eq("userId", user._id))
+          .unique(),
+      ],
+    );
+    expect(oauthGrant?.revokedAt).toBe(now);
+    expect(keyGrant?.revokedAt).toBe(now);
+    expect(remainingTokens).toEqual([]);
+    expect(
+      await t.query(internal.agentAccess.authenticateMcp, {
+        tokenHash: keyHash,
+        now,
+      }),
+    ).toBeNull();
+    expect(
+      await t.query(internal.agentAccess.authenticateMcp, {
+        tokenHash: oauthAccessHash,
+        now,
+      }),
+    ).toBeNull();
+    expect(pref).toMatchObject({
+      browserEnabled: false,
+      browserAllowEdits: false,
+      updatedAt: now,
+    });
+    expect(await asUser.query(api.agentAccess.browserStatus, {})).toMatchObject(
+      { enabled: false, allowEdits: false },
+    );
+  });
 });

@@ -80,3 +80,10 @@ malicious app; explicit acknowledgement is friction, not proof of intent.
 
 Process: keep storage-capability, ownership and deletion-race regressions with
 future file features; a safe-looking UUID or upload token is not ownership.
+
+## Follow-up — December 2, 2026
+
+- **SVG logo validation**: `sniffImage` (`convex/lib/merchantImageValidation.ts`) now requires valid UTF-8 without control bytes, rejects non-UTF-8 XML declarations and any processing instruction after the declaration (including `xml-stylesheet`), blocks active/HTML elements regardless of XML namespace prefix (including Unicode prefixes), blocks XHTML/MathML namespaces and additional media/form attributes, and checks decoded numeric entities and CSS escapes for `url(`, `@import`, `javascript:`, `vbscript:` and XHTML/MathML URIs while preserving ordinary passive SVG logos (including Inkscape metadata prefixes).
+- **Media and logo lookup budgets**: Added per-user token buckets in `providerRateLimiter` (`websiteLogoLookup`: 30/hr burst 10, `receiptUpload`: 120/hr burst 30, `merchantLogoUpload`: 30/hr burst 10) enforced via `providerSecurity.reserveMedia` before outbound fetches or `ctx.storage.store` in `merchantLogos.findWebsiteLogo`, `transactions.uploadAttachment` and `settings.uploadMerchantLogo`. Demo guests and sample workspaces remain supported under the same per-user budgets.
+- **Dependency updates**: Updated `react-router`/`react-router-dom`, `cross-spawn` and `minimatch` via non-breaking `npm audit fix`, bumped the scoped `minimatch` override to `^11.0.10`, and added a `ws` `^8.23.1` override. `convex`, `convex-helpers` and `convex-test` stay on their existing versions; `npm audit` reports no findings.
+- **Password reset disconnects AI access**: Completing a password reset now revokes every connected AI app and personal access key for that account, deletes their tokens, and switches off the browser assistant.

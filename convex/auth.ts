@@ -3,6 +3,8 @@ import { Anonymous } from "@convex-dev/auth/providers/Anonymous";
 import { convexAuth } from "@convex-dev/auth/server";
 import { passwordResetEmail } from "./lib/passwordReset";
 import { reserveResetEmail } from "./lib/resetLimits";
+import { revokeAllAgentAccess } from "./agentAccess";
+import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { providerRateLimiter } from "./lib/providerLimits";
 import { ConvexError } from "convex/values";
@@ -26,6 +28,12 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         args.profile.email
       )
         await reserveResetEmail(ctx as MutationCtx, args.profile.email);
+      // Password has no `verify` option today; if email verification is added
+      // later, this condition will also fire there and must be revisited.
+      if (args.type === "verification" && args.provider.id === "password") {
+        const userId = (args.existingUserId ?? args.userId) as Id<"users">;
+        await revokeAllAgentAccess(ctx as MutationCtx, userId);
+      }
     },
   },
   providers: [

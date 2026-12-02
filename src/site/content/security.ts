@@ -17,7 +17,7 @@ export const securityOverview: SiteDocument = {
         },
         {
           type: "p",
-          text: "**Password reset** sends an eight-digit one-time code to your account's email address (when the operator has configured email delivery). The code is valid for 15 minutes, works only for the account it was issued to, and is consumed on use. A successful reset replaces the password and removes your other session records, so devices that were signed in will need to sign in again. Reset requests are limited to one per minute and five per hour per address.",
+          text: "**Password reset** sends an eight-digit one-time code to your account's email address (when the operator has configured email delivery). The code is valid for 15 minutes, works only for the account it was issued to, and is consumed on use. A successful reset replaces the password, removes your other session records so signed-in devices must sign in again, and disconnects any AI apps, access keys, and the browser assistant. Reset requests are limited to one per minute and five per hour per address.",
         },
       ],
     },

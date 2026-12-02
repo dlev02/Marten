@@ -249,6 +249,10 @@ export const setBrowserAccess = userMutation({
     return null;
   },
 });
+const REVOKE_TOKEN_BATCH = 200;
+const REVOKE_GRANT_BATCH = 50;
+const REVOKE_WRITE_BUDGET = 1000;
+
 /** Revocation also deletes the grant's tokens so nothing lingers until expiry. */
 async function revokeGrant(
   ctx: MutationCtx,
@@ -259,8 +263,83 @@ async function revokeGrant(
   const tokens = await ctx.db
     .query("agentTokens")
     .withIndex("by_grantId", (q) => q.eq("grantId", grantId))
-    .take(200);
+    .take(REVOKE_TOKEN_BATCH);
   for (const token of tokens) await ctx.db.delete(token._id);
+  if (tokens.length === REVOKE_TOKEN_BATCH)
+    await ctx.scheduler.runAfter(0, internal.agentAccess.purgeGrantTokens, {
+      grantId,
+    });
+  return tokens.length;
+}
+export const purgeGrantTokens = internalMutation({
+  args: { grantId: v.id("agentGrants") },
+  returns: v.null(),
+  handler: async (ctx, { grantId }) => {
+    const grant = await ctx.db.get(grantId);
+    if (grant && grant.revokedAt === undefined) return null;
+    const tokens = await ctx.db
+      .query("agentTokens")
+      .withIndex("by_grantId", (q) => q.eq("grantId", grantId))
+      .take(REVOKE_TOKEN_BATCH);
+    for (const token of tokens) await ctx.db.delete(token._id);
+    if (tokens.length === REVOKE_TOKEN_BATCH)
+      await ctx.scheduler.runAfter(0, internal.agentAccess.purgeGrantTokens, {
+        grantId,
+      });
+    return null;
+  },
+});
+async function revokeGrantBatch(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  now: number,
+) {
+  const grants = await ctx.db
+    .query("agentGrants")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .filter((q) => q.eq(q.field("revokedAt"), undefined))
+    .take(REVOKE_GRANT_BATCH + 1);
+  const page = grants.slice(0, REVOKE_GRANT_BATCH);
+  let writes = 0;
+  let completed = 0;
+  for (const grant of page) {
+    writes += 1 + (await revokeGrant(ctx, grant._id, now));
+    completed++;
+    if (writes >= REVOKE_WRITE_BUDGET) break;
+  }
+  if (completed < page.length || grants.length > REVOKE_GRANT_BATCH)
+    await ctx.scheduler.runAfter(0, internal.agentAccess.continueRevokeAll, {
+      userId,
+    });
+}
+export const continueRevokeAll = internalMutation({
+  args: { userId: v.id("users") },
+  returns: v.null(),
+  handler: async (ctx, { userId }) => {
+    await revokeGrantBatch(ctx, userId, Date.now());
+    return null;
+  },
+});
+/**
+ * Revokes every unrevoked AI grant and access key for a user and switches off
+ * the browser assistant, scheduling a continuation if any batch bound is hit.
+ */
+export async function revokeAllAgentAccess(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+) {
+  const now = Date.now();
+  const pref = await ctx.db
+    .query("agentPreferences")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .unique();
+  if (pref)
+    await ctx.db.patch(pref._id, {
+      browserEnabled: false,
+      browserAllowEdits: false,
+      updatedAt: now,
+    });
+  await revokeGrantBatch(ctx, userId, now);
 }
 export const revoke = userMutation({
   args: { id: v.id("agentGrants") },
