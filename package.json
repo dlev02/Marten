@@ -83,7 +83,8 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
-    }
+      "minimatch": "^11.0.10"
+    },
+    "ws": "^8.23.1"
   }
 }
