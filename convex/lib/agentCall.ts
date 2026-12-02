@@ -286,6 +286,11 @@ async function setMerchantLogo(
   value: unknown,
 ) {
   const input = agentToolSchemas.set_merchant_logo.parse(value);
+  // Ownership and the logo-lookup budget are checked before any request leaves.
+  await ctx.runMutation(internal.agentAccess.reserveLogoLookup, {
+    auth,
+    merchantId: input.merchantId,
+  });
   const storageId = await ctx.runAction(internal.merchantLogoFetch.store, {
     hostname: input.domain,
   });

@@ -39,6 +39,7 @@ import { agentConfiguration } from "./lib/agentConfig";
 import { BROWSER_ASSISTANT } from "./lib/agentActor";
 import { auditWrite } from "./lib/agentAudit";
 import { agentRateLimiter } from "./lib/agentLimits";
+import { providerRateLimiter } from "./lib/providerLimits";
 import { performAgentCall } from "./lib/agentCall";
 import { readWorkspace } from "./workspace";
 import { listTransactionsForUser } from "./transactions";
@@ -895,6 +896,28 @@ export const reserveCall = internalMutation({
       key: access.grantId ?? access.userId,
     });
     return limited.ok;
+  },
+});
+export const reserveLogoLookup = internalMutation({
+  args: { auth: executionAuth, merchantId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const access = await authorizeExecution(
+      ctx,
+      args.auth,
+      "set_merchant_logo",
+      Date.now(),
+    );
+    const scoped = { ...ctx, userId: access.userId };
+    await owned(scoped, agentId(scoped, "merchants", args.merchantId));
+    const limited = await providerRateLimiter.limit(ctx, "websiteLogoLookup", {
+      key: access.userId,
+    });
+    if (!limited.ok)
+      throw new ConvexError(
+        "Too many logo lookups right now; please try again in a few minutes.",
+      );
+    return null;
   },
 });
 export const read = internalQuery({

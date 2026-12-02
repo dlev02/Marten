@@ -682,7 +682,8 @@ export function agentToolAnnotations(name: AgentToolName, readOnly: boolean) {
     readOnlyHint: readOnly,
     destructiveHint: DESTRUCTIVE.has(name),
     idempotentHint: !NOT_IDEMPOTENT.has(name),
-    openWorldHint: false,
+    // set_merchant_logo is the one tool that reaches a website the assistant names.
+    openWorldHint: name === "set_merchant_logo",
   };
 }
 
