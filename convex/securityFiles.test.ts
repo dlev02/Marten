@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { publicIpv4 } from "./lib/safeWebsiteRequest";
+import { sniffImage } from "./lib/merchantImageValidation";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -172,4 +173,34 @@ test("file capabilities cannot cross owners or survive revocation, migration or 
   ])
     expect(publicIpv4(blocked)).toBe(false);
   expect(publicIpv4("1.1.1.1")).toBe(true);
+});
+
+test("sniffImage rejects namespaced, XHTML, processing-instruction and encoded SVG payloads while keeping ordinary logos", () => {
+  const bytes = (value: string) => new TextEncoder().encode(value);
+  for (const malicious of [
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/2000/svg"><x:script>alert(1)</x:script></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:é="http://www.w3.org/2000/svg"><é:script>alert(1)</é:script></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/2000/svg"><x:foreignObject><form xmlns="http://www.w3.org/1999/xhtml"><input/></form></x:foreignObject></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><meta xmlns="http://www.w3.org/1999/xhtml" http-equiv="refresh" content="0;url=https://evil.example"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><img xmlns="http://www.w3.org/1999/xhtml" srcset="https://evil.example/a.png"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:&#117;rl(https://evil.example/a)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:\\75rl(https://evil.example/a)"/></svg>',
+    '<?xml-stylesheet type="text/xsl" data="x"?><svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    '<?xml version="1.0" encoding="ISO-8859-1"?><svg xmlns="http://www.w3.org/2000/svg"></svg>',
+  ])
+    expect(sniffImage(bytes(malicious))).toBeNull();
+  expect(
+    sniffImage(
+      new Uint8Array([
+        0xff, 0xfe, 0x3c, 0x00, 0x73, 0x00, 0x76, 0x00, 0x67, 0x00, 0x3e, 0x00,
+      ]),
+    ),
+  ).toBeNull();
+  expect(
+    sniffImage(
+      bytes(
+        '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><metadata><rdf:RDF/></metadata><sodipodi:namedview/><path d="M0 0h24v24H0z" fill="#356587"/></svg>',
+      ),
+    ),
+  ).toBe("image/svg+xml");
 });

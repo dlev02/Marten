@@ -37,6 +37,69 @@ export function validateHostname(input: string): string {
   return host;
 }
 
+function decodeSvgValues(svg: string): string {
+  const xmlDecoded = svg.replace(
+    /&#(?:x([0-9a-f]+)|(\d+));/gi,
+    (match, hex: string | undefined, dec: string | undefined) => {
+      const code = hex ? parseInt(hex, 16) : parseInt(dec ?? "", 10);
+      if (code === 0) return "";
+      return Number.isFinite(code) && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    },
+  );
+  return xmlDecoded
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (match, hex: string) => {
+      const code = parseInt(hex, 16);
+      if (code === 0) return "";
+      return Number.isFinite(code) && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/\\([^\n\r\f0-9a-f])/gi, "$1");
+}
+
+function isSafeSvg(bytes: Uint8Array): boolean {
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  for (let index = 0; index < raw.length; index++) {
+    const code = raw.charCodeAt(index);
+    if (code < 0x20 && code !== 9 && code !== 10 && code !== 13) return false;
+  }
+  let svg = raw.trim();
+  const declaration = /^<\?xml\s+([^?>]*)\?>\s*/i.exec(svg);
+  if (declaration) {
+    const encoding = /\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(
+      declaration[1],
+    );
+    if (encoding) {
+      const name = (encoding[1] ?? encoding[2] ?? "").trim().toLowerCase();
+      if (!["utf-8", "utf8", "us-ascii", "ascii"].includes(name)) return false;
+    }
+    svg = svg.slice(declaration[0].length);
+  }
+  // Reject xml-stylesheet and any other processing instruction after the declaration.
+  if (svg.includes("<?")) return false;
+  if (
+    !/^(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(svg) ||
+    !/<\/svg>\s*$/i.test(svg)
+  )
+    return false;
+  if (
+    /<(?:[^\s<>"'/=:]+:)?(?:script|foreignObject|iframe|object|embed|image|use|style|animate\w*|set|handler|meta|link|base|form|input|button|textarea|select|audio|video|source|img|feImage)\b|\bon\w+\s*=|<!ENTITY|<!DOCTYPE|[\s:](?:href|src|srcset|action|formaction|poster|ping)\s*=/i.test(
+      svg,
+    )
+  )
+    return false;
+  const activeValue =
+    /url\s*\(|@import|javascript:|vbscript:|1999\/xhtml|1998\/math\/mathml/i;
+  return !activeValue.test(svg) && !activeValue.test(decodeSvgValues(svg));
+}
+
 /** Content-Type is untrusted. SVGs must also be self-contained passive images. */
 export function sniffImage(bytes: Uint8Array): string | null {
   const starts = (...signature: number[]) =>
@@ -49,14 +112,6 @@ export function sniffImage(bytes: Uint8Array): string | null {
     String.fromCharCode(...bytes.slice(start, end));
   if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
   if (starts(0, 0, 1, 0) && (bytes[4] || bytes[5])) return "image/x-icon";
-  const svg = new TextDecoder().decode(bytes).trim();
-  if (
-    /^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(svg) &&
-    /<\/svg>\s*$/i.test(svg) &&
-    !/<(?:script|foreignObject|iframe|object|embed|image|use|style|animate\w*|set)\b|\bon\w+\s*=|<!ENTITY|<!DOCTYPE|(?:href|src)\s*=|url\s*\(|@import/i.test(
-      svg,
-    )
-  )
-    return "image/svg+xml";
+  if (isSafeSvg(bytes)) return "image/svg+xml";
   return null;
 }
