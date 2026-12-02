@@ -49,4 +49,11 @@ export const providerRateLimiter = new RateLimiter(components.rateLimiter, {
     period: HOUR,
     capacity: 10,
   },
+  dataImport: { kind: "token bucket", rate: 20, period: HOUR, capacity: 5 },
+  profilePhotoUpload: {
+    kind: "token bucket",
+    rate: 20,
+    period: HOUR,
+    capacity: 5,
+  },
 });

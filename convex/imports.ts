@@ -204,6 +204,10 @@ export const upload = httpAction(async (ctx, request) => {
         status: 413,
         headers,
       });
+    await ctx.runMutation(internal.providerSecurity.reserveMedia, {
+      userId,
+      operation: "dataImport",
+    });
     const body = await readBoundedBody(request.body, maxImportBytes);
     let rows: unknown;
     try {

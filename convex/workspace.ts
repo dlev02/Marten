@@ -741,6 +741,10 @@ export const uploadProfilePhoto = userAction({
         (byte, index) => header[index] === byte,
       );
     if (!jpeg && !png) throw new ConvexError("Choose a JPEG or PNG photo.");
+    await ctx.runMutation(internal.providerSecurity.reserveMedia, {
+      userId: ctx.userId,
+      operation: "profilePhotoUpload",
+    });
     // The action creates storage IDs; clients cannot attach someone else's file.
     const storageId = await ctx.storage.store(
       new Blob([bytes], { type: contentType }),

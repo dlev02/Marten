@@ -10,6 +10,7 @@ import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import { userMutation, userQuery, owned, date } from "./lib/access";
 import { seedInvestmentSample } from "./lib/investmentSample";
+import { providerRateLimiter } from "./lib/providerLimits";
 
 const accountFilter = { accountId: v.optional(v.id("accounts")) };
 type Read = QueryCtx & { userId: Id<"users"> };
@@ -270,6 +271,14 @@ export const sync = userMutation({
     if (!user || user.isAnonymous)
       throw new ConvexError(
         "Create an account before syncing a bank. The public demo cannot access real bank data.",
+      );
+    // Shares the per-user budget of every other bank sync.
+    if (
+      !(await providerRateLimiter.limit(ctx, "bankSync", { key: ctx.userId }))
+        .ok
+    )
+      throw new ConvexError(
+        "Too many bank requests. Wait a few minutes and try again.",
       );
     const { selected } = await investmentAccounts(ctx, args.accountId);
     const itemIds = [

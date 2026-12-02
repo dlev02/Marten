@@ -33,6 +33,9 @@ const mediaMessages = {
     "Too many receipt uploads right now; please try again in a few minutes.",
   merchantLogoUpload:
     "Too many logo uploads right now; please try again in a few minutes.",
+  dataImport: "Too many imports right now; please try again in a few minutes.",
+  profilePhotoUpload:
+    "Too many photo uploads right now; please try again in a few minutes.",
 } as const;
 
 export const reserveMedia = internalMutation({
@@ -42,6 +45,8 @@ export const reserveMedia = internalMutation({
       v.literal("websiteLogoLookup"),
       v.literal("receiptUpload"),
       v.literal("merchantLogoUpload"),
+      v.literal("dataImport"),
+      v.literal("profilePhotoUpload"),
     ),
   },
   returns: v.null(),
