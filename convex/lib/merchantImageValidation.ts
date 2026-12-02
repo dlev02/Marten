@@ -49,13 +49,16 @@ function decodeSvgValues(svg: string): string {
     },
   );
   return xmlDecoded
-    .replace(/\\([0-9a-f]{1,6})\s?/gi, (match, hex: string) => {
-      const code = parseInt(hex, 16);
-      if (code === 0) return "";
-      return Number.isFinite(code) && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    })
+    .replace(
+      /\\([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?/gi,
+      (match, hex: string) => {
+        const code = parseInt(hex, 16);
+        if (code === 0) return "";
+        return Number.isFinite(code) && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : match;
+      },
+    )
     .replace(/\\([^\n\r\f0-9a-f])/gi, "$1");
 }
 
