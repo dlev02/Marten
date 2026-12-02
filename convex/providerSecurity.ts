@@ -26,6 +26,33 @@ export const reserve = internalMutation({
     return null;
   },
 });
+const mediaMessages = {
+  websiteLogoLookup:
+    "Too many logo lookups right now; please try again in a few minutes.",
+  receiptUpload:
+    "Too many receipt uploads right now; please try again in a few minutes.",
+  merchantLogoUpload:
+    "Too many logo uploads right now; please try again in a few minutes.",
+} as const;
+
+export const reserveMedia = internalMutation({
+  args: {
+    userId: v.id("users"),
+    operation: v.union(
+      v.literal("websiteLogoLookup"),
+      v.literal("receiptUpload"),
+      v.literal("merchantLogoUpload"),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, { userId, operation }) => {
+    const result = await providerRateLimiter.limit(ctx, operation, {
+      key: userId,
+    });
+    if (!result.ok) throw new ConvexError(mediaMessages[operation]);
+    return null;
+  },
+});
 export const webhookBudget = internalMutation({
   args: { address: v.string() },
   returns: v.boolean(),

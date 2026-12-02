@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
+import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import schema from "./schema";
@@ -26,6 +27,7 @@ const receiptBytes = (type: keyof typeof receiptFiles) =>
 
 async function fixture() {
   const t = convexTest(schema, modules);
+  rateLimiterTest.register(t);
   const seed = await t.run(async (ctx) => {
     async function owner(email: string) {
       const userId = await ctx.db.insert("users", { email });

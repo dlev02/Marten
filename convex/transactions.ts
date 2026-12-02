@@ -948,6 +948,10 @@ export const uploadAttachment = userAction({
         "Choose a JPEG, PNG, WebP, or PDF receipt up to 5 MB.",
       );
     // Header checks reject mislabeled files; they are not a full file sanitizer.
+    await ctx.runMutation(internal.providerSecurity.reserveMedia, {
+      userId: ctx.userId,
+      operation: "receiptUpload",
+    });
     const storageId = await ctx.storage.store(
       new Blob([args.bytes], { type: args.contentType }),
     );

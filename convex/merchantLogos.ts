@@ -4,8 +4,9 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { owned, userAction, userMutation } from "./lib/access";
 import { searchBrandLogos } from "../src/lib/brandLogos";
+import { validateHostname, sniffImage } from "./lib/merchantImageValidation";
 
-export { validateHostname, sniffImage } from "./lib/merchantImageValidation";
+export { validateHostname, sniffImage };
 
 export const registerPreview = internalMutation({
   args: { userId: v.id("users"), storageId: v.id("_storage") },
@@ -43,11 +44,17 @@ export const findWebsiteLogo = userAction({
   handler: async (
     ctx,
     { hostname },
-  ): Promise<{ storageId: Id<"_storage">; url: string }> =>
-    ctx.runAction(internal.merchantLogoFetch.find, {
+  ): Promise<{ storageId: Id<"_storage">; url: string }> => {
+    const clean = validateHostname(hostname);
+    await ctx.runMutation(internal.providerSecurity.reserveMedia, {
       userId: ctx.userId,
-      hostname,
-    }),
+      operation: "websiteLogoLookup",
+    });
+    return await ctx.runAction(internal.merchantLogoFetch.find, {
+      userId: ctx.userId,
+      hostname: clean,
+    });
+  },
 });
 
 /** Association happens only when the user saves the merchant after reviewing its preview. */

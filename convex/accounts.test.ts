@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
+import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { describe, expect, test } from "vitest";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "./_generated/api";
@@ -19,6 +20,7 @@ const accountFields = {
 };
 async function fixture(sample = false) {
   const t = convexTest(schema, modules);
+  rateLimiterTest.register(t);
   const users = await t.run(async (ctx) => ({
     alice: await ctx.db.insert("users", { email: "sample-alice@example.test" }),
     bob: await ctx.db.insert("users", { email: "sample-bob@example.test" }),

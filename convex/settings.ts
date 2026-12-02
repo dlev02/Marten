@@ -729,6 +729,10 @@ export const uploadMerchantLogo = userAction({
       !args.bytes.byteLength
     )
       throw new ConvexError("Choose a JPEG, PNG, or WebP image up to 2 MB.");
+    await ctx.runMutation(internal.providerSecurity.reserveMedia, {
+      userId: ctx.userId,
+      operation: "merchantLogoUpload",
+    });
     const storageId = await ctx.storage.store(
       new Blob([args.bytes], { type: args.contentType }),
     );
