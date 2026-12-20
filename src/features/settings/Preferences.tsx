@@ -15,7 +15,6 @@ import { isDemoSession } from "../../lib/demo";
 import {
   applyFont,
   readFont,
-  transitionAppearance,
   type AppFont,
   applyCategoryIconStyle,
   readCategoryIconStyle,
@@ -160,9 +159,7 @@ export function Preferences() {
             <Select
               aria-label="Appearance theme"
               value={theme ?? "system"}
-              onValueChange={(value) =>
-                transitionAppearance(() => setTheme(value), "theme")
-              }
+              onValueChange={setTheme}
               options={[
                 { value: "system", label: "Match system" },
                 { value: "light", label: "Light" },

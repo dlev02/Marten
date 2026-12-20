@@ -80,7 +80,7 @@ export function Settings({ onAddAccount }: { onAddAccount: () => void }) {
                 element={<Institutions onAddAccount={onAddAccount} />}
               />
               <Route path="preferences" element={<Preferences />} />
-              <Route path="agents" element={<AgentSettings />} />
+              <Route path="agents" element={<AgentSection />} />
               <Route path="faq" element={<FAQ />} />
               <Route path="*" element={<Categories />} />
             </Routes>
@@ -88,5 +88,21 @@ export function Settings({ onAddAccount }: { onAddAccount: () => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function AgentSection() {
+  return (
+    <>
+      <div className="settings-section-header">
+        <div>
+          <h2>AI connections</h2>
+          <p>Use an assistant you already have with your Marten workspace.</p>
+        </div>
+      </div>
+      <Suspense fallback={<Loading />}>
+        <AgentSettings />
+      </Suspense>
+    </>
   );
 }

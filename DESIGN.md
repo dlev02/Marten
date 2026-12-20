@@ -228,6 +228,7 @@ Do not substitute chart cyan for the primary button color.
 
 Use semantic variables in feature CSS, including portaled content. `.dark`
 supplies the app palette; `next-themes` supports light, dark, and system modes.
+The head of `index.html` applies the same saved or system theme before first paint.
 Do not add an independent OS-theme query inside an app component.
 
 ### Financial and categorical color
@@ -534,7 +535,7 @@ than documenting an unused icon export as already implemented.
 | Modal entry / scrim     | 200ms / 180ms                                                                              |
 | Drawer entry            | 240ms, `cubic-bezier(0.2, 0.8, 0.2, 1)`                                                    |
 | Sidebar change          | Explicit action only; 220ms CSS width/margin transition (`cubic-bezier(0.23, 1, 0.32, 1)`) |
-| Theme change            | Explicit action only; 180ms root crossfade                                                 |
+| Theme change            | Apply colors in place without a page snapshot                                               |
 | Changed financial total | `AnimatedMoney`: 420ms cubic ease-out, starting at the previous value                      |
 | Net-worth reveal        | 680ms, `cubic-bezier(0.22, 0.61, 0.36, 1)`, on mount or explicit range change              |
 
@@ -784,8 +785,9 @@ Receipt names in transaction details are download buttons styled like the existi
 - Sidebar and profile menu: collapsing/expanding animates width and content
   margin over 220ms CSS (keeping nav icons on a fixed vertical axis while
   labels fade out, and showing a centered 26px avatar inside a 36px circular
-  hover target when collapsed); theme switches remain on the root view
-  transition crossfade. The profile menu separates **Sign out** / **Exit demo**
+  hover target when collapsed). The profile chevron points up when closed and
+  turns down over 160ms when open. Theme changes keep the page in place.
+  The profile menu separates **Sign out** / **Exit demo**
   with a divider and styles it in `--negative` with a tinted hover.
 - Dashboard lists: **Recent transactions** and **Upcoming recurring** use
   full-bleed rows divided by top hairlines matching each panel header's inset;

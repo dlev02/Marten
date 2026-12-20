@@ -638,6 +638,10 @@ label select {
 }
 .profile-button > svg {
   margin-left: auto;
+  transition: transform 160ms ease-out;
+}
+.profile-button[aria-expanded="false"] > svg {
+  transform: rotate(180deg);
 }
 .profile-menu {
   z-index: 100;
@@ -697,7 +701,8 @@ label select {
   margin-left: 236px;
 }
 .page-content {
-  padding: 29px 28px 50px;
+  --page-top: 29px;
+  padding: var(--page-top) 28px 50px;
   max-width: 1800px;
   margin: 0 auto;
 }
@@ -3171,7 +3176,8 @@ label select {
 }
 @media (min-width: 1650px) {
   .page-content {
-    padding: 34px 38px;
+    --page-top: 34px;
+    padding: var(--page-top) 38px;
   }
   .dashboard-grid {
     gap: 24px;
@@ -3194,7 +3200,8 @@ label select {
 }
 @media (max-width: 1240px) {
   .page-content {
-    padding: 25px 22px;
+    --page-top: 25px;
+    padding: var(--page-top) 22px;
   }
   .dashboard-grid {
     gap: 16px;
@@ -3272,7 +3279,8 @@ label select {
 }
 @media (max-width: 1000px) {
   .page-content {
-    padding: 23px 18px;
+    --page-top: 23px;
+    padding: var(--page-top) 18px;
   }
   .page-header {
     gap: 10px;
@@ -3722,14 +3730,16 @@ body,
   left: 12px;
   top: 10px;
   z-index: 1500;
-  transform: translateY(-150%);
+  clip-path: inset(50%);
+  pointer-events: none;
   padding: 10px 16px;
   border-radius: 7px;
   background: var(--surface);
   border: 1px solid var(--strong-border);
 }
-.skip-link:focus {
-  transform: translateY(0);
+.skip-link:focus-visible {
+  clip-path: none;
+  pointer-events: auto;
 }
 .desktop-sidebar {
   /* Starts below the full-width demo banner so both columns share one top edge. */
@@ -4193,19 +4203,6 @@ body,
   }
 }
 
-/* These snapshots exist only after an explicit theme action. */
-html[data-ui-transition="theme"] * {
-  /* Capture settled colors; the root snapshot supplies the single crossfade. */
-  transition: none !important;
-}
-html[data-ui-transition="theme"]::view-transition-old(root),
-html[data-ui-transition="theme"]::view-transition-new(root) {
-  animation-duration: 180ms;
-  animation-timing-function: ease-out;
-}
-html[data-ui-transition]::view-transition {
-  pointer-events: none;
-}
 .sidebar-collapse {
   position: relative;
   color: var(--muted);
@@ -4214,11 +4211,7 @@ html[data-ui-transition]::view-transition {
   color: var(--text);
 }
 @media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
-  }
+  .profile-button > svg,
   .sidebar-expand > .brand,
   .sidebar-expand > svg {
     transition: none;

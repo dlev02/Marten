@@ -1,3 +1,7 @@
+/* Keep the rail and pane aligned when only one section needs a scrollbar. */
+html:has(.settings-page) {
+  scrollbar-gutter: stable;
+}
 .settings-layout {
   display: grid;
   grid-template-columns: 170px minmax(0, 1fr);
@@ -6,7 +10,7 @@
 }
 .settings-rail {
   position: sticky;
-  top: calc(29px + var(--demo-banner-height, 0px));
+  top: calc(var(--page-top) + var(--demo-banner-height, 0px));
   min-width: 0;
 }
 .settings-rail .page-header {

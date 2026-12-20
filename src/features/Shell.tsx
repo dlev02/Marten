@@ -35,7 +35,6 @@ import { useSidebarLabels } from "../lib/sidebarLabels";
 import * as Popover from "@radix-ui/react-popover";
 import * as Dialog from "@radix-ui/react-dialog";
 import { profileAvatarUrl } from "../lib/profileAvatar";
-import { transitionAppearance } from "../lib/appearance";
 import { useData } from "../lib/data";
 import { Avatar, Loading, IconButton, useTask } from "../components/folio/ui";
 import { Brand } from "./Auth";
@@ -515,10 +514,7 @@ function SidebarContent({
           }
           tooltip={false}
           onClick={() =>
-            transitionAppearance(
-              () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
-              "theme",
-            )
+            setTheme(resolvedTheme === "dark" ? "light" : "dark")
           }
         >
           {resolvedTheme === "dark" ? <Sun size={20} /> : <Moon size={20} />}

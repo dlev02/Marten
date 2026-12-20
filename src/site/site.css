@@ -1132,7 +1132,7 @@
     height: 86px;
   }
 }
-@media (max-width: 760px) {
+@media (max-width: 960px) {
   .site-nav,
   .site-actions .site-button {
     display: none;
@@ -1143,6 +1143,8 @@
   .site[data-menu="open"] .site-mobile-nav {
     display: flex;
   }
+}
+@media (max-width: 760px) {
   .hero-lede {
     max-width: none;
   }

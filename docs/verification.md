@@ -1,5 +1,12 @@
 # Verification record
 
+## December 20 — Theme changes and settings alignment
+
+- In the fictional demo, Safari at 800px showed a 6px rail jump while AI connections loaded. After matching the sticky inset to page padding, the rail and section title stayed at y=82 through Merchants, Rules, Preferences, AI connections and Help & FAQ. Chromium at 1440px held both at y=88.
+- The intermittent skip-link flash was not reproduced before editing. Checked stable positions during theme changes, keyboard access to Skip to content, and the two profile chevron states. Reviewed Chromium layouts at 1440, 820 and 390px.
+- With production preview CSP and app JS bundles blocked, Chromium painted the saved dark canvas (#191917) with an empty React root. Reloading with bundles enabled kept that color. Checked the dark homepage in iPhone and iPad Simulator Safari. The iPad header clipped its last action at 820px, so compact navigation now starts at 960px.
+- Production build, lint and all 423 tests passed.
+
 ## December 20 — Visual polish pass (buttons, tooltips, sidebar motion, modals, settings rows)
 
 - Visually verified the fictional `/demo` workspace in Chromium (`agent-browser`) against the local Vite dev server and development backend (`stoic-narwhal-224`) at `1440×900`, `820×1180`, and `390×844` in both dark and light appearances:

@@ -226,12 +226,6 @@ export function AgentSettings() {
   );
   return (
     <>
-      <div className="settings-section-header">
-        <div>
-          <h2>AI connections</h2>
-          <p>Use an assistant you already have with your Marten workspace.</p>
-        </div>
-      </div>
       {!status.canEnable && (
         <p className="inline-notice agent-notice">
           Sign in to a personal workspace to enable agent access. Demo and
