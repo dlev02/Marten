@@ -57,25 +57,27 @@ export const IconButton = forwardRef<
   ButtonHTMLAttributes<HTMLButtonElement> & {
     label: string;
     children: ReactNode;
+    tooltip?: boolean;
   }
->(function IconButton({ label, children, ...props }, ref) {
+>(function IconButton({ label, children, tooltip = true, ...props }, ref) {
+  const button = (
+    <button
+      ref={ref}
+      type="button"
+      {...props}
+      className={`icon-button ${props.className ?? ""}`}
+      aria-label={label}
+    >
+      {children}
+    </button>
+  );
+  if (!tooltip) return button;
   return (
     <Tooltip.Root>
-      <Tooltip.Trigger asChild>
-        <button
-          ref={ref}
-          type="button"
-          {...props}
-          className={`icon-button ${props.className ?? ""}`}
-          aria-label={label}
-        >
-          {children}
-        </button>
-      </Tooltip.Trigger>
+      <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Content className="tooltip" sideOffset={7}>
           {label}
-          <Tooltip.Arrow />
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
@@ -106,13 +108,12 @@ export function InfoTip({
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content
-            className="tooltip tooltip-wide info-disclosure-content"
+            className="info-popover"
             aria-label={label}
-            sideOffset={7}
+            sideOffset={8}
             collisionPadding={16}
           >
             {text}
-            <Popover.Arrow />
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
@@ -125,9 +126,8 @@ export function InfoTip({
         </button>
       </Tooltip.Trigger>
       <Tooltip.Portal>
-        <Tooltip.Content className="tooltip tooltip-wide" sideOffset={7}>
+        <Tooltip.Content className="info-popover" sideOffset={8}>
           {text}
-          <Tooltip.Arrow />
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
@@ -224,7 +224,7 @@ export function Modal({
           <div className="modal-heading">
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close asChild>
-              <IconButton label="Close">
+              <IconButton label="Close" tooltip={false}>
                 <X size={20} />
               </IconButton>
             </Dialog.Close>

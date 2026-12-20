@@ -274,7 +274,11 @@ function TransactionFields({
         </Button>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <IconButton label="More transaction actions" disabled={!canEdit}>
+            <IconButton
+              label="More transaction actions"
+              tooltip={false}
+              disabled={!canEdit}
+            >
               <MoreHorizontal size={18} />
             </IconButton>
           </DropdownMenu.Trigger>

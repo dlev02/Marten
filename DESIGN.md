@@ -73,6 +73,7 @@ typography:
 rounded:
   control: "6px"
   navigation: "7px"
+  button: "8px"
   select: "8px"
   menu: "10px"
   panel: "11px"
@@ -92,28 +93,28 @@ components:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.accent-ink}"
     typography: "{typography.label}"
-    rounded: "{rounded.control}"
+    rounded: "{rounded.button}"
     padding: "8px 12px"
     height: "36px"
   button-default:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.text}"
     typography: "{typography.label}"
-    rounded: "{rounded.control}"
+    rounded: "{rounded.button}"
     padding: "8px 12px"
     height: "36px"
   button-quiet:
     backgroundColor: "transparent"
     textColor: "{colors.text}"
     typography: "{typography.label}"
-    rounded: "{rounded.control}"
+    rounded: "{rounded.button}"
     padding: "8px 12px"
     height: "36px"
   button-danger:
     backgroundColor: "{colors.negative}"
     textColor: "{colors.negative-ink}"
     typography: "{typography.label}"
-    rounded: "{rounded.control}"
+    rounded: "{rounded.button}"
     padding: "8px 12px"
     height: "36px"
   button-primary-hover:
@@ -367,10 +368,11 @@ without providing the shared equivalent.
 ## Shapes
 
 Rounded rectangles establish a consistent family without making every component
-identical. Existing radii are 6px for buttons/basic inputs, 7px for navigation
-and date/color triggers, 8px for Select and segmented containers, 10px for Select
-menus and mobile panels, 11px for desktop panels and date/color popovers, and
-12px for dialogs. Avatars and status dots are circular. Reuse these components
+identical. Existing radii are 6px for basic inputs, 7px for navigation and
+date/color triggers, 8px for buttons, Select, and segmented containers, 10px for
+Select menus, profile menus, info popovers, and mobile panels, 11px for desktop
+panels and date/color popovers, and 12px for dialogs. Avatars, status dots,
+icon buttons, and info-tip hover rings are circular. Reuse these components
 instead of adding another corner style per feature.
 
 The marten mark and category artwork use clear silhouettes. The original
@@ -410,9 +412,12 @@ ordinary Marten control can bypass its styling and behavior.
 
 ### Buttons, fields, and interaction states
 
-Default buttons are outlined surfaces; primary buttons use the blue action
-pair; quiet buttons remove the border; danger buttons use the negative pair
-and destructive operations require confirmation. The shared mouse button is
+Default buttons use the warm-glass tactile outline surface (`--glass-bg`,
+`--glass-border`, `--glass-shadow`, `backdrop-filter: blur(8px)`, `8px` radius
+matching `Select`); primary buttons use the blue action pair with a subtle top
+highlight; quiet buttons remove the border and surface; danger buttons use the
+negative pair and destructive operations require confirmation. `IconButton`
+and `InfoTip` use circular glassy hover rings. The shared mouse button is
 36px high with 8px × 12px padding, 13px/500 text, and a 7px icon gap. Basic
 inputs use min-height 38px and 8px × 11px padding. Modal fields have additional
 shared sizing rules; reuse those instead of matching a screenshot by hand.
@@ -522,16 +527,16 @@ than documenting an unused icon export as already implemented.
 
 ### Motion
 
-| Interaction             | Existing implementation / design contract                                     |
-| ----------------------- | ----------------------------------------------------------------------------- |
-| Hover/fade              | About 160ms; base CSS currently uses 150ms, Select 140ms                      |
-| Select menu entry       | 120ms ease-out                                                                |
-| Modal entry / scrim     | 200ms / 180ms                                                                 |
-| Drawer entry            | 240ms, `cubic-bezier(0.2, 0.8, 0.2, 1)`                                       |
-| Sidebar change          | Explicit action only; 240ms snapshot transition                               |
-| Theme change            | Explicit action only; 180ms root crossfade                                    |
-| Changed financial total | `AnimatedMoney`: 420ms cubic ease-out, starting at the previous value         |
-| Net-worth reveal        | 680ms, `cubic-bezier(0.22, 0.61, 0.36, 1)`, on mount or explicit range change |
+| Interaction             | Existing implementation / design contract                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| Hover/fade              | About 160ms; base CSS currently uses 150ms, Select 140ms                                   |
+| Select menu entry       | 120ms ease-out                                                                             |
+| Modal entry / scrim     | 200ms / 180ms                                                                              |
+| Drawer entry            | 240ms, `cubic-bezier(0.2, 0.8, 0.2, 1)`                                                    |
+| Sidebar change          | Explicit action only; 220ms CSS width/margin transition (`cubic-bezier(0.23, 1, 0.32, 1)`) |
+| Theme change            | Explicit action only; 180ms root crossfade                                                 |
+| Changed financial total | `AnimatedMoney`: 420ms cubic ease-out, starting at the previous value                      |
+| Net-worth reveal        | 680ms, `cubic-bezier(0.22, 0.61, 0.36, 1)`, on mount or explicit range change              |
 
 The net-worth reveal never replays on resize or live balance updates; compact
 sparklines render immediately. Other financial charts disable Recharts reveal
@@ -653,7 +658,7 @@ Add account leads with parallel SimpleFIN and Lunch Flow service choices. Eligib
 
 Preferences → Default charts uses shared selects for spending, income and cash flow. Saved reports preserve their chart; ordinary chart exploration does not overwrite the workspace default. Sankey is offered for cash flow only.
 
-Use `InfoTip` with `disclosure` for secondary guidance such as PDF limits, chart defaults and connection maintenance. It opens on click or touch, has a 44px target, supports links, and closes with Escape or an outside click. Keep requirements needed to complete a form visible. Leave 16px between connection choices and their scope note. Recharts pointer focus must not draw a chart border; preserve visible keyboard focus and arrow-key navigation.
+Use `InfoTip` with `disclosure` for secondary guidance such as PDF limits, chart defaults and connection maintenance. It opens on click or touch, keeps a 44px touch target around a right-sized 34px/28px button (`::after` inset expansion), supports links, and closes with Escape or an outside click. Both hover and disclosure `InfoTip` notes render in calm elevated surface cards (`.info-popover`, `--popover-bg`/`--popover-border`/`--popover-shadow`) without arrow-border seams, while short single-line tooltips use the elevated dark tokens (`--tooltip-bg`/`--tooltip-ink`/`--tooltip-border`). Keep requirements needed to complete a form visible. Leave 16px between connection choices and their scope note. Recharts pointer focus must not draw a chart border; preserve visible keyboard focus and arrow-key navigation.
 
 Starter categories are included at workspace creation and reset, organized into focused household groups, using the existing CategoryIcon artwork. Categories opens directly with the groups, without a suggestions banner. Bank-account hover rows have 12px horizontal padding and a minimum 44px height; grouped service rows retain their bank-heading indent.
 
@@ -765,3 +770,30 @@ and Linear's authorize screens, in Marten's calm voice:
 ### Security controls, November 5, 2026
 
 Receipt names in transaction details are download buttons styled like the existing attachment links; activation authenticates and downloads the file without exposing a permanent URL. Unverified OAuth consent uses the shared Toggle for an explicit “I started this connection” acknowledgement; the Allow action stays disabled until acknowledged. The complete callback address is available in the existing access-details disclosure. Preserve the warning, focus styles and wrapped addresses at narrow widths.
+
+### Chrome, dashboard, and row-action polish
+
+- Controls and chrome: default buttons and matching file-upload triggers use an
+  `8px` radius (matching `Select`) with the warm-glass outline tokens
+  (`--glass-*`). `IconButton` and `InfoTip` show circular glassy hover rings;
+  self-evident chrome triggers (`Modal` close, sidebar toggle, mobile bar
+  icons, theme toggle, overflow menus) omit tooltips (`tooltip={false}`).
+- Tooltips and popovers: short hover tooltips use dark elevated `--tooltip-*`
+  tokens with no arrows; `InfoTip` explanations (hover and disclosure) render
+  as calm `.info-popover` surface cards using `--popover-*` tokens.
+- Sidebar and profile menu: collapsing/expanding animates width and content
+  margin over 220ms CSS (keeping nav icons on a fixed vertical axis while
+  labels fade out, and showing a centered 26px avatar inside a 36px circular
+  hover target when collapsed); theme switches remain on the root view
+  transition crossfade. The profile menu separates **Sign out** / **Exit demo**
+  with a divider and styles it in `--negative` with a tinted hover.
+- Dashboard lists: **Recent transactions** and **Upcoming recurring** use
+  full-bleed rows divided by top hairlines matching each panel header's inset;
+  **Upcoming recurring** shows the monthly due total inline with the title and
+  links to any overflow count in the footer.
+- Settings and Credit Scores row actions: Merchants, Tags, Rules, Categories,
+  and Credit Scores share a compact labeled **Edit** button
+  (`.settings-edit-button`) with a pencil icon. Secondary Merge and destructive
+  Delete actions live at the start of each edit dialog's action row, and
+  Merchants keeps its transaction count visible as a pill (showing the count
+  plus arrow on narrow phones).

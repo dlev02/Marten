@@ -57,7 +57,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
             reuses them instead of re-reading every row from the database. */}
         <SessionBoundary>
           <ConvexQueryCacheProvider expiration={10 * 60_000}>
-            <Tooltip.Provider delayDuration={350}>
+            <Tooltip.Provider delayDuration={450}>
               <ToastProvider>
                 <RouterProvider router={router} />
               </ToastProvider>

@@ -227,20 +227,14 @@ export function Rules() {
                       />
                       <span>{rule.enabled ? "On" : "Off"}</span>
                     </label>
-                    <IconButton
-                      type="button"
-                      label={`Edit ${rule.name}`}
+                    <Button
+                      className="settings-edit-button"
+                      icon={<Pencil size={13} />}
+                      aria-label={`Edit ${rule.name}`}
                       onClick={() => setEditing(rule)}
                     >
-                      <Pencil size={15} />
-                    </IconButton>
-                    <IconButton
-                      type="button"
-                      label={`Delete ${rule.name}`}
-                      onClick={() => setDeleting(rule)}
-                    >
-                      <Trash2 size={15} />
-                    </IconButton>
+                      Edit
+                    </Button>
                   </SortableItem>
                 );
               })
@@ -270,6 +264,15 @@ export function Rules() {
           key={editing === "new" ? "new" : editing._id}
           rule={editing === "new" ? undefined : editing}
           onClose={() => setEditing(null)}
+          onDelete={
+            editing !== "new"
+              ? () => {
+                  const target = editing;
+                  setEditing(null);
+                  setDeleting(target);
+                }
+              : undefined
+          }
         />
       )}
       <Modal
@@ -348,9 +351,11 @@ function ActionRow({
 function RuleEditor({
   rule,
   onClose,
+  onDelete,
 }: {
   rule?: Doc<"rules">;
   onClose: () => void;
+  onDelete?: () => void;
 }) {
   useAmountsHidden();
   const data = useData(),
@@ -1008,6 +1013,18 @@ function RuleEditor({
           />
         )}
         <div className="settings-dialog-actions">
+          {rule && onDelete && (
+            <Button
+              type="button"
+              tone="quiet"
+              className="settings-dialog-secondary settings-dialog-danger"
+              icon={<Trash2 size={15} />}
+              disabled={task.busy}
+              onClick={onDelete}
+            >
+              Delete rule
+            </Button>
+          )}
           <Button type="button" onClick={onClose} disabled={task.busy}>
             Cancel
           </Button>

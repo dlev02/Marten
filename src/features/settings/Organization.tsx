@@ -23,7 +23,6 @@ import {
   Button,
   Empty,
   Field,
-  IconButton,
   Loading,
   Modal,
   Panel,
@@ -45,8 +44,7 @@ const nameOrder = new Intl.Collator(undefined, { sensitivity: "base" });
 export function Merchants() {
   const data = useData(),
     [search, setSearch] = useState(""),
-    [editing, setEditing] = useState<Merchant | "new" | null>(null),
-    [merging, setMerging] = useState<Merchant | null>(null);
+    [editing, setEditing] = useState<Merchant | "new" | null>(null);
   const query = useDeferredValue(search.trim().toLowerCase());
   const sorted = useMemo(
     () => [...data.merchants].sort((a, b) => nameOrder.compare(a.name, b.name)),
@@ -86,32 +84,34 @@ export function Merchants() {
           visible.map((m) => (
             <div className="settings-merchant-row" key={m._id}>
               <Avatar name={m.name} color={m.color} logo={m.resolvedLogoUrl} />
-              <button
-                className="settings-name-button"
+              <div className="settings-merchant-main">
+                <button
+                  className="settings-name-button"
+                  onClick={() => setEditing(m)}
+                >
+                  {m.name}
+                </button>
+                <Link
+                  className="settings-count-pill"
+                  to={`/transactions?merchant=${m._id}`}
+                  aria-label={`${m.transactionCount.toLocaleString()} ${m.transactionCount === 1 ? "transaction" : "transactions"} for ${m.name}`}
+                >
+                  {m.transactionCount.toLocaleString()}
+                  <span className="settings-count-word">
+                    {" "}
+                    {m.transactionCount === 1 ? "transaction" : "transactions"}
+                  </span>
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </Link>
+              </div>
+              <Button
+                className="settings-edit-button"
+                icon={<Pencil size={13} />}
+                aria-label={`Edit ${m.name}`}
                 onClick={() => setEditing(m)}
               >
-                {m.name}
-              </button>
-              <Link
-                className="settings-count-link"
-                to={`/transactions?merchant=${m._id}`}
-              >
-                {m.transactionCount.toLocaleString()}{" "}
-                {m.transactionCount === 1 ? "transaction" : "transactions"}{" "}
-                <ArrowUpRight size={12} />
-              </Link>
-              <IconButton
-                label={`Edit ${m.name}`}
-                onClick={() => setEditing(m)}
-              >
-                <Pencil size={15} />
-              </IconButton>
-              <IconButton
-                label={`Merge ${m.name}`}
-                onClick={() => setMerging(m)}
-              >
-                <Combine size={16} />
-              </IconButton>
+                Edit
+              </Button>
             </div>
           ))
         ) : (
@@ -137,9 +137,6 @@ export function Merchants() {
           merchant={editing === "new" ? undefined : editing}
           onClose={() => setEditing(null)}
         />
-      )}{" "}
-      {merging && (
-        <MergeMerchant source={merging} onClose={() => setMerging(null)} />
       )}
     </>
   );
@@ -170,7 +167,8 @@ export function MerchantEditor({
       storageId?: Id<"_storage">;
     } | null>(null),
     [filePreview, setFilePreview] = useState<string>(),
-    [dragging, setDragging] = useState(false);
+    [dragging, setDragging] = useState(false),
+    [merging, setMerging] = useState(false);
   // Nested dragenter/dragleave pairs fire for every child; count them so the
   // drop zone only clears when the pointer really leaves the section.
   const dragDepth = useRef(0);
@@ -226,6 +224,14 @@ export function MerchantEditor({
     },
   };
   const logos = searchBrandLogos(logoSearch);
+  if (merchant && merging)
+    return (
+      <MergeMerchant
+        source={merchant}
+        onClose={() => setMerging(false)}
+        onMerged={onClose}
+      />
+    );
   async function findWebsite() {
     setFinding(true);
     setLogoError("");
@@ -463,6 +469,18 @@ export function MerchantEditor({
           </small>
         </section>
         <div className="settings-dialog-actions">
+          {merchant && (
+            <Button
+              type="button"
+              tone="quiet"
+              className="settings-dialog-secondary"
+              icon={<Combine size={15} />}
+              disabled={task.busy || finding}
+              onClick={() => setMerging(true)}
+            >
+              Merge into another merchant
+            </Button>
+          )}
           <Button
             type="button"
             onClick={onClose}
@@ -481,9 +499,11 @@ export function MerchantEditor({
 function MergeMerchant({
   source,
   onClose,
+  onMerged,
 }: {
   source: Merchant;
   onClose: () => void;
+  onMerged?: () => void;
 }) {
   const data = useData(),
     task = useTask(),
@@ -537,7 +557,7 @@ function MergeMerchant({
       )}
       <div className="settings-dialog-actions">
         <Button onClick={onClose} disabled={task.busy}>
-          Cancel
+          {onMerged ? "Back" : "Cancel"}
         </Button>
         <Button
           tone="primary"
@@ -558,7 +578,8 @@ function MergeMerchant({
                 updated += page.updated;
                 setProgress(updated);
               }
-              onClose();
+              if (onMerged) onMerged();
+              else onClose();
             }, "Merchants merged")
           }
         >
@@ -627,18 +648,14 @@ export function TagSettings() {
                     >
                       {tag.name}
                     </button>
-                    <IconButton
-                      label={`Edit ${tag.name}`}
+                    <Button
+                      className="settings-edit-button"
+                      icon={<Pencil size={13} />}
+                      aria-label={`Edit ${tag.name}`}
                       onClick={() => setEditing(tag)}
                     >
-                      <Pencil size={15} />
-                    </IconButton>
-                    <IconButton
-                      label={`Delete ${tag.name}`}
-                      onClick={() => setDeleting(tag)}
-                    >
-                      <Trash2 size={15} />
-                    </IconButton>
+                      Edit
+                    </Button>
                   </SortableItem>
                 );
               })
@@ -662,6 +679,15 @@ export function TagSettings() {
           key={editing === "new" ? "new" : editing._id}
           tag={editing === "new" ? undefined : editing}
           onClose={() => setEditing(null)}
+          onDelete={
+            editing !== "new"
+              ? () => {
+                  const target = editing;
+                  setEditing(null);
+                  setDeleting(target);
+                }
+              : undefined
+          }
         />
       )}
       <Modal
@@ -702,9 +728,11 @@ export function TagSettings() {
 function TagEditor({
   tag,
   onClose,
+  onDelete,
 }: {
   tag?: Doc<"tags">;
   onClose: () => void;
+  onDelete?: () => void;
 }) {
   const data = useData(),
     task = useTask(),
@@ -747,6 +775,18 @@ function TagEditor({
           />
         </Field>
         <div className="settings-dialog-actions">
+          {tag && onDelete && (
+            <Button
+              type="button"
+              tone="quiet"
+              className="settings-dialog-secondary settings-dialog-danger"
+              icon={<Trash2 size={15} />}
+              disabled={task.busy}
+              onClick={onDelete}
+            >
+              Delete tag
+            </Button>
+          )}
           <Button type="button" onClick={onClose}>
             Cancel
           </Button>

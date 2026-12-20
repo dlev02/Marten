@@ -15,8 +15,8 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  LayoutGrid,
   Plus,
-  Settings2,
   WalletCards,
 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -113,18 +113,17 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const change = chart.length > 1 ? networth - chart[0].value : 0;
   const schedules = data.recurring
     .filter((r) => r.active)
-    .flatMap((r) =>
-      recurringDates(r.nextDate, r.frequency, today, to).map((date) => ({
+    .flatMap((r) => {
+      const merchant = data.merchants.find((m) => m._id === r.merchantId);
+      return recurringDates(r.nextDate, r.frequency, today, to).map((date) => ({
         ...r,
         date,
-        name:
-          r.name ??
-          data.merchants.find((m) => m._id === r.merchantId)?.name ??
-          "Recurring transaction",
+        name: r.name ?? merchant?.name ?? "Recurring transaction",
         account: data.accounts.find((a) => a._id === r.accountId)?.name ?? "",
-        color: data.merchants.find((m) => m._id === r.merchantId)?.color,
-      })),
-    )
+        color: merchant?.color,
+        logo: merchant?.resolvedLogoUrl,
+      }));
+    })
     .map((r) => ({ ...r, kind: "schedule" as const }));
   // A card or loan statement is due every month, so it belongs with upcoming items.
   const statements = data.accounts
@@ -154,9 +153,14 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           ? a.minimumCents!
           : (a.statementCents ?? a.minimumCents!),
     }));
-  const upcoming = [...schedules, ...statements]
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(0, 4);
+  const allUpcoming = [...schedules, ...statements].sort((a, b) =>
+    a.date.localeCompare(b.date),
+  );
+  const upcoming = allUpcoming.slice(0, 4);
+  const remainingUpcoming = Math.max(0, allUpcoming.length - upcoming.length);
+  const dueThisMonthCents = allUpcoming
+    .filter((r) => r.kind === "statement" || r.amountCents > 0)
+    .reduce((sum, r) => sum + r.amountCents, 0);
   const widgets = data.profile?.widgets?.length
     ? data.profile.widgets.filter((w) => w in widgetNames)
     : defaultWidgets;
@@ -275,49 +279,61 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
     ),
     recurring: (
       <Panel
-        title="Upcoming recurring"
+        title={
+          <span className="panel-title-inline">
+            Upcoming recurring
+            {dueThisMonthCents > 0 && (
+              <span className="panel-title-meta">
+                {money(dueThisMonthCents)} due this month
+              </span>
+            )}
+          </span>
+        }
         action={
           <Link className="text-link subtle-link" to="/recurring">
             View all <ArrowRight size={14} />
           </Link>
         }
       >
-        {upcoming.length > 0 && (
-          <div className="panel-subtitle">Coming up this month</div>
-        )}
         {upcoming.length ? (
-          upcoming.map((r) => (
-            <button
-              className="recurring-mini-row"
-              key={`${r._id}-${r.date}`}
-              onClick={() => {
-                void navigate("/recurring");
-              }}
-            >
-              <span className="date-tile">
-                <small>{dateLabel(r.date, { month: "short" })}</small>
-                <strong>{Number(r.date.slice(8))}</strong>
-              </span>
-              <Avatar
-                name={
-                  r.kind === "statement"
-                    ? r.name.replace(/ statement$/, "")
-                    : r.name
-                }
-                color={r.color}
-                logo={r.kind === "statement" ? r.logo : undefined}
-              />
-              <span className="row-title">
-                <strong>{r.name}</strong>
-                <small>{r.account}</small>
-              </span>
-              <strong className="amount">
-                {money(Math.abs(r.amountCents))}
-              </strong>
-            </button>
-          ))
-        ) : // The empty state names the window itself, so the subtitle stays hidden.
-        data.recurring.some((r) => r.active) ? (
+          <>
+            {upcoming.map((r) => (
+              <button
+                className="recurring-mini-row"
+                key={`${r._id}-${r.date}`}
+                onClick={() => {
+                  void navigate("/recurring");
+                }}
+              >
+                <span className="date-tile">
+                  <small>{dateLabel(r.date, { month: "short" })}</small>
+                  <strong>{Number(r.date.slice(8))}</strong>
+                </span>
+                <Avatar
+                  name={
+                    r.kind === "statement"
+                      ? r.name.replace(/ statement$/, "")
+                      : r.name
+                  }
+                  color={r.color}
+                  logo={r.logo}
+                />
+                <span className="row-title">
+                  <strong>{r.name}</strong>
+                  <small>{r.account}</small>
+                </span>
+                <strong className="amount">
+                  {money(Math.abs(r.amountCents))}
+                </strong>
+              </button>
+            ))}
+            {remainingUpcoming > 0 && (
+              <Link className="panel-footer-link" to="/recurring">
+                +{remainingUpcoming} more this month
+              </Link>
+            )}
+          </>
+        ) : data.recurring.some((r) => r.active) ? (
           <Empty
             title="Nothing else due this month"
             description="Your next bills and subscriptions will show here as they come due."
@@ -433,7 +449,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
     <>
       <PageHeader title="Dashboard">
         <Button
-          icon={<Settings2 size={16} />}
+          icon={<LayoutGrid size={16} />}
           onClick={() => setCustomize(true)}
         >
           Customize
