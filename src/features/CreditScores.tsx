@@ -7,6 +7,7 @@ import {
   FileUp,
   ExternalLink,
   Gauge,
+  Pencil,
   Plus,
   Trash2,
 } from "lucide-react";
@@ -420,6 +421,8 @@ export function CreditScores() {
                       </td>
                       <td>
                         <Button
+                          className="settings-edit-button"
+                          icon={<Pencil size={13} />}
                           onClick={() => setDraft({ entry })}
                           aria-label={`Edit score ${entry.score} from ${fullDate(entry.date)}`}
                         >

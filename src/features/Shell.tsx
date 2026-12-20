@@ -149,12 +149,7 @@ export function Shell() {
       <aside className="sidebar desktop-sidebar" id="desktop-navigation">
         <SidebarContent
           collapsed={collapsed}
-          onToggle={() =>
-            transitionAppearance(
-              () => setCollapsed((value) => !value),
-              "sidebar",
-            )
-          }
+          onToggle={() => setCollapsed((value) => !value)}
           onClose={() => setMobile(false)}
           onSearch={() => setSearch(true)}
           onFeedback={() => setFeedback(true)}
@@ -164,7 +159,7 @@ export function Shell() {
         <div className="mobile-bar">
           <Dialog.Root open={mobile} onOpenChange={setMobile}>
             <Dialog.Trigger asChild>
-              <IconButton label="Open navigation">
+              <IconButton label="Open navigation" tooltip={false}>
                 <Menu size={21} />
               </IconButton>
             </Dialog.Trigger>
@@ -192,7 +187,11 @@ export function Shell() {
             </Dialog.Portal>
           </Dialog.Root>
           <Brand />
-          <IconButton label="Search" onClick={() => setSearch(true)}>
+          <IconButton
+            label="Search"
+            tooltip={false}
+            onClick={() => setSearch(true)}
+          >
             <Search size={20} />
           </IconButton>
         </div>
@@ -289,6 +288,7 @@ function SidebarBrandRow({
       )}
       <IconButton
         label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        tooltip={false}
         className={`sidebar-collapse ${collapsed ? "sidebar-expand" : ""}`}
         aria-expanded={!collapsed}
         aria-controls="desktop-navigation"
@@ -299,6 +299,7 @@ function SidebarBrandRow({
       </IconButton>
       <IconButton
         label="Close navigation"
+        tooltip={false}
         className="mobile-only"
         onClick={onClose}
       >
@@ -323,7 +324,6 @@ function SidebarHint({
       <Tooltip.Portal>
         <Tooltip.Content className="tooltip" side="right" sideOffset={10}>
           {label}
-          <Tooltip.Arrow />
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
@@ -489,8 +489,10 @@ function SidebarContent({
                   </a>
                 </Popover.Close>
               )}
+              <div className="profile-menu-divider" role="separator" />
               <button
                 type="button"
+                className="profile-menu-danger"
                 onClick={() =>
                   void task.run(() =>
                     isDemoSession()
@@ -511,6 +513,7 @@ function SidebarContent({
               ? "Use light appearance"
               : "Use dark appearance"
           }
+          tooltip={false}
           onClick={() =>
             transitionAppearance(
               () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),

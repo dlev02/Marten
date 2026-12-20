@@ -639,7 +639,7 @@ export function Transactions() {
               </Popover.Root>
               <Popover.Root>
                 <Popover.Trigger asChild>
-                  <IconButton label="Transaction tools">
+                  <IconButton label="Transaction tools" tooltip={false}>
                     <MoreHorizontal size={19} />
                   </IconButton>
                 </Popover.Trigger>

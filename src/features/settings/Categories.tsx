@@ -139,17 +139,19 @@ export function Categories() {
                         <strong>{g.name}</strong>
                         <span className="settings-row-spacer" />
                         <IconButton
-                          label={`Edit ${g.name} group`}
-                          onClick={() => setGroup(g)}
-                        >
-                          <Pencil size={14} />
-                        </IconButton>
-                        <IconButton
                           label={`Add category to ${g.name}`}
                           onClick={() => addCategory(g._id)}
                         >
                           <Plus size={16} />
                         </IconButton>
+                        <Button
+                          className="settings-edit-button"
+                          icon={<Pencil size={13} />}
+                          aria-label={`Edit ${g.name} group`}
+                          onClick={() => setGroup(g)}
+                        >
+                          Edit
+                        </Button>
                       </div>
                       <SortableList
                         ids={categories.map((c) => c._id)}
@@ -195,12 +197,14 @@ export function Categories() {
                                     Disabled
                                   </span>
                                 )}
-                                <IconButton
-                                  label={`Edit ${c.name} category`}
+                                <Button
+                                  className="settings-edit-button"
+                                  icon={<Pencil size={13} />}
+                                  aria-label={`Edit ${c.name} category`}
                                   onClick={() => setCategory(c)}
                                 >
-                                  <Pencil size={14} />
-                                </IconButton>
+                                  Edit
+                                </Button>
                               </SortableItem>
                             );
                           })

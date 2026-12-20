@@ -156,7 +156,9 @@
   width: 18px;
   height: 16px;
   padding: 0;
-  border-radius: 3px;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
 }
 .settings-order-buttons .icon-button:disabled {
   opacity: 0.2;
@@ -235,25 +237,70 @@
 .settings-list {
   overflow: hidden;
 }
+.settings-dialog-danger.f-button.quiet {
+  color: var(--negative) !important;
+}
+@media (hover: hover) {
+  .settings-dialog-danger.f-button.quiet:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--negative) 12%, transparent) !important;
+  }
+}
 .settings-merchant-row,
 .settings-tag-row {
   padding: 13px 18px;
+}
+.settings-merchant-row {
+  padding: 14px 20px;
+  gap: 14px;
+}
+.settings-merchant-row > .avatar {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  font-size: 12px;
+}
+.settings-merchant-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.settings-merchant-main > .settings-name-button {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
 }
 .settings-merchant-row + .settings-merchant-row,
 .settings-tag-row + .settings-tag-row,
 .settings-rule-row + .settings-rule-row {
   border-top: 1px solid var(--border);
 }
-.settings-count-link {
-  display: flex;
+.settings-count-pill {
+  display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--glass-bg);
   color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   text-decoration: none;
+  transition:
+    background-color 150ms,
+    border-color 150ms,
+    color 150ms;
 }
-.settings-count-link:hover {
+.settings-count-pill:hover {
+  background: var(--glass-hover);
+  border-color: var(--glass-border-hover);
   color: var(--text);
 }
 .settings-logo-editor {
@@ -765,10 +812,6 @@
   .settings-rule-enable span {
     display: none;
   }
-  .settings-count-link {
-    max-width: 110px;
-    overflow: hidden;
-  }
 }
 @media (max-width: 760px) {
   .settings-layout {
@@ -813,9 +856,6 @@
   }
   .settings-section-header {
     flex-wrap: wrap;
-  }
-  .settings-count-link {
-    display: none;
   }
   .settings-merchant-row,
   .settings-tag-row,
@@ -871,8 +911,14 @@
     padding-right: 11px;
   }
 }
+@media (max-width: 960px) {
+  .settings-count-word {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .settings-nav-item,
+  .settings-count-pill,
   .merchant-logo-options .settings-file-button,
   .merchant-logo-section .settings-logo-editor {
     transition: none;
@@ -914,19 +960,22 @@
 }
 /* The upload label mirrors the shared outline button so the three logo actions match. */
 .merchant-logo-options .settings-file-button {
-  background: var(--surface);
-  border: 1px solid var(--strong-border);
-  border-radius: 6px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
   color: var(--text);
   font-weight: 500;
-  box-shadow: 0 1px 1px #00000003;
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   transition:
-    background 160ms,
-    border-color 160ms;
+    background-color 150ms,
+    border-color 150ms,
+    box-shadow 150ms;
 }
 .merchant-logo-options .settings-file-button:hover:not(.is-disabled) {
-  background: var(--hover);
-  border-color: var(--muted);
+  background: var(--glass-hover);
+  border-color: var(--glass-border-hover);
 }
 .merchant-logo-options .settings-file-button.is-disabled {
   opacity: 0.5;

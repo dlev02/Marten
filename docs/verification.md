@@ -1,5 +1,17 @@
 # Verification record
 
+## December 20 — Visual polish pass (buttons, tooltips, sidebar motion, modals, settings rows)
+
+- Visually verified the fictional `/demo` workspace in Chromium (`agent-browser`) against the local Vite dev server and development backend (`stoic-narwhal-224`) at `1440×900`, `820×1180`, and `390×844` in both dark and light appearances:
+  - **Sidebar & dark root canvas**: Verified `html` computed background is `rgb(25, 25, 23)` in dark mode (eliminating the `#f6f5f3` flash), smooth `220ms` CSS width/margin collapse/expand with icons anchored on a single vertical axis, no tooltip popup on the collapse/expand chrome button, sleek dark-surface collapsed nav hover labels, and a proportional `26px` collapsed profile avatar.
+  - **Buttons, tooltips, and `InfoTip` popovers**: Verified warm-glass outline buttons (`8px` radius, hairline border, top specular highlight, active press scale), circular glassy hover rings on icon/info buttons, calm dark/light `.info-popover` disclosure cards on Credit scores (`About PDF imports`) and AI connections (`About access keys`), and clean `6px` spacing beside `Import PDF`.
+  - **Profile menu**: Verified the divider and tinted `--negative` hover on Sign out / Exit demo in both dark and light appearances.
+  - **Dashboard**: Verified full-bleed edge-to-edge rows and dividers on `Upcoming recurring` with inline outflow-only due summary (`$167.34 due this month`), `LayoutGrid` icon on `Customize`, and clean wrapping at `390×844`.
+  - **Forecast modal**: Verified `Save a new scenario` renders flush with `.modal-heading` after removing duplicate `.forecast-modal-content` padding and adopting the shared `Field` component.
+  - **Settings & Credit scores rows**: Verified roomier `38px` Merchant rows with clickable transaction-count pills (`13 transactions ↗` on desktop, compact `13 ↗` at `<= 960px` so tablet and phone names stay untruncated), unified labeled `Edit` buttons across Merchants, Tags, Rules, Categories (with group `+` left of `Edit` so every `Edit` button aligns down one vertical column), and Credit scores history, plus nested `Merge into another merchant` inside `MerchantEditor` and `Delete tag` confirmation inside `TagEditor`.
+- Validation: `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), `npm test` (57 files, 423 tests), and `npm run build` all passed after the final edits.
+- Remaining limits: Visual verification ran in Chromium (`agent-browser`) against `/demo`; real macOS/iOS Safari visual playback and signed-in production data were not exercised in this pass.
+
 ## November 5 — Security hardening
 
 - `npm audit`: 0 vulnerabilities (previously 14: five high and nine moderate).
