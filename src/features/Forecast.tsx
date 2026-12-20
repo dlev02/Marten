@@ -15,7 +15,14 @@ import {
   type ForecastInputs,
 } from "../../convex/lib/forecast";
 import { PageHeader } from "../components/folio/PageHeader";
-import { Button, Loading, Modal, Tabs, useTask } from "../components/folio/ui";
+import {
+  Button,
+  Field,
+  Loading,
+  Modal,
+  Tabs,
+  useTask,
+} from "../components/folio/ui";
 import { Select } from "../components/folio/Select";
 import { dateLabel, localDate, message } from "../lib/format";
 import { ForecastAssumptions } from "./forecast/ForecastAssumptions";
@@ -321,20 +328,19 @@ function LongTermForecast({ onAddAccount }: { onAddAccount: () => void }) {
             void savePlan(copying, saveName);
           }}
         >
-          <label htmlFor="forecast-name">Scenario name</label>
-          <input
-            id="forecast-name"
-            className="input"
-            autoFocus
-            maxLength={80}
-            value={saveName}
-            onChange={(event) => setSaveName(event.target.value)}
-            placeholder="Retire at 65, with two trips each year"
-          />
-          <p className="plan-note">
-            Saves the starting funds and every assumption so you can return to
-            the same plan.
-          </p>
+          <Field
+            label="Scenario name"
+            hint="Saves the starting funds and every assumption so you can return to the same plan."
+          >
+            <input
+              id="forecast-name"
+              autoFocus
+              maxLength={80}
+              value={saveName}
+              onChange={(event) => setSaveName(event.target.value)}
+              placeholder="Retire at 65, with two trips each year"
+            />
+          </Field>
           <div className="modal-actions">
             <Button onClick={() => setSaving(false)} disabled={busy}>
               Cancel

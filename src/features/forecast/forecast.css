@@ -575,25 +575,10 @@
   color: var(--muted);
   margin-top: 8px;
 }
-.forecast-modal-content {
-  padding: 0 24px 24px;
-}
-.forecast-modal-content > label {
-  font-weight: 500;
-  display: block;
-  margin-bottom: 8px;
-}
-.forecast-modal-content > input {
-  display: block;
-  width: 100%;
-  padding: 11px 12px;
-  border: 1px solid var(--strong-border);
-  border-radius: 7px;
-  background: var(--panel);
-  color: var(--text);
-}
-.forecast-modal-content > .plan-note {
-  margin-top: 12px;
+.forecast-modal-content > p {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
 }
 .forecast-baseline > p {
   margin-bottom: 20px;
@@ -774,9 +759,6 @@
   }
   .forecast-footer-actions {
     flex-wrap: wrap;
-  }
-  .forecast-modal-content {
-    padding: 0 20px 20px;
   }
   .forecast-warning {
     align-items: flex-start;
