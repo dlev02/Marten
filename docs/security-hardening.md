@@ -90,3 +90,10 @@ future file features; a safe-looking UUID or upload token is not ownership.
 - **SVG CSS escapes split by CRLF**: `decodeSvgValues` now treats `\r\n` after a CSS hex escape as one terminator, as browsers do, so `u\72<CRLF>l(` is caught as `url(`.
 - **More per-user budgets**: `dataImport` (20/hr burst 5, checked in `POST /imports/upload` before the body is read) and `profilePhotoUpload` (20/hr burst 5, `workspace.uploadProfilePhoto`) go through `reserveMedia`; `investments.sync` now spends the shared `bankSync` budget like `plaid.sync` and `simplefin.sync`.
 - **AI logo tool**: `set_merchant_logo` checks merchant ownership and spends the `websiteLogoLookup` budget (`agentAccess.reserveLogoLookup`) before any outbound request, and is the one MCP tool annotated `openWorldHint: true`, so clients that confirm outside network access ask first.
+
+## December 21 — Convex dependency patches
+
+Pin `@convex-dev/auth` at `0.0.100` and review future patch releases explicitly.
+The lockfile uses `convex-helpers` 0.1.140 and `convex` 1.52.0 with the existing
+`ws` override. After merging, deploy the Convex backend with authorization
+to apply the server-side changes.

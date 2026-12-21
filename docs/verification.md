@@ -1,5 +1,10 @@
 # Verification record
 
+## December 21 — Convex dependency patches
+
+- A clean install resolved a single `ws` at 8.23.1. Both router packages remained on 7.18.7. `npm audit --omit=dev` found zero vulnerabilities.
+- Typecheck, lint, all 423 tests across 57 files and the production build passed locally. No backend deployment or live authentication check was performed.
+
 ## December 20 — Theme changes and settings alignment
 
 - In the fictional demo, Safari at 800px showed a 6px rail jump while AI connections loaded. After matching the sticky inset to page padding, the rail and section title stayed at y=82 through Merchants, Rules, Preferences, AI connections and Help & FAQ. Chromium at 1440px held both at y=88.
