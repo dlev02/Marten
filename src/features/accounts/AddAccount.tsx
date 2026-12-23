@@ -1,5 +1,6 @@
 import { AmountInput } from "../../components/folio/AmountInput";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAction, useMutation, useQuery } from "../../lib/convex";
 import {
   ArrowLeft,
@@ -51,10 +52,30 @@ export function AddAccount({
   const verifyEmail = useAction(api.reminderDelivery.verifyEmail);
   const [tab, setTab] = useState("connect"),
     [mode, setMode] = useState<"transactions" | "investments">("transactions");
+  // AddAccount stays mounted in Shell; reset per-connection choices on close
+  // so a previous bank's mode or history cutoff does not leak into the next.
+  useEffect(() => {
+    if (open) return;
+    setBridge(null);
+    setPlaidOpen(false);
+    setImportFromDate(undefined);
+    setVerificationSent(false);
+    setVerificationCode("");
+    setTab("connect");
+    setMode("transactions");
+  }, [open]);
+  const standalonePwa =
+    typeof window !== "undefined" &&
+    (window.matchMedia?.("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true);
   const data = useData(),
     status = useQuery(api.plaid.status, open ? {} : "skip"),
     createToken = useAction(api.plaid.createLinkToken),
     { busy, run } = useTask();
+  const activePlaid = data.institutions.filter(
+    (item) => item.status !== "disconnected",
+  );
+  const showVerificationForm = verificationSent || !!status?.verificationPending;
   const importedHistory = useQuery(
     api.transactions.importedHistory,
     open ? {} : "skip",
@@ -213,11 +234,11 @@ export function AddAccount({
                     }, "Verification code sent to your sign-in email.")
                   }
                 >
-                  {verificationSent
+                  {showVerificationForm
                     ? "Send a new code"
                     : "Send verification code"}
                 </Button>
-                {verificationSent && (
+                {showVerificationForm && (
                   <form
                     onSubmit={(event) => {
                       event.preventDefault();
@@ -258,6 +279,28 @@ export function AddAccount({
             )}
             {plaidOpen && !plaidRestricted && status?.configured && (
               <div className="plaid-product-choice">
+                {standalonePwa && (
+                  <div className="account-notice">
+                    For the smoothest bank sign-in on iPhone or iPad, connect
+                    banks in Safari rather than the Home Screen app so bank
+                    OAuth can return directly to Marten.
+                  </div>
+                )}
+                {activePlaid.length > 0 && (
+                  <div className="account-notice">
+                    Already connected:{" "}
+                    {activePlaid.map((item) => item.institution).join(", ")}. To
+                    repair or add accounts at a connected bank, use Reconnect in{" "}
+                    <Link
+                      className="text-link"
+                      to="/settings/institutions"
+                      onClick={onClose}
+                    >
+                      Institutions
+                    </Link>{" "}
+                    instead of adding it again.
+                  </div>
+                )}
                 <Field label="What would you like to connect?">
                   <Picker
                     label="Plaid account connection"

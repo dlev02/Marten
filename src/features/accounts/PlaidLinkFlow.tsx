@@ -41,7 +41,7 @@ function readSession(userId: string): Session {
 // Mount once inside the authenticated Shell, including at the OAuth callback URL.
 // Both new connections and update mode use the same persisted Link session.
 export function PlaidLinkFlow() {
-  const { profile } = useData(),
+  const { profile, institutions } = useData(),
     userId = profile?.userId ?? "";
   const navigate = useNavigate(),
     toast = useToast();
@@ -128,6 +128,23 @@ export function PlaidLinkFlow() {
             throw new Error(
               "No connection token was returned. Please try again.",
             );
+          // Check Link metadata before exchanging so an accidental duplicate
+          // does not permanently spend a Plaid Trial connection slot.
+          const selectedId = metadata.institution?.institution_id;
+          const duplicate = selectedId
+            ? institutions.find(
+                (item) =>
+                  item.status !== "disconnected" &&
+                  item.institutionId === selectedId,
+              )
+            : undefined;
+          if (duplicate) {
+            toast(
+              `${duplicate.institution} is already connected. Use Reconnect in Settings → Institutions instead of adding it again.`,
+              true,
+            );
+            return;
+          }
           await exchange({
             publicToken,
             ...(flow.importFromDate
@@ -146,7 +163,7 @@ export function PlaidLinkFlow() {
         toast(message(error), true);
       }
     },
-    [session.flow, clear, sync, exchange, toast],
+    [session.flow, clear, sync, exchange, institutions, toast],
   );
   const exit = useCallback(
     (error?: string) => {

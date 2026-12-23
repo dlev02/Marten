@@ -17,7 +17,6 @@ import {
   normalizeAccount,
   normalizeTransaction,
   bankCents,
-  plaidAllowedFor,
   plaidAccessFor,
   type PlaidAccount,
   type PlaidItem,
@@ -47,26 +46,38 @@ export const status = userQuery({
     // True when PLAID_ALLOWED_EMAILS is set and excludes the signed-in user.
     restricted: v.boolean(),
     verificationRequired: v.boolean(),
+    verificationPending: v.boolean(),
     items: v.array(safeItem),
   }),
   handler: async (ctx) => {
     const config = configuration();
-    const user = await ctx.db.get(ctx.userId);
-    const restricted = !plaidAllowedFor(
-      user?.email,
-      user?.emailVerificationTime,
-    );
-    const items = await ctx.db
-      .query("plaidItems")
-      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-      .take(100);
+    const [user, verification, items] = await Promise.all([
+      ctx.db.get(ctx.userId),
+      ctx.db
+        .query("reminderEmailVerifications")
+        .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+        .unique(),
+      ctx.db
+        .query("plaidItems")
+        .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+        .take(100),
+    ]);
+    const access = plaidAccessFor(user?.email, user?.emailVerificationTime);
+    const restricted = access !== "allowed";
+    const verificationRequired =
+      config.configured && access === "verification-required";
+    const verificationPending =
+      verificationRequired &&
+      !!verification &&
+      verification.purpose === "plaid" &&
+      verification.email === user?.email &&
+      verification.expiresAt > Date.now() &&
+      verification.attempts < 5;
     return {
       ...config,
       configured: config.configured && !restricted,
-      verificationRequired:
-        config.configured &&
-        plaidAccessFor(user?.email, user?.emailVerificationTime) ===
-          "verification-required",
+      verificationRequired,
+      verificationPending,
       restricted,
       items: items.map(
         ({ _id, institution, status, error, syncedAt, products }) => ({

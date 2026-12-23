@@ -47,9 +47,14 @@ export default function App() {
 }
 function AppContent() {
   const { isAuthenticated, isLoading } = useConvexAuth();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  // Plaid OAuth can return to the root redirect URI (`/?oauth_state_id=...`).
+  // Route that callback into the app shell so PlaidLinkFlow can resume Link
+  // instead of rendering the public marketing page.
+  const plaidOAuthReturn =
+    pathname === "/" && new URLSearchParams(search).has("oauth_state_id");
   // The marketing and policy pages render for everyone, signed in or not.
-  if (publicPaths.has(pathname))
+  if (publicPaths.has(pathname) && !plaidOAuthReturn)
     return (
       <Suspense fallback={<Loading full />}>
         <Site />
