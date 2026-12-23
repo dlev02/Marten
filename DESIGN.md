@@ -223,6 +223,7 @@ Do not substitute chart cyan for the primary button color.
 | `--border`             | `border` / `dark-border`               | Quiet structural edges and dividers                |
 | `--strong-border`      | `strong-border` / `dark-strong-border` | Interactive control boundaries                     |
 | `--hover`              | `hover` / `dark-hover`                 | Control hover surfaces                             |
+| `--menu-hover`         | `#ebe8e3` / `#3c3c36`                  | Hover and highlight state inside elevated menus    |
 | `--selected`           | `selected` / `dark-selected`           | Sidebar/list selection and shared navigation hover |
 | `--avatar`             | `avatar` / `dark-avatar`               | Fallback identity backgrounds                      |
 
@@ -659,7 +660,7 @@ Add account leads with parallel SimpleFIN and Lunch Flow service choices. Eligib
 
 Preferences → Default charts uses shared selects for spending, income and cash flow. Saved reports preserve their chart; ordinary chart exploration does not overwrite the workspace default. Sankey is offered for cash flow only.
 
-Use `InfoTip` with `disclosure` for secondary guidance such as PDF limits, chart defaults and connection maintenance. It opens on click or touch, keeps a 44px touch target around a right-sized 34px/28px button (`::after` inset expansion), supports links, and closes with Escape or an outside click. Both hover and disclosure `InfoTip` notes render in calm elevated surface cards (`.info-popover`, `--popover-bg`/`--popover-border`/`--popover-shadow`) without arrow-border seams, while short single-line tooltips use the elevated dark tokens (`--tooltip-bg`/`--tooltip-ink`/`--tooltip-border`). Keep requirements needed to complete a form visible. Leave 16px between connection choices and their scope note. Recharts pointer focus must not draw a chart border; preserve visible keyboard focus and arrow-key navigation.
+Use `InfoTip` for secondary guidance such as PDF limits, chart defaults, report rules, and connection maintenance. Every `InfoTip` opens a touch-friendly Popover on click or tap, keeps a 44px touch target (`::after` inset expansion), supports links, and closes with Escape or an outside tap. Pass `disclosure` for standard-size form/heading buttons; omit it for compact inline badges. Notes render in calm elevated surface cards (`.info-popover`, `--popover-bg`/`--popover-border`/`--popover-shadow`) without arrow-border seams, while short single-line tooltips use the elevated dark tokens (`--tooltip-bg`/`--tooltip-ink`/`--tooltip-border`). Keep requirements needed to complete a form visible. Leave 16px between connection choices and their scope note. Recharts pointer focus must not draw a chart border; preserve visible keyboard focus and arrow-key navigation.
 
 Starter categories are included at workspace creation and reset, organized into focused household groups, using the existing CategoryIcon artwork. Categories opens directly with the groups, without a suggestions banner. Bank-account hover rows have 12px horizontal padding and a minimum 44px height; grouped service rows retain their bank-heading indent.
 

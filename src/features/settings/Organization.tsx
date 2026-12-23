@@ -57,7 +57,11 @@ export function Merchants() {
         : sorted,
     [sorted, query],
   );
-  const { visible, hasMore, sentinel } = useProgressiveList(merchants);
+  const { visible, hasMore, sentinel } = useProgressiveList(
+    merchants,
+    100,
+    query,
+  );
   return (
     <>
       <div className="settings-section-header">

@@ -84,7 +84,7 @@ export const IconButton = forwardRef<
   );
 });
 IconButton.displayName = "IconButton";
-/** Use disclosure for help that needs to stay open on click or touch. */
+/** Popover-based help so every info tip works with touch on iPad and keyboard on desktop. */
 export function InfoTip({
   label,
   text,
@@ -94,43 +94,28 @@ export function InfoTip({
   text: ReactNode;
   disclosure?: boolean;
 }) {
-  if (disclosure)
-    return (
-      <Popover.Root>
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className="info-tip info-disclosure"
-            aria-label={label}
-          >
-            <Info size={16} aria-hidden="true" />
-          </button>
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content
-            className="info-popover"
-            aria-label={label}
-            sideOffset={8}
-            collisionPadding={16}
-          >
-            {text}
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
-    );
   return (
-    <Tooltip.Root>
-      <Tooltip.Trigger asChild>
-        <button type="button" className="info-tip" aria-label={label}>
-          <Info size={13} aria-hidden="true" />
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className={`info-tip info-disclosure${disclosure ? "" : " info-tip-compact"}`}
+          aria-label={label}
+        >
+          <Info size={disclosure ? 16 : 13} aria-hidden="true" />
         </button>
-      </Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content className="info-popover" sideOffset={8}>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          className="info-popover"
+          aria-label={label}
+          sideOffset={8}
+          collisionPadding={16}
+        >
           {text}
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 export function Panel({
@@ -207,6 +192,11 @@ export function Modal({
             const content = event.target;
             if (!(content instanceof HTMLElement)) return;
             event.preventDefault();
+            // Avoid popping up the virtual keyboard on touch devices when opening an editor.
+            if (window.matchMedia?.("(pointer: coarse)").matches) {
+              content.focus({ preventScroll: true });
+              return;
+            }
             const firstInput = Array.from(
               content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
                 'input:not([type="hidden"]):not([type="file"]):not([disabled]), textarea:not([disabled])',
@@ -330,6 +320,10 @@ export function Picker({
           sideOffset={5}
           collisionPadding={12}
           collisionBoundary={portalContainer}
+          onOpenAutoFocus={(event) => {
+            if (window.matchMedia?.("(pointer: coarse)").matches)
+              event.preventDefault();
+          }}
           onKeyDown={(event) => {
             if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
               return;

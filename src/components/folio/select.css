@@ -81,7 +81,7 @@
   user-select: none;
 }
 .folio-select-option[data-highlighted] {
-  background: var(--hover);
+  background: var(--menu-hover);
 }
 .folio-select-option[data-state="checked"] {
   color: var(--text);

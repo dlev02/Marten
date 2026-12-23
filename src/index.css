@@ -18,6 +18,7 @@
   --strong-border: #d4d0ca;
   --hover: #f5f3f0;
   --selected: #ebe8e3;
+  --menu-hover: #ebe8e3;
   --accent: #356587;
   --accent-ink: #fff;
   --accent-hover: #295472;
@@ -66,6 +67,7 @@
   --strong-border: #54544e;
   --hover: #2c2c28;
   --selected: #363630;
+  --menu-hover: #3c3c36;
   --accent: #83b8d5;
   --accent-ink: #152b3b;
   --accent-hover: #a2cee6;
@@ -202,6 +204,15 @@ input::placeholder,
 textarea::placeholder {
   color: var(--muted);
   opacity: 0.8;
+}
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:autofill {
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  box-shadow: 0 0 0 1000px var(--surface) inset;
+  transition: background-color 9999s ease-out 0s;
 }
 textarea {
   resize: vertical;
@@ -342,9 +353,11 @@ label select {
     0 1px 2px rgba(0, 0, 0, 0.14),
     inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
 }
-.f-button.primary:hover:not(:disabled) {
-  background: var(--accent-hover) !important;
-  border-color: var(--accent-hover) !important;
+@media (hover: hover) {
+  .f-button.primary:hover:not(:disabled) {
+    background: var(--accent-hover) !important;
+    border-color: var(--accent-hover) !important;
+  }
 }
 .f-button.quiet {
   border-color: transparent !important;
@@ -367,13 +380,15 @@ label select {
     0 1px 2px rgba(0, 0, 0, 0.14),
     inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
 }
-.f-button.danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--negative) 86%, var(--text)) !important;
-  border-color: color-mix(
-    in oklab,
-    var(--negative) 86%,
-    var(--text)
-  ) !important;
+@media (hover: hover) {
+  .f-button.danger:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--negative) 86%, var(--text)) !important;
+    border-color: color-mix(
+      in oklab,
+      var(--negative) 86%,
+      var(--text)
+    ) !important;
+  }
 }
 .settings-edit-button.f-button {
   height: 32px !important;
@@ -383,8 +398,8 @@ label select {
 }
 @media (pointer: coarse) {
   .settings-edit-button.f-button {
-    height: 38px !important;
-    min-height: 38px;
+    height: 44px !important;
+    min-height: 44px !important;
   }
 }
 .icon-button {
@@ -493,6 +508,13 @@ label select {
   position: absolute;
   inset: -6px;
   border-radius: 999px;
+}
+.info-tip.info-disclosure.info-tip-compact {
+  width: 24px;
+  height: 24px;
+}
+.info-tip.info-disclosure.info-tip-compact::after {
+  inset: -10px;
 }
 .panel-header h2 > .info-tip.info-disclosure,
 .credit-table-heading h2 > .info-tip.info-disclosure,
@@ -666,9 +688,15 @@ label select {
   font-size: 13px;
   width: 100%;
 }
-.profile-menu button:hover,
-.profile-menu a:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .profile-menu button:hover,
+  .profile-menu a:hover {
+    background: var(--menu-hover);
+  }
+}
+.profile-menu button:focus-visible,
+.profile-menu a:focus-visible {
+  background: var(--menu-hover);
 }
 .profile-menu-divider {
   height: 1px;
@@ -678,7 +706,12 @@ label select {
 .profile-menu button.profile-menu-danger {
   color: var(--negative);
 }
-.profile-menu button.profile-menu-danger:hover,
+@media (hover: hover) {
+  .profile-menu button.profile-menu-danger:hover {
+    background: color-mix(in srgb, var(--negative) 15%, transparent);
+    color: var(--negative);
+  }
+}
 .profile-menu button.profile-menu-danger:focus-visible {
   background: color-mix(in srgb, var(--negative) 15%, transparent);
   color: var(--negative);
@@ -1695,9 +1728,13 @@ label select {
   line-height: 18px;
   text-align: left;
 }
-.picker-option:hover,
+@media (hover: hover) {
+  .picker-option:hover {
+    background: var(--menu-hover);
+  }
+}
 .picker-option:focus-visible {
-  background: var(--hover);
+  background: var(--menu-hover);
 }
 .picker-option > .picker-label {
   flex: 1;
@@ -1847,8 +1884,13 @@ label select {
   text-align: left;
   font-size: 14px;
 }
-.global-results > button:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .global-results > button:hover {
+    background: var(--menu-hover);
+  }
+}
+.global-results > button:focus-visible {
+  background: var(--menu-hover);
 }
 .global-results > button > span {
   flex: 1;
@@ -2084,9 +2126,14 @@ label select {
   text-align: left;
   font-size: 12px;
 }
-.date-range-presets button:hover,
-.date-range-presets button[aria-pressed="true"] {
-  background: var(--hover);
+@media (hover: hover) {
+  .date-range-presets button:hover {
+    background: var(--menu-hover);
+  }
+}
+.date-range-presets button[aria-pressed="true"],
+.date-range-presets button:focus-visible {
+  background: var(--menu-hover);
 }
 .date-range-presets button[aria-pressed="true"] {
   border-color: var(--accent);
@@ -2120,9 +2167,15 @@ label select {
   text-align: left;
   font-weight: 400;
 }
-.small-menu button:hover,
-.small-menu label:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .small-menu button:hover,
+  .small-menu label:hover {
+    background: var(--menu-hover);
+  }
+}
+.small-menu button:focus-visible,
+.small-menu label:focus-visible {
+  background: var(--menu-hover);
 }
 .transaction-list-header {
   display: flex;
@@ -2211,9 +2264,10 @@ label select {
 .transactions-table tbody tr {
   cursor: pointer;
 }
-.transactions-table tbody tr:hover:not(.date-group),
-.transactions-table tbody tr.selected {
-  background: var(--hover);
+@media (hover: hover) {
+  .transactions-table tbody tr:hover:not(.date-group) {
+    background: var(--hover);
+  }
 }
 .transactions-table tbody tr.selected {
   background: color-mix(in srgb, var(--blue) 9%, var(--surface));
@@ -2278,12 +2332,19 @@ label select {
 .transactions-table .inline-picker > svg {
   opacity: 0;
 }
-.transactions-table .inline-picker:hover {
-  border-color: var(--strong-border);
-  background: var(--surface);
+@media (hover: none), (pointer: coarse) {
+  .transactions-table .inline-picker > svg {
+    opacity: 0.7;
+  }
 }
-.transactions-table .inline-picker:hover > svg {
-  opacity: 1;
+@media (hover: hover) {
+  .transactions-table .inline-picker:hover {
+    border-color: var(--strong-border);
+    background: var(--surface);
+  }
+  .transactions-table .inline-picker:hover > svg {
+    opacity: 1;
+  }
 }
 .transactions-table .inline-picker:focus-visible > svg {
   opacity: 1;
@@ -2755,7 +2816,7 @@ label select {
   color: var(--muted);
 }
 .auth-page {
-  min-height: 100dvh;
+  min-height: 100svh;
   display: flex;
   align-items: center;
   flex-direction: column;
@@ -3587,8 +3648,13 @@ label select {
   .transactions-table .end-cell {
     display: none;
   }
-  .transactions-table tr:hover td.amount {
-    background: var(--hover);
+  @media (hover: hover) {
+    .transactions-table tr:hover td.amount {
+      background: var(--hover);
+    }
+  }
+  .transactions-table tr.selected td.amount {
+    background: color-mix(in srgb, var(--blue) 9%, var(--surface));
   }
   .drawer {
     width: 100%;
@@ -4269,19 +4335,73 @@ body,
 }
 
 .transaction-more-menu button[data-highlighted] {
-  background: var(--selected);
+  background: var(--menu-hover);
   outline: none;
 }
 .transaction-more-menu .transaction-delete-action {
   color: var(--negative);
 }
-.transaction-more-menu .transaction-delete-action:hover,
+@media (hover: hover) {
+  .transaction-more-menu .transaction-delete-action:hover {
+    background: color-mix(in srgb, var(--negative) 15%, transparent);
+    color: var(--negative);
+  }
+}
 .transaction-more-menu .transaction-delete-action[data-highlighted] {
   background: color-mix(in srgb, var(--negative) 15%, transparent);
   color: var(--negative);
 }
 .transaction-more-menu button {
   min-height: 44px;
+}
+/* Keep the Amount column visible without sideways scroll on 11-inch iPads in portrait. */
+@media (max-width: 1100px) {
+  .transactions-table th.amount,
+  .transactions-table td.amount {
+    position: sticky;
+    right: 0;
+    background: var(--surface);
+    box-shadow: -5px 0 8px var(--surface);
+    padding-right: 15px;
+    min-width: 92px;
+  }
+  .transactions-table .end-cell {
+    display: none;
+  }
+  @media (hover: hover) {
+    .transactions-table tbody tr:hover:not(.date-group) td.amount {
+      background: var(--hover);
+    }
+  }
+  .transactions-table tbody tr.selected td.amount {
+    background: color-mix(in srgb, var(--blue) 9%, var(--surface));
+  }
+}
+/* Touch-first sizing and 16px fields prevent iPhone focus zoom and missed taps on iPad. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  .picker-search input {
+    font-size: 16px;
+  }
+  .f-button {
+    min-height: 44px !important;
+    height: auto !important;
+  }
+  .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+  .transactions-table .inline-picker {
+    min-height: 44px;
+  }
+  .profile-menu button,
+  .profile-menu a,
+  .small-menu button,
+  .small-menu label {
+    min-height: 44px;
+  }
 }
 /* The customizer's dragged card must not open a horizontal scrollbar on the dialog. */
 .customize-modal {

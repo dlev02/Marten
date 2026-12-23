@@ -2,6 +2,14 @@
 html:has(.settings-page) {
   scrollbar-gutter: stable;
 }
+/* Radix Dialog's scroll lock adds scrollbar compensation on body; when
+   scrollbar-gutter already reserves the gutter, skip the duplicate margin. */
+@supports (scrollbar-gutter: stable) {
+  html:has(.settings-page) body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+  }
+}
 .settings-layout {
   display: grid;
   grid-template-columns: 170px minmax(0, 1fr);
@@ -1115,11 +1123,29 @@ html:has(.settings-page) {
   }
 }
 @media (pointer: coarse) {
+  .settings-grip {
+    width: 44px;
+    height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .settings-order-buttons {
+    flex-direction: row;
+    gap: 2px;
+  }
+  .settings-order-buttons .icon-button {
+    width: 38px;
+    height: 44px;
+  }
   .merchant-logo-options .f-button,
   .merchant-logo-options .settings-file-button,
   .merchant-website-row .f-button,
   .merchant-logo-finder input {
     min-height: 44px;
+  }
+  .merchant-logo-finder input {
+    font-size: 16px;
   }
 }
 .settings-list-more {

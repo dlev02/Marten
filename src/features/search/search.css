@@ -80,7 +80,7 @@
   color: var(--text);
 }
 .command-group > button[aria-selected="true"] {
-  background: var(--selected);
+  background: var(--menu-hover);
 }
 .command-group > button > svg {
   color: var(--muted);
@@ -99,7 +99,7 @@
 }
 @media (max-width: 460px) {
   .command-input > input {
-    font-size: 14px;
+    font-size: 16px;
   }
   .command-palette .search-footer {
     gap: 6px;
