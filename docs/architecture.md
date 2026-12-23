@@ -178,7 +178,7 @@ the single-row cleanup path and requires confirmation in the UI.
 
 ### Imported destinations
 
-Only new job-created spreadsheet transactions receive an optional `importJobId`. The owned `imports.undoImport` mutation schedules `undoBatch` to drain the user/job index 25 rows at a time. The existing transaction deletion path handles receipts, activity and merchant counts. Adopted rows lose the job marker and survive. Old jobs without undo state are ineligible.
+Only new job-created spreadsheet transactions receive an optional `importJobId`. The owned `imports.undoImport` mutation schedules `undoBatch` to drain the user/job index 25 rows at a time. The existing transaction deletion path handles receipts, activity and merchant counts. Adopted rows lose the job marker and survive. Old jobs without undo state are ineligible. The private sample exporter runs in the import worker without a backend operation.
 
 `imports.prepareDestinations` creates owned manual accounts and named categories in bounded, retry-safe preparation batches. Optional `importName` fields retain normalized source labels across renames. Client-only placeholder IDs exist solely in the worker preview; saving revalidates with real owned IDs before computing stable row keys. Workspace subscriptions are reduced to relevant account/category fields so merchant-count updates do not repeat a full-file preview.
 

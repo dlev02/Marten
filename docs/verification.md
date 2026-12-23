@@ -1,5 +1,18 @@
 # Verification record
 
+## December 23 — Spreadsheet review, undo and private samples
+
+- **Live dev backend (`stoic-narwhal-224`) & authenticated browser QA (Chromium `agent-browser`)**:
+  - Deployed additive schema (`transactions.importJobId`, `by_userId_and_importJobId`, `importJobs.undoState`/`undone`) and functions via `npx convex dev --once` (3.4s).
+  - Signed up a fresh empty fictional QA workspace (deleted via self-service deletion afterward) and verified zero console errors across the full flow:
+    - Visible `Import` button in Transactions header and `Import a spreadsheet` in empty state, native `Import a spreadsheet` provider choice in Add Account, `Import spreadsheet` + `Add connection` in Settings → Institutions, and Global Search matches for `"import data"`, `"google sheets"`, and `"redact"`.
+    - Uploaded a multi-sheet `.xlsx` with a cover sheet first and a messy Chase-style tab (`Sept 2, 2021`, `09/03/2021 2:30 PM`, `9/5/21`, `-$14.50`, `86.27-`, `+$19.99`, dated subtotal with formula, no Account column): auto-selected `"Chase Sapphire"`, skipped 1 subtotal row, displayed the concrete sign-review banner, created `"Chase Sapphire"` (`Credit card`) inline, imported all 3 transactions live, and then ran **Undo this import** through the confirmation dialog (`3 imported transactions removed`, returning Transactions to the empty state).
+    - Verified `/transactions?import=sample` in dark mode against the same `.xlsx`: rendered a 7,036-byte redacted JSON skeleton (`Sheet_01`/`Sheet_02`, `Merchant_01`, `SUM`, `A1:D1`) with zero leaks of source text, amounts, dates, custom formats, or formula literals.
+- **Real iPadOS 27.2 Simulator Safari (`iPad Air 11-inch (M4)`)**:
+  - Verified Transactions header `Import` button, `Import transactions` dialog with `Download template CSV` and `Export private layout sample` aligned cleanly in the guide footer, nested `Private layout sample` dialog opening and closing cleanly, dark-mode `Add an account` modal with `Import a spreadsheet`, and caught/fixed `Settings → Institutions` header buttons clipping off the right edge at 11" portrait width by wrapping `.institutions-heading`.
+- **Automated checks**: `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), `npm test` (58 files, 433 tests including the `importEval.test.ts` messy-spreadsheet eval table, private sample redaction checks, and 205-row Convex batched undo/ownership/bank-adoption preservation test), and `npm run build` all passed.
+- **Remaining proof boundaries**: Full 50,000-row upload, Safari file-picker/clipboard copy on a physical iPad, and undo with attached receipt files were not separately exercised beyond unit/Convex fixtures.
+
 ## December 23 — Auth timeout fix, Plaid OAuth/guards, performance & iPad touch pass
 
 - **Live dev backend (`stoic-narwhal-224`)**: Deployed functions via `npx convex dev --once` (4.73s) and verified real Convex Cloud execution on a temporary fictional QA account (scheduled for self-service deletion afterward):

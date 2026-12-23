@@ -35,6 +35,12 @@ Dates accept `YYYY-MM-DD`, `YYYY/MM/DD`, `D.M.YYYY`, English month names in eith
 
 **Check the skipped count.** Transaction totals, subtotals, balance forward and ending balance labels are excluded even on dated rows. Check rejected rows separately. The original statement stays available when Marten cleans a merchant name.
 
+## Share a private layout sample
+
+Choose **Export private layout sample** in Import or search for **redact**. Choose the file in the sample dialog, then inspect the exact JSON before choosing **Copy JSON** or **Download JSON**. Share only that JSON. The worker builds a new structure locally. Neither the workbook nor the sample is sent to Marten by this tool.
+
+The sample includes the sheet count and date system, up to 12 sheets, 32 columns of examples per sheet, 30 merge ranges per sheet, four ordinary rows and up to two each of header, preamble, blank, subtotal and possible problem rows. Column detection is a suggestion. The sample replaces private labels, shifts recognized dates together, simulates amounts and records only allowlisted formats and formula functions. Simple subtotals can reflect the sampled amounts. No formulas run. Layout, repeated labels, relative dates, signs and approximate scales may still reveal patterns. Review these before sharing.
+
 ## Undo and review
 
 After a transaction import, choose **Review recurring** to check suggested schedules. **Undo this import** is available on completion and on the latest job card for 15 minutes. Confirm only if you want to remove newly imported transactions, including later edits and receipts. Undo keeps transactions adopted by a bank, existing rows enriched by the import, their updates, accounts, categories and tags. It does not reverse balance imports. A stalled undo offers **Resume undo** after a minute.

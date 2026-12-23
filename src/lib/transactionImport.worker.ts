@@ -1,3 +1,4 @@
+import { layoutSample } from "./layoutSample";
 import {
   loadImportSource,
   loadImportSheet,
@@ -8,6 +9,7 @@ import {
 import { planImport } from "./importPlan";
 
 const operations = {
+  layoutSample,
   planImport,
   loadImportSource,
   loadImportSheet,

@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { useMutation, useQuery } from "../lib/convex";
+import { LayoutSample } from "./transactions/LayoutSample";
 import { useSearchParams } from "react-router-dom";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -932,8 +933,17 @@ export function Transactions() {
           setSelected(id);
         }}
       />
+      {params.get("import") === "sample" && (
+        <LayoutSample
+          onClose={() => {
+            const next = new URLSearchParams(params);
+            next.delete("import");
+            setParams(next, { replace: true });
+          }}
+        />
+      )}
       <ImportTransactions
-        open={importOpen}
+        open={importOpen && params.get("import") !== "sample"}
         onClose={() => {
           setImportOpen(false);
           if (params.has("import")) {

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { UndoImport } from "./ImportJobStatus";
+import { LayoutSample } from "./LayoutSample";
 import {
   useAmountsHidden,
   displayMoney as money,
@@ -65,6 +66,7 @@ export function ImportTransactions({
   onClose: () => void;
 }) {
   const hidden = useAmountsHidden();
+  const [sample, setSample] = useState(false);
   const data = useData();
   const prepareDestinations = useMutation(api.imports.prepareDestinations);
   const authToken = useAuthToken();
@@ -750,6 +752,7 @@ export function ImportTransactions({
             />
           </Field>
         )}
+        {sample && <LayoutSample onClose={() => setSample(false)} />}
         <details className="import-optional import-guide" open={!source}>
           <summary>What your file needs</summary>
           <p>
@@ -819,11 +822,27 @@ export function ImportTransactions({
             >
               Download template CSV
             </Button>
+            <Button
+              tone="quiet"
+              icon={<FileSpreadsheet size={15} />}
+              disabled={locked}
+              onClick={() => setSample(true)}
+            >
+              Export private layout sample
+            </Button>
           </div>
         </details>
         {error && (
           <div role="alert" className="import-error">
             <p>{error}</p>
+            <Button
+              tone="quiet"
+              icon={<FileSpreadsheet size={15} />}
+              disabled={locked}
+              onClick={() => setSample(true)}
+            >
+              Export private layout sample
+            </Button>
           </div>
         )}
         {source && (
@@ -1388,10 +1407,20 @@ export function ImportTransactions({
                 </Button>
               </div>
               {!!preview?.rejected.length && (
-                <p className="import-hint">
-                  Only ready rows will be imported. Rejected rows stay out until
-                  you correct the file or mapping.
-                </p>
+                <div className="import-guide-actions">
+                  <p className="import-hint">
+                    Only ready rows will be imported. Rejected rows stay out
+                    until you correct the file or mapping.
+                  </p>
+                  <Button
+                    tone="quiet"
+                    icon={<FileSpreadsheet size={15} />}
+                    disabled={locked}
+                    onClick={() => setSample(true)}
+                  >
+                    Share layout safely
+                  </Button>
+                </div>
               )}
             </section>
           </>

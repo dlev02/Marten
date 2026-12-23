@@ -55,6 +55,14 @@ export const searchDestinations: SearchDestination[] = [
       "import data google sheets bank statement old transactions history tsv excel xlsx csv upload columns merchant amount debit credit date notes duplicate monarch money migrate tags reviewed template format headers",
   },
   {
+    id: "layout-sample",
+    title: "Export private layout sample",
+    section: "Transactions",
+    path: "/transactions?import=sample",
+    keywords:
+      "redact share spreadsheet structure safely anonymous json excel google sheets csv tsv",
+  },
+  {
     id: "import-balances",
     title: "Import balance history",
     section: "Accounts",

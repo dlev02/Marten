@@ -2,7 +2,10 @@ import type * as Import from "./transactionImport";
 
 import type { planImport } from "./importPlan";
 
-type Operations = { planImport: typeof planImport } & Pick<
+type Operations = {
+  layoutSample: typeof import("./layoutSample").layoutSample;
+  planImport: typeof planImport;
+} & Pick<
   typeof Import,
   | "loadImportSource"
   | "loadImportSheet"
