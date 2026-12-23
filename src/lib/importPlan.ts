@@ -134,13 +134,21 @@ export function suggestImportCategory(name: string): NewImportCategory {
 }
 export function suggestImportAccount(name: string): NewImportAccount {
   const label = name.toLowerCase();
-  const kind = /\b(card|credit|visa|mastercard|amex)\b/.test(label)
-    ? "credit"
-    : /\b(loan|mortgage)\b/.test(label)
-      ? "loan"
-      : /\b(ira|401k|brokerage|investment)\b/.test(label)
-        ? "investment"
-        : "cash";
+  const kind = /\b(checking|savings?|cash)\b/.test(
+    label.replace(/double cash/g, ""),
+  )
+    ? "cash"
+    : /\b(card|credit|visa|mastercard|amex|american express|sapphire|freedom|venture|platinum|gold|discover|citi|double cash|quicksilver)\b/.test(
+          label,
+        )
+      ? "credit"
+      : /\b(loan|mortgage)\b/.test(label)
+        ? "loan"
+        : /\b(ira|401\(?k|brokerage|investment|schwab|e\*?trade|morgan stanley|fidelity|vanguard|merrill|robinhood|roth|hsa)\b/.test(
+              label,
+            )
+          ? "investment"
+          : "cash";
   return { name, kind, closed: /\b(closed|archived)\b/.test(label) };
 }
 
@@ -172,6 +180,9 @@ export function planImport(
           ),
         ];
   const accountNames = names(accountColumn);
+  const fallback = options.newAccount?.trim();
+  if (!balanceMode && fallback && !accountNames.includes(fallback))
+    accountNames.push(fallback);
   const categoryNames = balanceMode ? [] : names(options.mapping.category);
   if (accountNames.length > 200 || categoryNames.length > 500) {
     const error =
@@ -213,7 +224,12 @@ export function planImport(
   }
   const newAccounts = accountNames
     .filter((name) => {
-      const mapped = options.accountMap[name];
+      const mapped = Object.prototype.hasOwnProperty.call(
+        options.accountMap,
+        name,
+      )
+        ? options.accountMap[name]
+        : undefined;
       return mapped === undefined
         ? !matchAccount(name, accounts)
         : isNewImportId(mapped);
@@ -224,7 +240,12 @@ export function planImport(
     }));
   const newCategories = categoryNames
     .filter((name) => {
-      const mapped = options.categoryMap[name];
+      const mapped = Object.prototype.hasOwnProperty.call(
+        options.categoryMap,
+        name,
+      )
+        ? options.categoryMap[name]
+        : undefined;
       return mapped === undefined
         ? !matchCategory(name, categories)
         : isNewImportId(mapped);
@@ -263,6 +284,11 @@ export function planImport(
   ];
   const resolved = {
     ...options,
+    accountId: fallback
+      ? (Object.prototype.hasOwnProperty.call(options.accountMap, fallback)
+          ? options.accountMap[fallback]
+          : undefined) || matchAccount(fallback, plannedAccounts)
+      : options.accountId,
     accountMap: {
       ...options.accountMap,
       ...Object.fromEntries(

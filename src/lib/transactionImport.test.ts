@@ -112,7 +112,7 @@ describe("spreadsheet transaction imports", () => {
     expect(parseImportDate(61, "mdy")).toBe("1900-03-01");
     expect(parseImportDate(0, "mdy", true)).toBe("1904-01-01");
     expect(parseImportDate(44814.75, "mdy", true)).toBe("2026-09-11");
-    for (const invalid of ["2026-02-29", "2/30/2026", "09/10/26", 60, NaN])
+    for (const invalid of ["2026-02-29", "2/30/2026", "09/31/26", 60, NaN])
       expect(() => parseImportDate(invalid, "mdy")).toThrow();
   });
   test("real XLSX bytes support selecting a sheet, title rows, cached numbers and 1904 dates", async () => {

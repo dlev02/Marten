@@ -373,6 +373,7 @@ export default defineSchema({
     removedFromBank: v.optional(v.boolean()),
     splitDraft: v.optional(v.array(split)),
     attachmentCount: v.optional(v.number()),
+    importJobId: v.optional(v.id("importJobs")),
     importKey: v.optional(v.string()),
     // A category label is not a merchant identity; do not guess a bank match.
     importMatchDisabled: v.optional(v.boolean()),
@@ -383,6 +384,7 @@ export default defineSchema({
       "accountId",
       "simplefinTransactionId",
     ])
+    .index("by_userId_and_importJobId", ["userId", "importJobId"])
     .index("by_userId_and_importKey", ["userId", "importKey"])
     .index("by_userId_and_source_and_accountId_and_date", [
       "userId",
@@ -439,6 +441,10 @@ export default defineSchema({
     updates: v.number(),
     accounts: v.number(),
     error: v.optional(v.string()),
+    undoState: v.optional(
+      v.union(v.literal("available"), v.literal("running"), v.literal("done")),
+    ),
+    undone: v.optional(v.number()),
     acknowledged: v.boolean(),
     startedAt: v.number(),
     updatedAt: v.number(),

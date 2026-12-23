@@ -52,7 +52,7 @@ export const searchDestinations: SearchDestination[] = [
     section: "Transactions",
     path: "/transactions?import=true",
     keywords:
-      "excel xlsx csv upload columns merchant amount debit credit date notes duplicate monarch money migrate tags reviewed template format headers",
+      "import data google sheets bank statement old transactions history tsv excel xlsx csv upload columns merchant amount debit credit date notes duplicate monarch money migrate tags reviewed template format headers",
   },
   {
     id: "import-balances",

@@ -850,11 +850,14 @@ export async function importBalancesForUser(
     // Connected accounts keep today's provider snapshot and current balance;
     // older dates fill in history the provider never supplied.
     const today = new Date().toISOString().slice(0, 10);
+    let updates = 0;
     for (const row of rows) {
       date(row.date);
       cents(row.balanceCents);
       if (row.date > today)
         throw new ConvexError("Balance history cannot be dated in the future.");
+      if (!account.manual && row.date === today) continue;
+      updates++;
       const existing = await ctx.db
         .query("balances")
         .withIndex("by_accountId_and_date", (q) =>
@@ -892,7 +895,7 @@ export async function importBalancesForUser(
           updatedAt: Date.now(),
         });
     }
-    return rows.length;
+    return updates;
   }
 }
 

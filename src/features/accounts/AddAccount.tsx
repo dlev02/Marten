@@ -1,10 +1,11 @@
 import { AmountInput } from "../../components/folio/AmountInput";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAction, useMutation, useQuery } from "../../lib/convex";
 import {
   ArrowLeft,
   ArrowRight,
+  Upload,
   Landmark,
   Link2,
   Loader2,
@@ -38,6 +39,7 @@ export function AddAccount({
   open: boolean;
   onClose: () => void;
 }) {
+  const navigate = useNavigate();
   const publicDemo = isDemoSession();
   const [bridge, setBridge] = useState<BankProvider | null>(null);
   const [plaidOpen, setPlaidOpen] = useState(false);
@@ -158,6 +160,13 @@ export function AddAccount({
                   : "Bring balances and transactions into Marten with a service you control."}
               </p>
             </div>
+            {data.accounts.some((a) => a.manual && a.importName) && (
+              <div className="account-notice">
+                Choose a start date after your spreadsheet history. If a bank
+                adds a duplicate account, open the manual account and choose
+                “Merge into another account”.
+              </div>
+            )}
             {publicDemo ? (
               <div className="account-notice">
                 This demo uses fictional finances. Exit demo and sign in to
@@ -216,6 +225,16 @@ export function AddAccount({
                   description="Your Lunch Flow API key · more bank connections worldwide"
                   disabled={busy || data.profile?.demo || publicDemo}
                   onClick={() => setBridge("lunchflow")}
+                />
+                <ProviderChoice
+                  icon={<Upload size={18} />}
+                  title="Import a spreadsheet"
+                  description="Upload Excel, CSV, or TSV history from a bank, Monarch, or your own sheet"
+                  disabled={busy}
+                  onClick={() => {
+                    onClose();
+                    void navigate("/transactions?import=true");
+                  }}
                 />
               </div>
             )}

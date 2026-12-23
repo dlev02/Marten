@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+import { UndoImport } from "./ImportJobStatus";
 import {
   useAmountsHidden,
   displayMoney as money,
@@ -9,13 +11,14 @@ import { backendHttpUrl } from "../../lib/backendHttp";
 import { CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
-import { accountOptions, categoryOptions, useData } from "../../lib/data";
+import { categoryOptions, useData } from "../../lib/data";
 import { download, message } from "../../lib/format";
 import {
   importRowKey,
+  matchAccount,
   importTemplateCsv,
   suggestMapping,
-  suggestHeaderRow,
+  analyzeSheet,
   detectExportFormat,
   type ImportLookup,
   type ImportMapping,
@@ -41,6 +44,13 @@ import {
 } from "../../lib/importPlan";
 import { CategoryIconPicker } from "../../components/folio/CategoryIcon";
 
+const accountTypes = [
+  { value: "cash", label: "Cash / checking / savings" },
+  { value: "credit", label: "Credit card" },
+  { value: "investment", label: "Investment" },
+  { value: "loan", label: "Loan" },
+  { value: "asset", label: "Other asset" },
+];
 const emptyMapping = suggestMapping([]);
 const plural = (count: number, noun: string) =>
   `${count.toLocaleString()} ${count === 1 ? noun : noun === "category" ? "categories" : `${noun}s`}`;
@@ -54,7 +64,7 @@ export function ImportTransactions({
   open: boolean;
   onClose: () => void;
 }) {
-  useAmountsHidden();
+  const hidden = useAmountsHidden();
   const data = useData();
   const prepareDestinations = useMutation(api.imports.prepareDestinations);
   const authToken = useAuthToken();
@@ -113,7 +123,7 @@ export function ImportTransactions({
     () => JSON.parse(categorySignature) as ImportLookup[],
     [categorySignature],
   );
-  const fallbackAccount = "";
+
   const fallbackCategory =
     data.categories.find(
       (c) => c.enabled && c.name.toLowerCase() === "uncategorized",
@@ -122,7 +132,6 @@ export function ImportTransactions({
     "";
   const resolved = {
     ...options,
-    accountId: options.accountId || fallbackAccount,
     categoryId: options.categoryId || fallbackCategory,
   };
   const headers = sheet?.rows[options.headerRow - 1] ?? [];
@@ -152,7 +161,7 @@ export function ImportTransactions({
         sheet,
         {
           ...options,
-          accountId: options.accountId || fallbackAccount,
+
           categoryId: options.categoryId || fallbackCategory,
         },
         importAccounts,
@@ -163,7 +172,10 @@ export function ImportTransactions({
     ).then(setPlan);
     void work
       .catch((cause) => {
-        if (!controller.signal.aborted) setError(message(cause));
+        if (!controller.signal.aborted) {
+          setPlan(null);
+          setError(message(cause));
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setValidating(false);
@@ -174,7 +186,7 @@ export function ImportTransactions({
     open,
     balanceMode,
     options,
-    fallbackAccount,
+
     fallbackCategory,
     importAccounts,
     importCategories,
@@ -192,10 +204,8 @@ export function ImportTransactions({
     setError("");
   }
   function applySheet(next: ImportSheet) {
-    const headerRow = suggestHeaderRow(next.rows);
-    const nextHeaders = next.rows[headerRow - 1] ?? [];
-    const mapping = suggestMapping(nextHeaders);
-    const format = detectExportFormat(nextHeaders);
+    const { headerRow, mapping, amountMode, negativeExpenses, keepDuplicates } =
+      analyzeSheet(next.rows);
     setSheet(next);
     setJobId(null);
     setChoices({ accounts: {}, categories: {} });
@@ -203,13 +213,13 @@ export function ImportTransactions({
       ...current,
       headerRow,
       mapping,
-      amountMode:
-        mapping.amount < 0 && mapping.debit >= 0 && mapping.credit >= 0
-          ? "separate"
-          : "signed",
-      // Monarch exports list expenses as negative amounts.
-      negativeExpenses: format === "monarch",
-      keepDuplicates: format === "expense-sheet",
+      amountMode,
+      negativeExpenses,
+      keepDuplicates,
+      accountId: "",
+      newAccount: undefined,
+      categoryId: "",
+      dateOrder: "mdy",
       fallbackYear: "",
       accountMap: {},
       categoryMap: {},
@@ -225,6 +235,7 @@ export function ImportTransactions({
     setLoading(true);
     setError("");
     setSheet(null);
+    setPlan(null);
     setSource(null);
     setResult(null);
     setProgress("");
@@ -232,11 +243,11 @@ export function ImportTransactions({
       const next = await runImportWorker("loadImportSource", [file]);
       const first = await runImportWorker("loadImportSheet", [
         next,
-        next.sheets[0],
+        next.preferred ?? next.sheets[0],
       ]);
       if (sequence !== loadSequence.current) return;
       setSource(next);
-      setSheetName(next.sheets[0]);
+      setSheetName(next.preferred ?? next.sheets[0]);
       applySheet(first);
     } catch (cause) {
       if (sequence === loadSequence.current) setError(message(cause));
@@ -251,6 +262,7 @@ export function ImportTransactions({
     setLoading(true);
     setError("");
     setSheet(null);
+    setPlan(null);
     setResult(null);
     try {
       const next = await runImportWorker("loadImportSheet", [source, value]);
@@ -548,13 +560,7 @@ export function ImportTransactions({
                         aria-label={`Type for ${item.name}`}
                         disabled={locked}
                         value={proposed.kind}
-                        options={[
-                          { value: "cash", label: "Cash / checking / savings" },
-                          { value: "credit", label: "Credit card" },
-                          { value: "investment", label: "Investment" },
-                          { value: "loan", label: "Loan" },
-                          { value: "asset", label: "Other asset" },
-                        ]}
+                        options={accountTypes}
                         onValueChange={(value) =>
                           updateAccountChoice(item.name, {
                             ...proposed,
@@ -654,6 +660,33 @@ export function ImportTransactions({
       </section>
     );
   }
+  const fallbackName = options.newAccount?.trim();
+  const existingFallback =
+    fallbackName &&
+    !options.accountMap[fallbackName] &&
+    matchAccount(fallbackName, importAccounts);
+  const suggestedName =
+    (source?.sheets.length === 1 || /^sheet\d*$/i.test(sheetName)
+      ? source?.name.replace(/\.[^.]+$/, "")
+      : sheetName
+    )
+      ?.replace(/[_]+/g, " ")
+      .trim()
+      .slice(0, 120) || "Imported history";
+  const needsAccount = useMemo(
+    () =>
+      options.mapping.account < 0 ||
+      sheet?.rows.some(
+        (row, i) =>
+          i >= options.headerRow &&
+          row.some((v) => String(v ?? "").trim()) &&
+          !String(row[options.mapping.account] ?? "").trim(),
+      ),
+    [sheet, options.headerRow, options.mapping.account],
+  );
+  const example = preview?.valid.find((row) => row.amountCents !== 0);
+  const raw =
+    sheet?.rows[(example?.rowNumber ?? 0) - 1]?.[options.mapping.amount];
   const visibleRows =
     (previewTab === "ready" ? preview?.valid : preview?.rejected) ?? [];
   const pageCount = Math.max(1, Math.ceil(visibleRows.length / 20));
@@ -670,13 +703,13 @@ export function ImportTransactions({
       description={
         balanceMode
           ? "Match each account in the file, review the counts, and add its balance history."
-          : "Choose an Excel or CSV file, match its columns, and review the rows before importing."
+          : "Choose an Excel, CSV or TSV file, match its columns, and review the rows before importing."
       }
     >
       <div className="transaction-import">
         <input
           type="file"
-          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          accept=".csv,.tsv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           ref={fileInput}
           className="sr-only"
           aria-label="Choose transaction spreadsheet"
@@ -696,15 +729,33 @@ export function ImportTransactions({
               ? validating
                 ? "Checking rows…"
                 : "Reading file…"
-              : (source?.name ?? "Choose Excel or CSV file")}
+              : (source?.name ?? "Choose Excel, CSV or TSV file")}
           </span>
           <small>
-            .xlsx or .csv · Up to 25 MB and 50,000 rows, including a Monarch
-            balance export
+            .xlsx, .csv or .tsv · Up to 25 MB and 50,000 rows, including a
+            Monarch balance export
           </small>
         </button>
+        {source && source.sheets.length > 1 && (
+          <Field label="Worksheet">
+            <Select
+              aria-label="Import worksheet"
+              disabled={locked || source.sheets.length < 2}
+              value={sheetName}
+              options={source.sheets.map((name) => ({
+                value: name,
+                label: name,
+              }))}
+              onValueChange={(value) => void chooseSheet(value)}
+            />
+          </Field>
+        )}
         <details className="import-optional import-guide" open={!source}>
           <summary>What your file needs</summary>
+          <p>
+            In Google Sheets, choose File → Download → Microsoft Excel (.xlsx).
+            Export Numbers and older .xls files as .xlsx first.
+          </p>
           <div className="import-guide-columns">
             <section>
               <h4>Required columns</h4>
@@ -745,8 +796,8 @@ export function ImportTransactions({
               works without renaming. Unmatched columns can be picked by hand.
             </li>
             <li>
-              Expenses are positive and income negative; choose “Expenses are
-              negative” if your file is the other way round.
+              Check the example under Review your import. Type and CR/DR take
+              precedence over the sign.
             </li>
             <li>
               Monarch Money transaction and balance exports are recognized.
@@ -757,40 +808,28 @@ export function ImportTransactions({
               or enter it in the import settings. Notes are kept in full.
             </li>
           </ul>
-          <Button
-            tone="quiet"
-            icon={<Download size={15} />}
-            disabled={locked}
-            onClick={() =>
-              download("marten-import-template.csv", importTemplateCsv())
-            }
-          >
-            Download template CSV
-          </Button>
+          <div className="import-guide-actions">
+            <Button
+              tone="quiet"
+              icon={<Download size={15} />}
+              disabled={locked}
+              onClick={() =>
+                download("marten-import-template.csv", importTemplateCsv())
+              }
+            >
+              Download template CSV
+            </Button>
+          </div>
         </details>
         {error && (
-          <p role="alert" className="import-error">
-            {error}
-          </p>
+          <div role="alert" className="import-error">
+            <p>{error}</p>
+          </div>
         )}
         {source && (
           <details className="import-optional">
             <summary>File settings</summary>
             <div className="import-grid import-source-controls">
-              {source.sheets.length > 1 && (
-                <Field label="Worksheet">
-                  <Select
-                    aria-label="Import worksheet"
-                    disabled={locked || source.sheets.length < 2}
-                    value={sheetName}
-                    options={source.sheets.map((name) => ({
-                      value: name,
-                      label: name,
-                    }))}
-                    onValueChange={(value) => void chooseSheet(value)}
-                  />
-                </Field>
-              )}
               <Field label="Column headers are on row">
                 <Select
                   aria-label="Import header row"
@@ -805,21 +844,23 @@ export function ImportTransactions({
                   )}
                   onValueChange={(value) => {
                     const headerRow = Number(value);
-                    const mapping = suggestMapping(
-                      sheet?.rows[headerRow - 1] ?? [],
-                    );
-                    changeOptions({
-                      headerRow,
-                      mapping,
-                      amountMode:
-                        mapping.amount < 0 &&
-                        mapping.debit >= 0 &&
-                        mapping.credit >= 0
-                          ? "separate"
-                          : "signed",
-                      accountMap: {},
-                      categoryMap: {},
-                    });
+                    if (sheet) {
+                      const {
+                        mapping,
+                        amountMode,
+                        negativeExpenses,
+                        keepDuplicates,
+                      } = analyzeSheet(sheet.rows, headerRow);
+                      changeOptions({
+                        headerRow,
+                        mapping,
+                        amountMode,
+                        negativeExpenses,
+                        keepDuplicates,
+                        accountMap: {},
+                        categoryMap: {},
+                      });
+                    }
                   }}
                 />
               </Field>
@@ -939,33 +980,43 @@ export function ImportTransactions({
                     />
                   </Field>
                   {options.amountMode === "signed" ? (
-                    column("amount", "Amount")
+                    <>
+                      {column("amount", "Amount")}
+                      {column("type", "Type (debit or credit)")}
+                    </>
                   ) : (
                     <>
                       {column("debit", "Money out")}
                       {column("credit", "Money in")}
                     </>
                   )}
-                  {options.amountMode === "signed" && (
-                    <Field label="In this file">
-                      <Select
-                        aria-label="Import amount sign"
-                        disabled={locked}
-                        value={
-                          options.negativeExpenses ? "negative" : "positive"
-                        }
-                        options={[
-                          { value: "positive", label: "Expenses are positive" },
-                          { value: "negative", label: "Expenses are negative" },
-                        ]}
-                        onValueChange={(value) =>
-                          changeOptions({
-                            negativeExpenses: value === "negative",
-                          })
-                        }
-                      />
-                    </Field>
-                  )}
+                  {options.amountMode === "signed" &&
+                    options.mapping.type < 0 && (
+                      <Field label="In this file">
+                        <Select
+                          aria-label="Import amount sign"
+                          disabled={locked}
+                          value={
+                            options.negativeExpenses ? "negative" : "positive"
+                          }
+                          options={[
+                            {
+                              value: "positive",
+                              label: "Expenses are positive",
+                            },
+                            {
+                              value: "negative",
+                              label: "Expenses are negative",
+                            },
+                          ]}
+                          onValueChange={(value) =>
+                            changeOptions({
+                              negativeExpenses: value === "negative",
+                            })
+                          }
+                        />
+                      </Field>
+                    )}
                   <Field label="Date order">
                     <Select
                       aria-label="Import date order"
@@ -1031,7 +1082,7 @@ export function ImportTransactions({
                       inputMode="numeric"
                       placeholder="e.g. 2026"
                       maxLength={4}
-                      disabled={locked}
+                      disabled={busy || running}
                       value={options.fallbackYear ?? ""}
                       onChange={(event) =>
                         changeOptions({ fallbackYear: event.target.value })
@@ -1039,21 +1090,72 @@ export function ImportTransactions({
                     />
                   </Field>
                 )}
-                {(options.mapping.account < 0 ||
-                  preview?.rejected.some(
-                    (r) => r.reason === "Choose a default account.",
-                  )) && (
-                  <Field label="Account for rows without an account">
-                    <Picker
-                      label="Import default account"
-                      disabled={locked}
-                      value={resolved.accountId}
-                      options={accountOptions(data)}
-                      onChange={(value) =>
-                        !locked && changeOptions({ accountId: value })
-                      }
-                    />
-                  </Field>
+                {needsAccount && (
+                  <>
+                    <Field label="Account for rows without an account">
+                      <Select
+                        aria-label="Import default account"
+                        disabled={busy || running}
+                        value={
+                          options.newAccount !== undefined
+                            ? "create"
+                            : resolved.accountId
+                        }
+                        options={[
+                          ...accountChoices,
+                          { value: "create", label: "Create manual account" },
+                        ]}
+                        onValueChange={(value) =>
+                          changeOptions({
+                            accountId: value === "create" ? "" : value,
+                            newAccount:
+                              value === "create" ? suggestedName : undefined,
+                          })
+                        }
+                      />
+                    </Field>
+                    {options.newAccount !== undefined && (
+                      <>
+                        <Field label="Manual account name">
+                          <input
+                            aria-label="Manual account name"
+                            maxLength={120}
+                            disabled={busy || running}
+                            value={options.newAccount}
+                            onChange={(e) =>
+                              changeOptions({ newAccount: e.target.value })
+                            }
+                          />
+                        </Field>
+                        {existingFallback ? (
+                          <p role="alert">
+                            That name matches an existing account. Select it
+                            above or choose another name.
+                          </p>
+                        ) : (
+                          fallbackName && (
+                            <Field label="Account type">
+                              <Select
+                                aria-label="Manual account type"
+                                disabled={busy || running}
+                                value={
+                                  choices.accounts[fallbackName]?.kind ??
+                                  suggestImportAccount(fallbackName).kind
+                                }
+                                options={accountTypes}
+                                onValueChange={(kind) =>
+                                  updateAccountChoice(fallbackName, {
+                                    kind: kind as ImportChoices["accounts"][string]["kind"],
+                                    closed: false,
+                                  })
+                                }
+                              />
+                            </Field>
+                          )
+                        )}
+                      </>
+                    )}
+                  </>
                 )}
                 {(options.mapping.category < 0 ||
                   preview?.valid.some((r) => !r.categoryMatched)) && (
@@ -1077,6 +1179,40 @@ export function ImportTransactions({
               nameTable("category", preview.categoryNames, categoryChoices)}
             <section className="import-section" aria-label="Import preview">
               <h3>Review your import</h3>
+              {example && options.amountMode === "signed" && (
+                <div className="import-sign">
+                  <span>
+                    Row {example.rowNumber} · {example.originalName} (
+                    {hidden ? "••••" : String(raw)}) will import as{" "}
+                    {example.amountCents > 0
+                      ? "an expense"
+                      : "income or a refund"}
+                    .
+                  </span>
+                  {options.mapping.type >= 0 ? (
+                    <strong>Using the Type column</strong>
+                  ) : /(cr|dr)$/i.test(String(raw).trim()) ? (
+                    <strong>Using CR and DR</strong>
+                  ) : (
+                    <Button
+                      disabled={locked}
+                      onClick={() =>
+                        changeOptions({
+                          negativeExpenses: !options.negativeExpenses,
+                        })
+                      }
+                    >
+                      Flip expense and income signs
+                    </Button>
+                  )}
+                </div>
+              )}
+              {!!preview?.summaries && (
+                <p>
+                  {preview.summaries} total or balance{" "}
+                  {preview.summaries === 1 ? "row" : "rows"} skipped
+                </p>
+              )}
               <p className="import-hint">
                 Expenses are positive; income and refunds are negative.
                 Categories from your file are kept. Account balances stay
@@ -1338,6 +1474,14 @@ export function ImportTransactions({
           </div>
         )}
         <div className="modal-actions">
+          {result?.kind === "transactions" && (
+            <>
+              {job && <UndoImport job={job} />}
+              <Link className="text-link" to="/recurring">
+                Review recurring
+              </Link>
+            </>
+          )}
           <Button onClick={onClose} disabled={!closable}>
             {result ? "Done" : running ? "Continue in background" : "Cancel"}
           </Button>
@@ -1359,7 +1503,12 @@ export function ImportTransactions({
           {!result && !balanceMode && (
             <Button
               tone="primary"
-              disabled={locked || !preview?.valid.length || !!preview.error}
+              disabled={
+                locked ||
+                !!existingFallback ||
+                !preview?.valid.length ||
+                !!preview.error
+              }
               onClick={() => void saveTransactions()}
             >
               {busy || running

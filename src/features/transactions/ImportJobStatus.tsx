@@ -1,7 +1,8 @@
-import { useEffect } from "react";
+import type { Doc } from "../../../convex/_generated/dataModel";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "../../lib/convex";
 import { api } from "../../../convex/_generated/api";
-import { useToast } from "../../components/folio/ui";
+import { Button, Modal, useToast } from "../../components/folio/ui";
 
 /** A job is shown while it reports progress; a silent one is treated as abandoned. */
 const staleAfter = 15 * 60_000;
@@ -33,6 +34,33 @@ export function ImportJobStatus() {
     // Only a change of job or outcome should announce again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId, status, acknowledged]);
+  const [dismissed, dismiss] = useState("");
+  const [expired, expire] = useState("");
+  useEffect(() => {
+    if (!jobId || status === "running" || status === "queued") return;
+    const timer = setTimeout(() => expire(jobId), 15 * 60_000);
+    return () => clearTimeout(timer);
+  }, [jobId, status]);
+  if (
+    job?.inserted &&
+    job.undoState &&
+    job.undoState !== "done" &&
+    (status === "done" || status === "failed") &&
+    dismissed !== jobId &&
+    (job.undoState === "running" ||
+      (expired !== jobId && Date.now() - job.updatedAt < staleAfter))
+  )
+    return (
+      <div className="import-job-status">
+        <strong>{job.inserted.toLocaleString()} transactions imported</strong>
+        <div>
+          <UndoImport job={job} />
+          <Button tone="quiet" onClick={() => dismiss(job._id)}>
+            Dismiss
+          </Button>
+        </div>
+      </div>
+    );
   if (
     !job ||
     (job.status !== "queued" && job.status !== "running") ||
@@ -54,5 +82,59 @@ export function ImportJobStatus() {
         <i style={{ width: `${percent}%` }} />
       </div>
     </div>
+  );
+}
+
+export function UndoImport({
+  job,
+}: {
+  job: Omit<Doc<"importJobs">, "storageId">;
+}) {
+  const undo = useMutation(api.imports.undoImport);
+  const [confirm, setConfirm] = useState(false);
+  const [retry, setRetry] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    setRetry(false);
+    if (job.undoState !== "running") return;
+    const timer = setTimeout(() => setRetry(true), 61000);
+    return () => clearTimeout(timer);
+  }, [job.updatedAt, job.undoState]);
+  if (!job.undoState || !job.inserted) return null;
+  if (job.undoState === "done")
+    return <span>{job.undone} imported transactions removed</span>;
+  if (job.undoState === "running" && !retry)
+    return <span>Undoing import… {job.undone ?? 0} removed</span>;
+  return (
+    <>
+      <Button tone="danger" onClick={() => setConfirm(true)}>
+        {retry ? "Resume undo" : "Undo this import"}
+      </Button>
+      <Modal
+        open={confirm}
+        onClose={() => setConfirm(false)}
+        title="Undo this import?"
+        description="This permanently deletes transactions created by this import, including their edits and receipts. Bank transactions, existing entries and updates to them, accounts and categories stay."
+      >
+        <div className="modal-actions">
+          <Button onClick={() => setConfirm(false)}>Cancel</Button>
+          <Button
+            tone="danger"
+            onClick={() =>
+              void (async () => {
+                setConfirm(false);
+                try {
+                  await undo({ jobId: job._id });
+                } catch {
+                  toast("Could not undo this import. Try again.", true);
+                }
+              })()
+            }
+          >
+            Undo this import
+          </Button>
+        </div>
+      </Modal>
+    </>
   );
 }

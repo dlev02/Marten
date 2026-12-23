@@ -1,7 +1,9 @@
+import { cleanMerchantName } from "../../convex/lib/merchantNames";
 export type ImportCell = string | number | null;
 export type ImportSource = {
   name: string;
   sheets: string[];
+  preferred?: string;
   bytes?: ArrayBuffer;
   rows?: ImportCell[][];
 };
@@ -11,6 +13,7 @@ export type ImportMapping = Record<
   | "month"
   | "year"
   | "description"
+  | "type"
   | "amount"
   | "debit"
   | "credit"
@@ -32,6 +35,7 @@ export type ImportOptions = {
   /** Explicit year for day-only expense dates; never inferred from today. */
   fallbackYear?: string;
   accountId: string;
+  newAccount?: string;
   categoryId: string;
   keepDuplicates: boolean;
   /** Account name in the file → Marten account id chosen in the preview. */
@@ -76,7 +80,7 @@ const normalized = (value: string) =>
   value.trim().toLowerCase().replace(/\s+/g, " ");
 const cellText = (value: ImportCell | undefined) => String(value ?? "").trim();
 
-export function readCsv(contents: string): ImportCell[][] {
+export function readCsv(contents: string, tab = false): ImportCell[][] {
   const text = contents.replace(/^\uFEFF/, "");
   const sample = text.slice(0, 65536).split(/\r?\n/).slice(0, 12).join("\n");
   const delimiters = [",", "\t", ";"].map((value) => ({ value, count: 0 }));
@@ -88,7 +92,9 @@ export function readCsv(contents: string): ImportCell[][] {
       if (candidate) candidate.count++;
     }
   }
-  const delimiter = delimiters.sort((a, b) => b.count - a.count)[0].value;
+  const delimiter = tab
+    ? "\t"
+    : delimiters.sort((a, b) => b.count - a.count)[0].value;
   const rows: ImportCell[][] = [];
   let row: string[] = [],
     value = "",
@@ -140,15 +146,15 @@ export function readCsv(contents: string): ImportCell[][] {
 export async function loadImportSource(file: File): Promise<ImportSource> {
   if (file.size > 25 * 1024 * 1024)
     throw new Error("Choose a file up to 25 MB.");
-  if (/\.csv$/i.test(file.name))
+  if (/\.(csv|tsv)$/i.test(file.name))
     return {
       name: file.name,
       sheets: ["CSV"],
-      rows: readCsv(await file.text()),
+      rows: readCsv(await file.text(), /\.tsv$/i.test(file.name)),
     };
   if (!/\.xlsx$/i.test(file.name))
     throw new Error(
-      "Choose an .xlsx or .csv file. For older .xls files, save a copy as .xlsx first.",
+      "Choose Excel, CSV or TSV. For .numbers or older .xls files, save a copy as .xlsx first.",
     );
   const bytes = await file.arrayBuffer();
   const { read } = await import("xlsx");
@@ -159,7 +165,34 @@ export async function loadImportSource(file: File): Promise<ImportSource> {
   });
   if (!workbook.SheetNames.length)
     throw new Error("This workbook does not contain a worksheet.");
-  return { name: file.name, sheets: workbook.SheetNames, bytes };
+  const sheets = workbook.SheetNames;
+  let preferred = sheets[0];
+  if (sheets.length > 1) {
+    const { utils } = await import("xlsx");
+    const sample = read(bytes, {
+      sheetRows: 80,
+      cellHTML: false,
+      cellFormula: false,
+      cellText: false,
+    });
+    let best = -1;
+    for (const name of sheets) {
+      const ws = sample.Sheets[name];
+      if (!ws?.["!ref"] || utils.decode_range(ws["!ref"]).e.c >= 100) continue;
+      const { score } = analyzeSheet(
+        utils.sheet_to_json<ImportCell[]>(ws, {
+          header: 1,
+          range: 0,
+          defval: null,
+        }),
+      );
+      if (score > best) {
+        preferred = name;
+        best = score;
+      }
+    }
+  }
+  return { name: file.name, sheets, preferred, bytes };
 }
 
 export async function loadImportSheet(
@@ -271,6 +304,13 @@ export type ExportFormat =
   | "monarch-balances"
   | "expense-sheet"
   | null;
+function headerKey(header: ImportCell) {
+  return normalized(
+    cellText(header)
+      .replace(/\((?:usd|\$|us\$)\)/gi, "")
+      .replace(/[._/:-]+/g, " "),
+  );
+}
 /**
  * Recognizes exports from other apps so their conventions apply automatically.
  * Monarch Money's transaction CSV has Date, Merchant, Category, Account,
@@ -279,9 +319,7 @@ export type ExportFormat =
  * per account per day and debts as negative balances.
  */
 export function detectExportFormat(headers: ImportCell[]): ExportFormat {
-  const keys = new Set(
-    headers.map((h) => normalized(cellText(h)).replace(/[_-]/g, " ")),
-  );
+  const keys = new Set(headers.map(headerKey));
   const monarch = [
     "date",
     "merchant",
@@ -299,7 +337,7 @@ export function detectExportFormat(headers: ImportCell[]): ExportFormat {
     return "expense-sheet";
   if (
     ["date", "balance", "account"].every((key) => keys.has(key)) &&
-    !keys.has("amount")
+    !hasTransactionAmounts(headers)
   )
     return "monarch-balances";
   return null;
@@ -368,9 +406,7 @@ export function parseImportReviewed(value: ImportCell | undefined): boolean {
   return /^(reviewed|yes|true|y|1|x|✓)$/i.test(cellText(value));
 }
 export function suggestMapping(headers: ImportCell[]): ImportMapping {
-  const keys = headers.map((h) =>
-    normalized(cellText(h)).replace(/[_-]/g, " "),
-  );
+  const keys = headers.map(headerKey);
   // Names are listed in priority order, so "description" wins over "merchant"
   // when a file (such as a Monarch export) has both.
   const find = (...names: string[]) => {
@@ -387,6 +423,8 @@ export function suggestMapping(headers: ImportCell[]): ImportMapping {
       "date",
       "transaction date",
       "posted date",
+      "post date",
+      "trade date",
       "posting date",
       "trans date",
       "day",
@@ -396,18 +434,32 @@ export function suggestMapping(headers: ImportCell[]): ImportMapping {
       "original statement",
       "original description",
       "payee",
+      "vendor",
+      "store",
+      "payee description",
       "name",
       "merchant",
       "transaction description",
       "memo",
     ),
-    amount: find("amount", "transaction amount", "total"),
+    type: find("type", "transaction type", "dr cr", "debit credit"),
+    amount: find(
+      "amount",
+      "transaction amount",
+      "amt",
+      "cost",
+      "price",
+      "net amount",
+      "total",
+    ),
     debit: find(
       "debit",
       "debits",
       "withdrawal",
       "withdrawals",
       "money out",
+      "paid out",
+      "outflow",
       "expense",
     ),
     credit: find(
@@ -416,6 +468,8 @@ export function suggestMapping(headers: ImportCell[]): ImportMapping {
       "deposit",
       "deposits",
       "money in",
+      "paid in",
+      "inflow",
       "income",
     ),
     merchant: find("merchant", "payee", "merchant name"),
@@ -426,6 +480,11 @@ export function suggestMapping(headers: ImportCell[]): ImportMapping {
     reviewed: find("reviewed", "review status"),
     id: find("id", "transaction id", "external id", "reference"),
   };
+}
+
+function hasTransactionAmounts(headers: ImportCell[]) {
+  const { amount, debit, credit } = suggestMapping(headers);
+  return amount >= 0 || debit >= 0 || credit >= 0;
 }
 
 /** Ignore blank/title rows, but leave the user in control of the selected header. */
@@ -468,6 +527,11 @@ export function parseImportRowDate(
     !Number.isInteger(value)
   )
     throw new Error("Use a whole day number with Month, or a full date.");
+  if (
+    mapping.month < 0 &&
+    (/^\d{1,2}$/.test(dayText) || (typeof value === "number" && value < 32))
+  )
+    throw new Error("Map Month for day numbers or use a full date.");
   if (!/^\d{1,2}$/.test(dayText) || mapping.month < 0)
     return parseImportDate(value, options.dateOrder, date1904);
   const text = cellText(row[mapping.month]).toLowerCase().replace(/\.$/, "");
@@ -528,14 +592,24 @@ export function parseImportMoney(value: ImportCell | undefined): number {
   if (!text) throw new Error("Amount is missing.");
   const parentheses = /^\(.*\)$/.test(text);
   if (parentheses) text = text.slice(1, -1).trim();
-  text = text.replace(/^\$\s*/, "");
+  const parts =
+    /^([+-]?)(?:USD\s+|\$\s*)?([+-]?)(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?\s*(CR|DR|-)?$/i.exec(
+      text,
+    );
   if (
-    !/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(text) ||
-    (parentheses && /^[+-]/.test(text))
+    !parts ||
+    [parentheses, parts[1], parts[2], parts[5]].filter(Boolean).length > 1
   )
     throw new Error("Use a number such as 42.50, $1,234.56, or (42.50).");
+  const negative =
+    parentheses ||
+    parts[1] === "-" ||
+    parts[2] === "-" ||
+    /^(CR|-)$/i.test(parts[5] ?? "");
   const result =
-    Math.round(Number(text.replace(/,/g, "")) * 100) * (parentheses ? -1 : 1);
+    parseImportMoney(
+      Number(parts[3].replace(/,/g, "") + "." + (parts[4] ?? "")),
+    ) * (negative ? -1 : 1);
   if (!Number.isSafeInteger(result) || Math.abs(result) > 1e13)
     throw new Error("Amount is too large.");
   return result;
@@ -565,21 +639,44 @@ export function parseImportDate(
       throw new Error("Invalid Excel date.");
     return result;
   }
-  const text = cellText(value);
+  const text = cellText(value).replace(
+    / (?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?$/i,
+    "",
+  );
   let year: number, month: number, day: number;
   const iso =
-    /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
       text,
     );
-  const slash = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(text);
+  const slash = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})$/.exec(text);
+  const dot = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(text);
+  const named =
+    /^(?:([a-z]+\.?)[ -](\d{1,2})|([0-9]{1,2})[ -]([a-z]+\.?)),?[ -](\d{4})$/i.exec(
+      text,
+    );
   if (iso) [, year, month, day] = iso.map(Number);
-  else if (slash) {
+  else if (dot) [, day, month, year] = dot.map(Number);
+  else if (named) {
+    const label = (named[1] || named[4]).toLowerCase().replace(/\.$/, "");
+    month =
+      "january february march april may june july august september october november december"
+        .split(" ")
+        .findIndex(
+          (m) =>
+            m === label ||
+            m.slice(0, 3) === label ||
+            (m === "september" && label === "sept"),
+        ) + 1;
+    day = Number(named[2] || named[3]);
+    year = Number(named[5]);
+  } else if (slash) {
     year = Number(slash[3]);
+    if (slash[3].length === 2) year += year < 70 ? 2000 : 1900;
     month = Number(slash[order === "mdy" ? 1 : 2]);
     day = Number(slash[order === "mdy" ? 2 : 1]);
   } else
     throw new Error(
-      "Use a valid date: YYYY-MM-DD or a four-digit year with the selected date order.",
+      "Use a full date such as 2021-01-02, or check the date order.",
     );
   const date = new Date(Date.UTC(year, month - 1, day));
   if (
@@ -593,6 +690,89 @@ export function parseImportDate(
   return date.toISOString().slice(0, 10);
 }
 
+export function isSummary(row: ImportCell[], mapping: ImportMapping) {
+  return [
+    row.find((c) => cellText(c)),
+    row[mapping.description],
+    row[mapping.merchant],
+    row[mapping.category],
+  ].some((c) =>
+    /^(?:(?:grand |sub ?)?total(?: for .+)?|balance forward|ending balance|beginning balance|opening balance)\s*:?$/i.test(
+      cellText(c),
+    ),
+  );
+}
+function direction(value: string) {
+  if (
+    /^(debit|dr|d|expense|withdrawal|outflow|sale|purchase|fee)$/i.test(value)
+  )
+    return 1;
+  if (/^(credit|cr|c|income|deposit|inflow|refund|return)$/i.test(value))
+    return -1;
+  return 0;
+}
+export function analyzeSheet(
+  rows: ImportCell[][],
+  headerRow = suggestHeaderRow(rows),
+) {
+  const headers = rows[headerRow - 1] ?? [],
+    mapping = suggestMapping(headers),
+    format = detectExportFormat(headers);
+  const amountMode: ImportOptions["amountMode"] =
+    mapping.debit >= 0 && mapping.credit >= 0 ? "separate" : "signed";
+  let votes = 0,
+    typed = false,
+    examples = 0;
+  for (let i = headerRow; i < rows.length; i++) {
+    const row = rows[i];
+    if (!cellText(row[mapping.date]) || isSummary(row, mapping)) continue;
+    if (direction(cellText(row[mapping.type]))) typed = true;
+    try {
+      const cents = parseImportMoney(
+        amountMode === "signed"
+          ? row[mapping.amount]
+          : cellText(row[mapping.debit]) || row[mapping.credit],
+      );
+      examples++;
+      if (!/(cr|dr)$/i.test(cellText(row[mapping.amount])))
+        votes += Math.sign(cents);
+    } catch {
+      continue;
+    }
+  }
+  // Many banks use Type for unrelated codes such as ACH or POS.
+  if (
+    !typed &&
+    !/^(dr.cr|debit.credit)$/i.test(cellText(headers[mapping.type]))
+  )
+    mapping.type = -1;
+  const complete =
+    mapping.date >= 0 &&
+    (mapping.description >= 0 || format === "expense-sheet") &&
+    (mapping.amount >= 0 || amountMode === "separate");
+  const score = complete
+    ? 100 +
+      Math.min(30, examples) +
+      Object.values(mapping).filter((i) => i >= 0).length
+    : format === "monarch-balances"
+      ? 70
+      : 0;
+  return {
+    score,
+    headerRow,
+    mapping,
+    format,
+    amountMode,
+    negativeExpenses:
+      amountMode === "signed" &&
+      mapping.type < 0 &&
+      (format === "monarch" || votes < 0),
+    keepDuplicates: format === "expense-sheet",
+  };
+}
+const blankAmount = (cell: ImportCell | undefined) =>
+  /^(?:-|—|n\/a)?$/i.test(cellText(cell));
+
 export function previewImport(
   sheet: ImportSheet,
   options: ImportOptions,
@@ -603,7 +783,8 @@ export function previewImport(
     rejected: { rowNumber: number; description: string; reason: string }[] = [];
   const accountNames = new Map<string, ImportNameMatch>(),
     categoryNames = new Map<string, ImportNameMatch>();
-  let duplicates = 0;
+  let duplicates = 0,
+    summaries = 0;
   const seen = new Map<string, number>();
   const { mapping } = options;
   const expenseSheet =
@@ -614,6 +795,7 @@ export function previewImport(
     row.some((cell) => cellText(cell)),
   ).length;
   const summary = () => ({
+    summaries,
     accountNames: [...accountNames.values()],
     categoryNames: [...categoryNames.values()],
   });
@@ -655,7 +837,12 @@ export function previewImport(
       known.rows++;
       return known.id;
     }
-    const chosen = options.accountMap[label];
+    const chosen = Object.prototype.hasOwnProperty.call(
+      options.accountMap,
+      label,
+    )
+      ? options.accountMap[label]
+      : undefined;
     const automatic = chosen === undefined;
     const id = automatic ? matchAccount(label, accounts) : chosen;
     accountNames.set(label, { name: label, id, rows: 1, automatic });
@@ -667,7 +854,12 @@ export function previewImport(
       known.rows++;
       return known.id;
     }
-    const chosen = options.categoryMap[label];
+    const chosen = Object.prototype.hasOwnProperty.call(
+      options.categoryMap,
+      label,
+    )
+      ? options.categoryMap[label]
+      : undefined;
     const automatic = chosen === undefined;
     const id = automatic ? matchCategory(label, categories) : chosen;
     categoryNames.set(label, { name: label, id, rows: 1, automatic });
@@ -676,6 +868,10 @@ export function previewImport(
   sourceRows.forEach((row, index) => {
     if (!row.some((cell) => cellText(cell))) return;
     const rowNumber = index + options.headerRow + 1;
+    if (isSummary(row, mapping)) {
+      summaries++;
+      return;
+    }
     const originalName =
       cellText(row[mapping.description]) ||
       cellText(row[mapping.merchant]) ||
@@ -691,31 +887,42 @@ export function previewImport(
         !cellText(row[mapping.merchant]);
       const merchantName = descriptionInferred
         ? ""
-        : cellText(row[mapping.merchant]) || originalName;
+        : cellText(row[mapping.merchant]) ||
+          cleanMerchantName(originalName) ||
+          originalName;
       if (merchantName.length > 120)
         throw new Error(
           "Merchant needs at most 120 characters. Map a shorter merchant column.",
         );
       const date = parseImportRowDate(row, options, sheet.date1904);
       let amountCents: number;
-      if (options.amountMode === "signed")
-        amountCents =
-          parseImportMoney(row[mapping.amount]) *
-          (options.negativeExpenses ? -1 : 1);
-      else {
-        const debit = cellText(row[mapping.debit])
-          ? parseImportMoney(row[mapping.debit])
-          : 0;
-        const credit = cellText(row[mapping.credit])
-          ? parseImportMoney(row[mapping.credit])
-          : 0;
+      if (options.amountMode === "signed") {
+        const raw = row[mapping.amount],
+          cents = parseImportMoney(raw);
+        const suffix = /(cr|dr)$/i.exec(cellText(raw));
+        if (mapping.type >= 0) {
+          const sign = direction(cellText(row[mapping.type]));
+          if (!sign || (suffix && direction(suffix[1]) !== sign))
+            throw new Error(
+              "Check Debit or Credit in Type, or unmap Type to use signed amounts.",
+            );
+          amountCents = Math.abs(cents) * sign;
+        } else
+          amountCents = cents * (options.negativeExpenses && !suffix ? -1 : 1);
+      } else {
+        const debit = blankAmount(row[mapping.debit])
+          ? 0
+          : parseImportMoney(row[mapping.debit]);
+        const credit = blankAmount(row[mapping.credit])
+          ? 0
+          : parseImportMoney(row[mapping.credit]);
         if (debit < 0 || credit < 0)
           throw new Error(
             "Money out and money in must be positive; use a signed amount column for negative values.",
           );
         if (debit && credit)
           throw new Error("Both money out and money in contain an amount.");
-        if (!cellText(row[mapping.debit]) && !cellText(row[mapping.credit]))
+        if (blankAmount(row[mapping.debit]) && blankAmount(row[mapping.credit]))
           throw new Error("Amount is missing.");
         amountCents = debit - credit;
       }
@@ -822,9 +1029,7 @@ export function previewBalanceImport(
   accounts: ImportLookup[],
 ) {
   const headers = sheet.rows[options.headerRow - 1] ?? [];
-  const keys = headers.map((h) =>
-    normalized(cellText(h)).replace(/[_-]/g, " "),
-  );
+  const keys = headers.map(headerKey);
   const columns = {
     date: keys.indexOf("date"),
     balance: keys.indexOf("balance"),
@@ -860,7 +1065,12 @@ export function previewBalanceImport(
       if (!label) throw new Error("Account is missing.");
       let match = accountNames.get(label);
       if (!match) {
-        const chosen = options.accountMap[label];
+        const chosen = Object.prototype.hasOwnProperty.call(
+          options.accountMap,
+          label,
+        )
+          ? options.accountMap[label]
+          : undefined;
         match = {
           name: label,
           id: chosen === undefined ? matchAccount(label, accounts) : chosen,
@@ -872,6 +1082,8 @@ export function previewBalanceImport(
       match.rows++;
       const chosenId = match.id;
       const account = accounts.find((a) => a._id === chosenId);
+      if (/^\d{1,2}$/.test(cellText(row[columns.date])))
+        throw new Error("Use a full date.");
       const date = parseImportDate(
         row[columns.date],
         options.dateOrder,

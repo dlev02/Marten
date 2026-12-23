@@ -13,7 +13,11 @@ import { env, httpAction } from "./_generated/server";
 import { readBoundedBody } from "./lib/agentAuth";
 import { fileHeaders } from "./lib/fileHttp";
 import { accountKind, kind } from "./validators";
-import { importMappedRows, importedRow } from "./transactions";
+import {
+  deleteTransactionRow,
+  importMappedRows,
+  importedRow,
+} from "./transactions";
 import { importBalancesForUser } from "./workspace";
 const normalize = (name: string) =>
   name.trim().toLowerCase().replace(/\s+/g, " ");
@@ -274,7 +278,9 @@ export const start = internalMutation({
     const previous = await latestJob(ctx, args.userId);
     if (
       previous &&
-      (previous.status === "queued" || previous.status === "running") &&
+      (previous.status === "queued" ||
+        previous.status === "running" ||
+        previous.undoState === "running") &&
       Date.now() - previous.updatedAt < staleAfter
     )
       throw new ConvexError(
@@ -384,11 +390,17 @@ export const transactionBatch = internalMutation({
     await requireImportWorkspace(ctx, job.userId);
     if (job.status !== "queued" && job.status !== "running")
       throw new ConvexError("This import has ended.");
-    const result = await importMappedRows({ ...ctx, userId: job.userId }, rows);
+    const result = await importMappedRows(
+      { ...ctx, userId: job.userId },
+      rows,
+      jobId,
+    );
+    const inserted = job.inserted + result.inserted;
     await ctx.db.patch(jobId, {
       status: "running",
       processed: job.processed + rows.length,
-      inserted: job.inserted + result.inserted,
+      inserted,
+      ...(inserted > 0 ? { undoState: "available" as const } : {}),
       matched: job.matched + result.matched,
       skipped: job.skipped + result.skipped,
       updatedAt: Date.now(),
@@ -587,6 +599,70 @@ export const cleanup = internalMutation({
     }
     if (jobs.length === 100)
       await ctx.scheduler.runAfter(0, internal.imports.cleanup, {});
+    return null;
+  },
+});
+
+export const undoImport = userMutation({
+  args: { jobId: v.id("importJobs") },
+  returns: v.null(),
+  handler: async (ctx, { jobId }) => {
+    const job = await ctx.db.get(jobId);
+    if (
+      !job ||
+      job.userId !== ctx.userId ||
+      job.kind !== "transactions" ||
+      !job.undoState ||
+      !["done", "failed"].includes(job.status)
+    )
+      throw new ConvexError("This import cannot be undone.");
+    if (
+      job.undoState === "done" ||
+      (job.undoState === "running" && Date.now() - job.updatedAt < 60000)
+    )
+      return null;
+    const latest = await latestJob(ctx, ctx.userId);
+    if (
+      latest &&
+      latest._id !== jobId &&
+      (latest.status === "running" || latest.status === "queued")
+    )
+      throw new ConvexError("Wait for the current import to finish.");
+    await ctx.db.patch(jobId, { undoState: "running", updatedAt: Date.now() });
+    await ctx.scheduler.runAfter(0, internal.imports.undoBatch, { jobId });
+    return null;
+  },
+});
+
+export const undoBatch = internalMutation({
+  args: { jobId: v.id("importJobs") },
+  returns: v.null(),
+  handler: async (ctx, { jobId }) => {
+    const job = await ctx.db.get(jobId);
+    if (!job || job.undoState !== "running") return null;
+    await requireImportWorkspace(ctx, job.userId);
+    // The index drains as rows disappear. Leave room for receipt and activity cleanup.
+    const rows = await ctx.db
+      .query("transactions")
+      .withIndex("by_userId_and_importJobId", (q) =>
+        q.eq("userId", job.userId).eq("importJobId", jobId),
+      )
+      .take(25);
+    let undone = job.undone ?? 0;
+    for (const row of rows) {
+      if (row.source === "csv") {
+        await deleteTransactionRow(ctx, row);
+        undone++;
+      } else await ctx.db.patch(row._id, { importJobId: undefined });
+    }
+    const more = rows.length === 25;
+    await ctx.db.patch(jobId, {
+      undoState: more ? "running" : "done",
+      undone,
+      updatedAt: Date.now(),
+    });
+    if (more)
+      await ctx.scheduler.runAfter(0, internal.imports.undoBatch, { jobId });
     return null;
   },
 });

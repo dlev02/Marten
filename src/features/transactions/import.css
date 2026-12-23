@@ -152,6 +152,11 @@
   margin-right: auto;
 }
 .transaction-import .import-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   color: #aa3a35;
   background: #aa3a350b;
   padding: 11px 13px;
@@ -421,4 +426,64 @@
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.transaction-import {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.transaction-import .layout-json {
+  max-height: 42vh;
+  padding: 14px;
+  margin: 0;
+  background: var(--selected);
+  border-radius: 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.transaction-import .import-sign {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  background: var(--selected);
+  border-radius: 10px;
+  font-size: 14px;
+}
+.transaction-import .modal-actions {
+  flex-wrap: wrap;
+}
+.transaction-import .import-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.transaction-import .import-error p {
+  margin: 0;
+}
+@media (pointer: coarse) {
+  .transaction-import
+    :is(
+      button,
+      input:not([type="file"], [type="checkbox"]),
+      summary,
+      .import-checkbox,
+      .text-link
+    ),
+  .import-job-status button {
+    min-height: 44px;
+  }
+}
+@media (max-width: 600px) {
+  .transaction-import .attachment-dropzone {
+    flex-direction: column;
+  }
+}
+/* Keep the background job card below dialogs, including its own confirmation. */
+body:has(.modal-overlay) .import-job-status {
+  visibility: hidden;
 }

@@ -899,7 +899,10 @@ export const bulkUpdate = userMutation({
   },
 });
 /** Deletes one row with its receipts and activity; merchant counts stay accurate. */
-async function deleteTransactionRow(ctx: MutationCtx, tx: Doc<"transactions">) {
+export async function deleteTransactionRow(
+  ctx: MutationCtx,
+  tx: Doc<"transactions">,
+) {
   const attachments = await ctx.db
     .query("attachments")
     .withIndex("by_transactionId", (q) => q.eq("transactionId", tx._id))
@@ -1171,6 +1174,7 @@ export const importMapped = userMutation({
 export async function importMappedRows(
   ctx: UserWrite,
   rows: Infer<typeof importedRow>[],
+  importJobId?: Id<"importJobs">,
 ) {
   {
     if (rows.length > 100)
@@ -1292,8 +1296,11 @@ export async function importMappedRows(
         // A category the file named is the person's choice; rules keep it.
         categoryMatched ? ["categoryId"] : [],
       );
-      if (descriptionInferred)
-        await ctx.db.patch(importedId, { importMatchDisabled: true });
+      if (descriptionInferred || importJobId)
+        await ctx.db.patch(importedId, {
+          importJobId,
+          ...(descriptionInferred ? { importMatchDisabled: true } : {}),
+        });
       inserted++;
     }
     return { inserted, skipped, matched };

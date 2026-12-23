@@ -218,6 +218,30 @@ test("a background job saves uploaded rows in batches, reports progress, and cle
     inserted: 0,
     skipped: 205,
   });
+  await expect(
+    bob.mutation(api.imports.undoImport, { jobId }),
+  ).rejects.toThrow();
+  const adopted = await t.run(async (ctx) => {
+    const row = (await ctx.db.query("transactions").first())!;
+    await ctx.db.patch(row._id, { source: "plaid" });
+    return row._id;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await alice.mutation(api.imports.undoImport, { jobId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({
+      undoState: "done",
+      undone: 204,
+    });
+    expect(
+      await t.run(async (ctx) =>
+        (await ctx.db.query("transactions").collect()).map((r) => r._id),
+      ),
+    ).toEqual([adopted]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a balance job groups rows by account and sets manual balances", async () => {

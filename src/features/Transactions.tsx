@@ -370,7 +370,11 @@ export function Transactions() {
     transactions.slice(0, 100).every((t) => checked.has(t._id));
   return (
     <>
-      <PageHeader title="Transactions" />
+      <PageHeader title="Transactions">
+        <Button icon={<Upload size={16} />} onClick={() => setImportOpen(true)}>
+          Import
+        </Button>
+      </PageHeader>
       <div className="transaction-toolbar">
         <Tabs
           value={tab}
@@ -707,10 +711,6 @@ export function Transactions() {
                       <Download size={16} />
                       Export CSV
                     </button>
-                    <button onClick={() => setImportOpen(true)}>
-                      <Upload size={16} />
-                      Import Excel or CSV
-                    </button>
                     <button onClick={() => setAttachOpen(true)}>
                       <Paperclip size={16} />
                       Attach a receipt
@@ -875,7 +875,12 @@ export function Transactions() {
                   Attach receipt
                 </Button>
               ) : (
-                <Button onClick={() => setAdd(true)}>Add transaction</Button>
+                <Button
+                  icon={<Upload size={16} />}
+                  onClick={() => setImportOpen(true)}
+                >
+                  Import a spreadsheet
+                </Button>
               )
             }
           />

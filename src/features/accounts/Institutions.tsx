@@ -1,8 +1,10 @@
+import { useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { useAction, useQuery } from "../../lib/convex";
 import {
   AlertCircle,
   ArrowUpRight,
+  Upload,
   Landmark,
   Link2,
   Loader2,
@@ -27,6 +29,7 @@ import "./accounts.css";
 import { SimpleFinConnection } from "./SimpleFin";
 
 export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
+  const navigate = useNavigate();
   const data = useData(),
     status = useQuery(api.plaid.status, {}),
     simplefin = useQuery(api.simplefin.status, {}),
@@ -76,9 +79,21 @@ export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
             read-only.
           </p>
         </div>
-        <Button tone="primary" icon={<Plus size={16} />} onClick={onAddAccount}>
-          Add connection
-        </Button>
+        <div className="institutions-heading-actions">
+          <Button
+            icon={<Upload size={16} />}
+            onClick={() => void navigate("/transactions?import=true")}
+          >
+            Import spreadsheet
+          </Button>
+          <Button
+            tone="primary"
+            icon={<Plus size={16} />}
+            onClick={onAddAccount}
+          >
+            Add connection
+          </Button>
+        </div>
       </div>
       {status.environment === "sandbox" && status.items.length > 0 && (
         <div className="account-notice">

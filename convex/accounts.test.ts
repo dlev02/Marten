@@ -482,6 +482,14 @@ describe("account and workspace boundaries", () => {
     ).rejects.toThrow("bank manages");
     // Connected accounts accept older history (such as a Monarch balance
     // export) but never a future date, and the current balance stays the bank's.
+    expect(
+      await alice.mutation(api.workspace.importBalances, {
+        accountId: id,
+        rows: [
+          { date: new Date().toISOString().slice(0, 10), balanceCents: 999 },
+        ],
+      }),
+    ).toBe(0);
     await expect(
       alice.mutation(api.workspace.importBalances, {
         accountId: id,
