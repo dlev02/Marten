@@ -45,23 +45,28 @@ import { ImportJobStatus } from "./transactions/ImportJobStatus";
 import { exitDemo, isDemoSession } from "../lib/demo";
 import { RouteErrorBoundary } from "../components/folio/RouteErrorBoundary";
 import { FeedbackDialog } from "./Feedback";
+const loadDashboard = () => import("./Dashboard");
+const loadAccounts = () => import("./Accounts");
+const loadTransactions = () => import("./Transactions");
+const loadReports = () => import("./Reports");
+const loadRecurring = () => import("./Recurring");
 const Dashboard = lazy(() =>
-  import("./Dashboard").then((module) => ({ default: module.Dashboard })),
+  loadDashboard().then((module) => ({ default: module.Dashboard })),
 );
 const Accounts = lazy(() =>
-  import("./Accounts").then((module) => ({ default: module.Accounts })),
+  loadAccounts().then((module) => ({ default: module.Accounts })),
 );
 const Transactions = lazy(() =>
-  import("./Transactions").then((module) => ({ default: module.Transactions })),
+  loadTransactions().then((module) => ({ default: module.Transactions })),
 );
 const CashFlow = lazy(() =>
-  import("./Reports").then((module) => ({ default: module.CashFlow })),
+  loadReports().then((module) => ({ default: module.CashFlow })),
 );
 const Reports = lazy(() =>
-  import("./Reports").then((module) => ({ default: module.Reports })),
+  loadReports().then((module) => ({ default: module.Reports })),
 );
 const Recurring = lazy(() =>
-  import("./Recurring").then((module) => ({ default: module.Recurring })),
+  loadRecurring().then((module) => ({ default: module.Recurring })),
 );
 const Investments = lazy(() =>
   import("./Investments").then((module) => ({ default: module.Investments })),
@@ -128,6 +133,30 @@ export function Shell() {
     if (new URLSearchParams(location.search).get("feedback") === "1")
       setFeedback(true);
   }, [location.search]);
+  // Warm the primary lazy route bundles once the initial screen is settled so
+  // switching pages on laptop and iPad does not wait on a chunk download.
+  useEffect(() => {
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean } }
+    ).connection;
+    if (connection?.saveData) return;
+    const prefetch = () => {
+      void loadDashboard();
+      void loadAccounts();
+      void loadTransactions();
+      void loadReports();
+      void loadRecurring();
+    };
+    const requestIdle = window.requestIdleCallback as
+      | ((cb: () => void, opts?: { timeout: number }) => number)
+      | undefined;
+    if (typeof requestIdle === "function") {
+      const id = requestIdle(prefetch, { timeout: 2500 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = globalThis.setTimeout(prefetch, 1200);
+    return () => globalThis.clearTimeout(timer);
+  }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {

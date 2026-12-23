@@ -104,14 +104,16 @@ export async function saveMerchantForUser(
       const before = await owned(ctx, id);
       await ctx.db.patch(id, { name, color, normalizedName });
       // Banks keep sending the old statement name; remember it so the next
-      // sync lands on this merchant instead of recreating the old one.
-      if (before.normalizedName !== normalizedName)
+      // sync lands on this merchant instead of recreating the old one. Only
+      // reindex transactions when the normalized name actually changed.
+      if (before.normalizedName !== normalizedName) {
         await recordMerchantAlias(ctx, ctx.userId, before.normalizedName, id);
-      await ctx.scheduler.runAfter(0, internal.settings.reindexMerchant, {
-        userId: ctx.userId,
-        merchantId: id,
-        cursor: null,
-      });
+        await ctx.scheduler.runAfter(0, internal.settings.reindexMerchant, {
+          userId: ctx.userId,
+          merchantId: id,
+          cursor: null,
+        });
+      }
       return id;
     }
     return await ctx.db.insert("merchants", {
@@ -148,10 +150,11 @@ export const reindexMerchant = internalMutation({
         q.eq("userId", args.userId).eq("merchantId", args.merchantId),
       )
       .paginate({ cursor: args.cursor, numItems: 100 });
-    for (const tx of rows.page)
-      await ctx.db.patch(tx._id, {
-        searchText: await refreshSearch(userCtx, tx),
-      });
+    for (const tx of rows.page) {
+      const searchText = await refreshSearch(userCtx, tx);
+      if (searchText !== tx.searchText)
+        await ctx.db.patch(tx._id, { searchText });
+    }
     if (!rows.isDone)
       await ctx.scheduler.runAfter(0, internal.settings.reindexMerchant, {
         ...args,

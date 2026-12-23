@@ -1,5 +1,23 @@
 # Verification record
 
+## December 23 — Auth timeout fix, Plaid OAuth/guards, performance & iPad touch pass
+
+- **Live dev backend (`stoic-narwhal-224`)**: Deployed functions via `npx convex dev --once` (4.73s) and verified real Convex Cloud execution on a temporary fictional QA account (scheduled for self-service deletion afterward):
+  - PBKDF2-SHA512 (`210,000` iterations via Web Crypto) sign-up completed end-to-end in `944ms` cold; valid sign-in verified in `325ms` first / `176ms` warm (replacing pure-JS Scrypt, which exceeded Convex's 1-second mutation limit in production on Dec 23).
+  - Wrong-password sign-in returned the client-safe `ConvexError` (`"The email or password is incorrect."`) in `192ms` instead of a redacted server error.
+  - `transactions.reportSummary` (6-month timeline + current month) completed in `169ms` in one query; `transactions.list` with `sort: "oldest"` and `review: "unreviewed"` returned ascending rows in `91ms`.
+- **Browser QA (Chromium `agent-browser` against local Vite + `stoic-narwhal-224`)**:
+  - `/sign-in` at `390×844` dark: `scrollWidth === innerWidth === 390` (no horizontal overflow); submitting invalid credentials rendered `"The email or password is incorrect."` inline inside `.auth-error` with inline `Forgot password?` aligned beside the Password label.
+  - Dark profile menu hover: `.profile-menu` `rgb(42, 42, 38)` with hovered item `rgb(60, 60, 54)` (`--menu-hover`).
+  - Settings → Merchants clicking `Edit`: panel rect stayed fixed at `{ left: 464, width: 933 }` (`deltaLeft: 0`, `deltaWidth: 0`), `body[data-scroll-locked]` computed `margin-right: 0px` and `padding-right: 0px`.
+  - Cash Flow (Yearly 2026) and Reports (6M) rendered totals (`$51,944 / $26,618 / $25,326` and `$23,647 / $13,135 / $10,513`) from `reportSummary`; clicking `Rent` opened the drilldown drawer via `reportDrilldown` (6 rows, `$14,100.00`).
+  - Transactions at `820×1180` (11" iPad portrait): `Amount` cell computed `position: sticky`, fully visible (`left: 677`, `right: 801`, `docOverflow: false`); switching to `Oldest first` returned `April 1, 2026` first with `Oldest 100 transactions · scroll for more`. Zero console or page errors.
+- **Real iPadOS 27.2 Simulator Safari (`iPad Air 11-inch (M4)`)**:
+  - Verified `/demo` Dashboard, Transactions, Reports, and `/sign-in` in real Safari (light appearance).
+  - Confirmed sticky `Amount` column and always-visible category chevrons on 11" iPad portrait Transactions, tapping a category picker opened cleanly without raising the on-screen keyboard over the list, and tapping the `InfoTip` (`How this period is counted`) on Reports opened the `.info-popover` card cleanly by finger.
+- **Automated checks**: `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), `npm test` (57 files, 425 tests including PBKDF2/legacy Scrypt auto-upgrade and server-side `reportSummary`/`reportDrilldown`/`list` filter & sort tests), and `npm run build` all passed.
+- **Remaining proof boundaries**: Production Convex (`confident-kiwi-9`) and Netlify (`main`) have not been deployed yet pending approval; real Plaid bank OAuth / Schwab OAuth approval and Plaid Trial item counter remain to be confirmed by the account holder in `dashboard.plaid.com`; desktop macOS Safari with macOS "Show scroll bars: Always" was not separately exercised beyond Chromium and iPadOS Safari.
+
 ## December 21 — Convex dependency patches
 
 - A clean install resolved a single `ws` at 8.23.1. Both router packages remained on 7.18.7. `npm audit --omit=dev` found zero vulnerabilities.

@@ -150,3 +150,171 @@ test("the transactions summary totals exactly the filtered rows", async () => {
     totalCents: 9999,
   });
 });
+
+test("reportSummary, reportDrilldown, and server-side list filters/sort match finance rules", async () => {
+  const { t, ids } = await fixture();
+  const alice = t.withIdentity({ subject: ids.userId });
+  const extra = await t.run(async (ctx) => {
+    const incomeGroup = await ctx.db.insert("groups", {
+      userId: ids.userId,
+      name: "Income",
+      kind: "income",
+      order: 1,
+    });
+    const transferGroup = await ctx.db.insert("groups", {
+      userId: ids.userId,
+      name: "Transfers",
+      kind: "transfer",
+      order: 2,
+    });
+    const paycheck = await ctx.db.insert("categories", {
+      userId: ids.userId,
+      groupId: incomeGroup,
+      name: "Paycheck",
+      emoji: "$",
+      enabled: true,
+      order: 0,
+    });
+    const transfer = await ctx.db.insert("categories", {
+      userId: ids.userId,
+      groupId: transferGroup,
+      name: "Transfer",
+      emoji: "T",
+      enabled: true,
+      order: 0,
+    });
+    const account = (
+      await ctx.db
+        .query("accounts")
+        .withIndex("by_userId", (q) => q.eq("userId", ids.userId))
+        .first()
+    )!;
+    const merchant = (
+      await ctx.db
+        .query("merchants")
+        .withIndex("by_userId", (q) => q.eq("userId", ids.userId))
+        .first()
+    )!;
+    const insertTx = (fields: {
+      date: string;
+      amountCents: number;
+      categoryId: typeof paycheck;
+      pending?: boolean;
+      hidden?: boolean;
+      attachmentCount?: number;
+    }) =>
+      ctx.db.insert("transactions", {
+        userId: ids.userId,
+        accountId: account._id,
+        merchantId: merchant._id,
+        originalName: "Fictional market",
+        notes: "",
+        tagIds: [],
+        pending: false,
+        source: "manual",
+        searchText: "fictional market",
+        updatedAt: 0,
+        editedFields: [],
+        reviewed: true,
+        hidden: false,
+        splits: [],
+        ...fields,
+      });
+    await insertTx({
+      date: "2026-09-01",
+      amountCents: -20000,
+      categoryId: paycheck,
+    });
+    await insertTx({
+      date: "2026-09-03",
+      amountCents: 5000,
+      categoryId: transfer,
+    });
+    await insertTx({
+      date: "2026-09-04",
+      amountCents: 1500,
+      categoryId: ids.groceries,
+      pending: true,
+    });
+    await insertTx({
+      date: "2026-09-05",
+      amountCents: 2500,
+      categoryId: ids.groceries,
+      hidden: true,
+      attachmentCount: 1,
+    });
+    return { merchantId: merchant._id };
+  });
+
+  // Server-side reportSummary computes primary period + wider timeline in one query.
+  const report = await alice.query(api.transactions.reportSummary, {
+    from: "2026-09-01",
+    to: "2026-09-30",
+    timelineFrom: "2026-08-01",
+    timelineTo: "2026-09-30",
+    groupBy: "category",
+  });
+  expect(report).toMatchObject({
+    income: 20000,
+    expense: 9000,
+    savings: 11000,
+    count: 7,
+    complete: true,
+  });
+  expect(report.rate).toBeCloseTo(55, 6);
+  expect(report.spending.map((r) => [r.name, r.value, r.count])).toEqual([
+    ["Groceries", 5200, 2],
+    ["Dining", 3800, 2],
+  ]);
+  expect(report.timelineMonths.map((m) => [m.month, m.expense])).toEqual([
+    ["2026-08", 999],
+    ["2026-09", 9000],
+  ]);
+
+  // reportDrilldown returns split-adjusted entries matching the breakdown row.
+  const drill = await alice.query(api.transactions.reportDrilldown, {
+    from: "2026-09-01",
+    to: "2026-09-30",
+    groupBy: "category",
+    rowId: `expense:${ids.groceries}`,
+  });
+  expect(drill.complete).toBe(true);
+  expect(drill.entries.map((e) => [e.tx.date, e.amountCents])).toEqual([
+    ["2026-09-12", 1000],
+    ["2026-09-02", 4200],
+  ]);
+
+  // Merchant grouping & drilldown resolve merchant names and narrow via merchant index.
+  const byMerchant = await alice.query(api.transactions.reportSummary, {
+    from: "2026-09-01",
+    to: "2026-09-30",
+    groupBy: "merchant",
+  });
+  expect(byMerchant.spending[0]).toMatchObject({
+    id: `expense:${extra.merchantId}`,
+    name: "Fictional market",
+    value: 9000,
+  });
+
+  // Server-side list filtering (including splits, receipts, minCents) and oldest sort.
+  const oldestGroceries = await alice.query(api.transactions.list, {
+    paginationOpts: { cursor: null, numItems: 50 },
+    from: "2026-08-01",
+    to: "2026-09-30",
+    categoryId: ids.groceries,
+    visibility: "visible",
+    sort: "oldest",
+  });
+  expect(oldestGroceries.page.map((tx) => tx.date)).toEqual([
+    "2026-08-30",
+    "2026-09-02",
+    "2026-09-04",
+    "2026-09-12",
+  ]);
+  const receiptOnly = await alice.query(api.transactions.list, {
+    paginationOpts: { cursor: null, numItems: 50 },
+    receipts: true,
+  });
+  expect(receiptOnly.page).toHaveLength(1);
+  expect(receiptOnly.page[0].date).toBe("2026-09-05");
+});

@@ -10,6 +10,7 @@ import type { Metadata } from "./types";
 export type { Metadata } from "./types";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { TransactionFilters } from "../../convex/lib/transactionFilters";
 import { Loading } from "../components/folio/ui";
 import { CategoryIcon } from "../components/folio/CategoryIcon";
 import { demoLoadingText, isDemoSession } from "./demo";
@@ -66,7 +67,8 @@ export function useTransactions(
     search?: string;
     accountId?: Id<"accounts">;
     merchantId?: Id<"merchants">;
-  } = {},
+    sort?: "newest" | "oldest";
+  } & TransactionFilters = {},
   autoLoad = false,
 ) {
   const result = usePaginatedQuery(api.transactions.list, args, {

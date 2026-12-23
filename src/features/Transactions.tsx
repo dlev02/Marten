@@ -5,7 +5,15 @@ import {
 } from "../lib/amountVisibility";
 import { CategoryIcon } from "../components/folio/CategoryIcon";
 import { transactionDatePresets } from "../lib/dateRanges";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useMutation, useQuery } from "../lib/convex";
 import { useSearchParams } from "react-router-dom";
 import * as Popover from "@radix-ui/react-popover";
@@ -75,7 +83,7 @@ function amountCents(text: string) {
     : undefined;
 }
 export function Transactions() {
-  useAmountsHidden();
+  const hideAmounts = useAmountsHidden();
   const data = useData(),
     [params, setParams] = useSearchParams();
   const [search, setSearch] = useState(params.get("search") ?? ""),
@@ -153,10 +161,8 @@ export function Transactions() {
   useEffect(() => {
     if (requestedImport) setImportOpen(true);
   }, [requestedImport]);
-  // Filters the server index cannot apply, other sorts and exports need every
-  // row; the default list loads a page at a time as you scroll, which keeps a
-  // large history from being re-read on every visit. The summary is computed
-  // on the server instead, so turning it on never loads the whole history.
+  // Date-ordered lists and all page filters run on the server one page at a
+  // time; only amount sorts and full CSV exports load the entire range.
   const [exportPending, setExportPending] = useState(false);
   const filterArgs = useMemo<TransactionFilters>(
     () => ({
@@ -171,10 +177,11 @@ export function Transactions() {
     }),
     [tab, category, tag, review, visibility, source, minimum, maximum],
   );
+  const hasActiveFilter = Object.values(filterArgs).some(
+    (value) => value !== undefined,
+  );
   const needsEveryRow =
-    Object.values(filterArgs).some((value) => value !== undefined) ||
-    sort !== "newest" ||
-    exportPending;
+    sort === "largest" || sort === "smallest" || exportPending;
   const rangeArgs = {
     from: from || undefined,
     to: to || undefined,
@@ -182,7 +189,14 @@ export function Transactions() {
     accountId: (account || undefined) as Id<"accounts"> | undefined,
     merchantId: (merchant || undefined) as Id<"merchants"> | undefined,
   };
-  const result = useTransactions(rangeArgs, needsEveryRow);
+  const result = useTransactions(
+    {
+      ...rangeArgs,
+      ...filterArgs,
+      sort: sort === "oldest" ? "oldest" : "newest",
+    },
+    needsEveryRow,
+  );
   const summary = useQuery(
     api.transactions.summary,
     showSummary ? { ...rangeArgs, ...filterArgs } : "skip",
@@ -204,6 +218,26 @@ export function Transactions() {
         ),
     [result.results, filterArgs, sort],
   );
+  // Sparse server-filtered pages scan up to 2,000 rows per call; advance until
+  // at least a screenful of matches arrives so rare filters do not look empty.
+  const needsFill =
+    !needsEveryRow &&
+    (hasActiveFilter || !!debounced) &&
+    transactions.length < 40 &&
+    listStatus === "CanLoadMore";
+  useEffect(() => {
+    if (needsFill) loadMore(200);
+  }, [needsFill, loadMore]);
+  const recurringByMerchant = useMemo(() => {
+    const map = new Map<Id<"merchants">, Doc<"recurring">[]>();
+    for (const schedule of data.recurring) {
+      if (!schedule.active) continue;
+      const list = map.get(schedule.merchantId);
+      if (list) list.push(schedule);
+      else map.set(schedule.merchantId, [schedule]);
+    }
+    return map;
+  }, [data.recurring]);
   // Render rows in batches as you scroll; a filter or sort that loads the
   // whole history would otherwise mount thousands of rows at once.
   const [renderLimit, setRenderLimit] = useState(ROW_BATCH);
@@ -248,22 +282,33 @@ export function Transactions() {
       minimum,
       maximum,
     ].filter(Boolean).length;
-  const openTx = (id: string | null) => {
-    setSelected(id);
-    const next = new URLSearchParams(params);
-    if (id) next.set("transaction", id);
-    else next.delete("transaction");
-    setParams(next, { replace: true });
-  };
-  function toggle(id: Id<"transactions">) {
-    setChecked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else if (next.size < 100) next.add(id);
-      else toast("Select up to 100 transactions at a time.", true);
-      return next;
-    });
-  }
+  const openTx = useCallback(
+    (id: string | null) => {
+      setSelected(id);
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (id) next.set("transaction", id);
+          else next.delete("transaction");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
+  const toggle = useCallback(
+    (id: Id<"transactions">) => {
+      setChecked((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else if (next.size < 100) next.add(id);
+        else toast("Select up to 100 transactions at a time.", true);
+        return next;
+      });
+    },
+    [toast],
+  );
   useEffect(() => {
     if (exportPending && result.status === "Exhausted") {
       setExportPending(false);
@@ -290,14 +335,15 @@ export function Transactions() {
         ],
         ...transactions.map((t) => [
           t.date,
-          data.merchants.find((m) => m._id === t.merchantId)?.name ??
+          (t.merchantId ? byId.merchants.get(t.merchantId)?.name : undefined) ??
             t.originalName,
-          data.categories.find((c) => c._id === t.categoryId)?.name ?? "",
-          data.accounts.find((a) => a._id === t.accountId)?.name ?? "",
+          (t.categoryId ? byId.categories.get(t.categoryId)?.name : undefined) ??
+            "",
+          byId.accounts.get(t.accountId)?.name ?? "",
           (t.amountCents / 100).toFixed(2),
           t.notes,
           t.tagIds
-            .map((id) => data.tags.find((tag) => tag._id === id)?.name ?? "")
+            .map((id) => byId.tags.get(id)?.name ?? "")
             .join("; "),
           String(t.pending),
           String(t.hidden),
@@ -537,9 +583,9 @@ export function Transactions() {
                 <>
                   {result.status === "Exhausted"
                     ? `${transactions.length.toLocaleString()} transactions`
-                    : needsEveryRow
+                    : needsEveryRow || needsFill
                       ? `${transactions.length.toLocaleString()} transactions · loading more…`
-                      : `Newest ${transactions.length.toLocaleString()} transactions · scroll for more`}
+                      : `${sort === "oldest" ? "Oldest" : "Newest"} ${transactions.length.toLocaleString()} transactions · scroll for more`}
                 </>
               )}
             </small>
@@ -690,7 +736,9 @@ export function Transactions() {
             </span>
           </div>
         )}
-        {result.status === "LoadingFirstPage" ? (
+        {result.status === "LoadingFirstPage" ||
+        (!transactions.length &&
+          (needsFill || result.status === "LoadingMore")) ? (
           <Loading />
         ) : transactions.length ? (
           <div className="table-scroll">
@@ -742,13 +790,6 @@ export function Transactions() {
               </thead>
               <tbody>
                 {rendered.map((tx, index) => {
-                  const merchant = tx.merchantId
-                      ? byId.merchants.get(tx.merchantId)
-                      : undefined,
-                    category = tx.categoryId
-                      ? byId.categories.get(tx.categoryId)
-                      : undefined,
-                    account = byId.accounts.get(tx.accountId);
                   const dayStart =
                     index === 0 || transactions[index - 1].date !== tx.date;
                   return (
@@ -773,142 +814,32 @@ export function Transactions() {
                           <td />
                         </tr>
                       )}
-                      <tr
-                        className={`${tx._id === selected ? "selected " : ""}${tx.hidden ? "hidden-transaction" : ""}`}
-                        onClick={() =>
-                          selecting ? toggle(tx._id) : openTx(tx._id)
+                      <TransactionRow
+                        tx={tx}
+                        merchant={
+                          tx.merchantId
+                            ? byId.merchants.get(tx.merchantId)
+                            : undefined
                         }
-                      >
-                        <td className="merchant-table-cell">
-                          {selecting && (
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${merchant?.name ?? tx.originalName}`}
-                              checked={checked.has(tx._id)}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() => toggle(tx._id)}
-                            />
-                          )}
-                          <button
-                            className="merchant-cell"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              selecting ? toggle(tx._id) : openTx(tx._id);
-                            }}
-                          >
-                            <Avatar
-                              name={merchant?.name ?? tx.originalName}
-                              logo={merchant?.resolvedLogoUrl}
-                              color={merchant?.color}
-                            />
-                            <span>
-                              <strong>
-                                {merchant?.name ?? tx.originalName}
-                              </strong>
-                              {(() => {
-                                const matches = data.recurring.filter(
-                                  (schedule) =>
-                                    matchesRecurringSchedule(schedule, tx),
-                                );
-                                return (
-                                  matches.length > 0 && (
-                                    <small
-                                      className="transaction-recurring-label"
-                                      title="Matches schedule details; payment status is managed in Recurring"
-                                    >
-                                      <Repeat2 size={12} />
-                                      {matches.length === 1
-                                        ? recurringName(
-                                            matches[0],
-                                            merchant?.name,
-                                          )
-                                        : `${matches.length} schedule matches`}
-                                    </small>
-                                  )
-                                );
-                              })()}
-                              {sort !== "newest" && sort !== "oldest" && (
-                                <small>{dateLabel(tx.date)}</small>
-                              )}
-                            </span>
-                            {!tx.reviewed && (
-                              <span
-                                className="review-dot"
-                                title="Needs review"
-                              />
-                            )}
-                            {columns.notes && tx.notes && (
-                              <MessageSquare size={14} className="muted" />
-                            )}
-                            {(tx.attachmentCount ?? 0) > 0 && (
-                              <Receipt size={14} className="muted" />
-                            )}
-                          </button>
-                        </td>
-                        {columns.category && (
-                          <td onClick={(e) => e.stopPropagation()}>
-                            <InlineCategory
-                              transaction={tx}
-                              label={`${tx.splits.length ? "Split · " : ""}${category?.name ?? "Uncategorized"}`}
-                            />
-                          </td>
+                        category={
+                          tx.categoryId
+                            ? byId.categories.get(tx.categoryId)
+                            : undefined
+                        }
+                        account={byId.accounts.get(tx.accountId)}
+                        tagsById={byId.tags}
+                        merchantRecurring={recurringByMerchant.get(
+                          tx.merchantId,
                         )}
-                        {columns.account && (
-                          <td>
-                            <span
-                              className="account-cell"
-                              title={account?.name}
-                            >
-                              <Avatar
-                                name={account?.institution ?? "Account"}
-                                logo={account?.logoUrl}
-                                size="small"
-                              />
-                              <span className="account-label">
-                                {account?.name}
-                              </span>
-                            </span>
-                          </td>
-                        )}
-                        {columns.tags && (
-                          <td>
-                            <div className="tag-cell">
-                              {tx.tagIds.map((id) => {
-                                const tag = byId.tags.get(id);
-                                return (
-                                  tag && (
-                                    <span
-                                      key={id}
-                                      className="tag-chip"
-                                      style={{ background: tag.color + "25" }}
-                                    >
-                                      {tag.name}
-                                    </span>
-                                  )
-                                );
-                              })}
-                            </div>
-                          </td>
-                        )}
-                        <td
-                          className={`amount ${tx.amountCents < 0 ? "positive" : ""}`}
-                        >
-                          {tx.pending && (
-                            <span className="pending-badge" title="Pending">
-                              P
-                            </span>
-                          )}
-                          {tx.amountCents < 0 ? "+" : ""}
-                          {money(
-                            Math.abs(tx.amountCents),
-                            true,
-                            account?.currency ?? "USD",
-                          )}
-                        </td>
-                        <td className="end-cell">
-                          <ChevronRight size={16} />
-                        </td>
-                      </tr>
+                        columns={columns}
+                        showDate={sort !== "newest" && sort !== "oldest"}
+                        selected={tx._id === selected}
+                        selecting={selecting}
+                        isChecked={checked.has(tx._id)}
+                        hideAmounts={hideAmounts}
+                        onToggle={toggle}
+                        onOpen={openTx}
+                      />
                     </Fragment>
                   );
                 })}
@@ -1010,6 +941,152 @@ export function Transactions() {
     </>
   );
 }
+const TransactionRow = memo(function TransactionRow({
+  tx,
+  merchant,
+  category,
+  account,
+  tagsById,
+  merchantRecurring,
+  columns,
+  showDate,
+  selected,
+  selecting,
+  isChecked,
+  hideAmounts: _hideAmounts,
+  onToggle,
+  onOpen,
+}: {
+  tx: Doc<"transactions">;
+  merchant?: ReturnType<typeof useData>["merchants"][number];
+  category?: Doc<"categories">;
+  account?: Doc<"accounts">;
+  tagsById: Map<string, Doc<"tags">>;
+  merchantRecurring?: Doc<"recurring">[];
+  columns: { category: boolean; account: boolean; notes: boolean; tags: boolean };
+  showDate: boolean;
+  selected: boolean;
+  selecting: boolean;
+  isChecked: boolean;
+  hideAmounts: boolean;
+  onToggle: (id: Id<"transactions">) => void;
+  onOpen: (id: string | null) => void;
+}) {
+  const matches = useMemo(
+    () =>
+      merchantRecurring?.length
+        ? merchantRecurring.filter((schedule) =>
+            matchesRecurringSchedule(schedule, tx),
+          )
+        : [],
+    [merchantRecurring, tx],
+  );
+  return (
+    <tr
+      className={`${selected ? "selected " : ""}${tx.hidden ? "hidden-transaction" : ""}`}
+      onClick={() => (selecting ? onToggle(tx._id) : onOpen(tx._id))}
+    >
+      <td className="merchant-table-cell">
+        {selecting && (
+          <input
+            type="checkbox"
+            aria-label={`Select ${merchant?.name ?? tx.originalName}`}
+            checked={isChecked}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => onToggle(tx._id)}
+          />
+        )}
+        <button
+          className="merchant-cell"
+          onClick={(e) => {
+            e.stopPropagation();
+            selecting ? onToggle(tx._id) : onOpen(tx._id);
+          }}
+        >
+          <Avatar
+            name={merchant?.name ?? tx.originalName}
+            logo={merchant?.resolvedLogoUrl}
+            color={merchant?.color}
+          />
+          <span>
+            <strong>{merchant?.name ?? tx.originalName}</strong>
+            {matches.length > 0 && (
+              <small
+                className="transaction-recurring-label"
+                title="Matches schedule details; payment status is managed in Recurring"
+              >
+                <Repeat2 size={12} />
+                {matches.length === 1
+                  ? recurringName(matches[0], merchant?.name)
+                  : `${matches.length} schedule matches`}
+              </small>
+            )}
+            {showDate && <small>{dateLabel(tx.date)}</small>}
+          </span>
+          {!tx.reviewed && <span className="review-dot" title="Needs review" />}
+          {columns.notes && tx.notes && (
+            <MessageSquare size={14} className="muted" />
+          )}
+          {(tx.attachmentCount ?? 0) > 0 && (
+            <Receipt size={14} className="muted" />
+          )}
+        </button>
+      </td>
+      {columns.category && (
+        <td onClick={(e) => e.stopPropagation()}>
+          <InlineCategory
+            transaction={tx}
+            label={`${tx.splits.length ? "Split · " : ""}${category?.name ?? "Uncategorized"}`}
+          />
+        </td>
+      )}
+      {columns.account && (
+        <td>
+          <span className="account-cell" title={account?.name}>
+            <Avatar
+              name={account?.institution ?? "Account"}
+              logo={account?.logoUrl}
+              size="small"
+            />
+            <span className="account-label">{account?.name}</span>
+          </span>
+        </td>
+      )}
+      {columns.tags && (
+        <td>
+          <div className="tag-cell">
+            {tx.tagIds.map((id) => {
+              const tag = tagsById.get(id);
+              return (
+                tag && (
+                  <span
+                    key={id}
+                    className="tag-chip"
+                    style={{ background: tag.color + "25" }}
+                  >
+                    {tag.name}
+                  </span>
+                )
+              );
+            })}
+          </div>
+        </td>
+      )}
+      <td className={`amount ${tx.amountCents < 0 ? "positive" : ""}`}>
+        {tx.pending && (
+          <span className="pending-badge" title="Pending">
+            P
+          </span>
+        )}
+        {tx.amountCents < 0 ? "+" : ""}
+        {money(Math.abs(tx.amountCents), true, account?.currency ?? "USD")}
+      </td>
+      <td className="end-cell">
+        <ChevronRight size={16} />
+      </td>
+    </tr>
+  );
+});
 function InlineCategory({
   transaction,
   label,

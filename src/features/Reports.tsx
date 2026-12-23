@@ -6,7 +6,7 @@ import {
 import { CategoryIcon } from "../components/folio/CategoryIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useMutation } from "../lib/convex";
+import { useMutation, useQuery } from "../lib/convex";
 import {
   BarChart3,
   LayoutGrid,
@@ -24,13 +24,11 @@ import {
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { entries } from "../../convex/lib/finance";
 import {
   accountOptions,
   categoryOptions,
   merchantOptions,
   useData,
-  useTransactions,
 } from "../lib/data";
 import {
   csv,
@@ -86,6 +84,16 @@ import "./reports.css";
 type Summary = ReturnType<typeof summarize>;
 type BreakdownRow = Summary["spending"][number];
 type Period = ReportPeriod;
+type GroupBy = "category" | "group" | "merchant";
+const emptySummary: Summary = {
+  income: 0,
+  expense: 0,
+  savings: 0,
+  rate: 0,
+  spending: [],
+  earnings: [],
+  months: [],
+};
 const groupOptions = [
   { value: "category", label: "By category" },
   { value: "group", label: "By group" },
@@ -105,33 +113,29 @@ type ReportFilters = {
 function useReport(
   from: string,
   to: string,
-  groupBy: string,
+  groupBy: GroupBy,
   filters: ReportFilters,
+  skip: boolean,
 ) {
-  const data = useData(),
-    transactions = useTransactions(
-      {
-        from,
-        to,
-        accountId: filters.accountId,
-        merchantId: filters.merchantId,
-      },
-      true,
-    );
-  const matching = useMemo(
-    () =>
-      transactions.results.filter(
-        (tx) => !filters.tagId || tx.tagIds.includes(filters.tagId),
-      ),
-    [transactions.results, filters.tagId],
+  const reportData = useQuery(
+    api.transactions.reportSummary,
+    skip
+      ? "skip"
+      : {
+          from,
+          to,
+          groupBy,
+          accountId: filters.accountId,
+          categoryId: filters.categoryId,
+          merchantId: filters.merchantId,
+          tagId: filters.tagId,
+        },
   );
-  const summary = useMemo(
-    () => summarize(matching, data, groupBy, filters.categoryId),
-    [matching, data, groupBy, filters.categoryId],
-  );
-  const complete = transactions.status === "Exhausted";
+  const summary: Summary = reportData ?? emptySummary;
+  const complete = !skip && reportData !== undefined;
+  const partial = complete && !reportData.complete;
   const timeline = useMemo(() => {
-    if (from > to) return [];
+    if (skip || from > to) return [];
     const result: Summary["months"] = [],
       months = new Map(summary.months.map((m) => [m.month, m]));
     const first = new Date(`${from}T12:00:00`),
@@ -153,13 +157,13 @@ function useReport(
       });
     }
     return result;
-  }, [summary.months, from, to]);
+  }, [summary.months, from, to, skip]);
   return {
     summary,
     complete,
+    partial,
     timeline,
-    count: matching.length,
-    transactions: matching,
+    count: reportData?.count ?? 0,
   };
 }
 function Totals({
@@ -210,8 +214,8 @@ function GroupPicker({
   value,
   onChange,
 }: {
-  value: string;
-  onChange: (value: string) => void;
+  value: GroupBy;
+  onChange: (value: GroupBy) => void;
 }) {
   useAmountsHidden();
   // The options read "By category", so the control needs no separate label.
@@ -220,7 +224,7 @@ function GroupPicker({
       aria-label="Group report by"
       icon={<Layers size={15} />}
       value={value}
-      onValueChange={onChange}
+      onValueChange={(next) => onChange(next as GroupBy)}
       options={groupOptions}
     />
   );
@@ -562,13 +566,19 @@ function chartTitle(report: ReportKind, chart: ChartKind) {
   return `${subject} ${chart === "bar" ? "over time" : "breakdown"}`;
 }
 /** Sits in the chart header so the basis for the numbers is beside them. */
-function ReportBasis({ count }: { count: number }) {
+function ReportBasis({ count, partial }: { count: number; partial?: boolean }) {
   return (
     <span className="report-basis">
-      {count.toLocaleString()} transactions
+      {partial
+        ? `Newest ${count.toLocaleString()} transactions (partial)`
+        : `${count.toLocaleString()} transactions`}
       <InfoTip
         label="How this period is counted"
-        text="Pending, hidden and transfer entries are left out of income and expenses."
+        text={
+          partial
+            ? "This date range exceeded the single-query scan limit, so totals reflect the newest transactions only. Narrow the date range or add a filter for complete totals."
+            : "Pending, hidden and transfer entries are left out of income and expenses."
+        }
       />
     </span>
   );
@@ -607,48 +617,6 @@ const drillSortOptions: { value: DrillSort; label: string }[] = [
   { value: "amount-asc", label: "Amount · low to high" },
 ];
 type DrillEntry = { tx: Doc<"transactions">; amountCents: number };
-/**
- * Transactions behind one breakdown row, using the same entry rules as
- * `summarize` so split allocations and the category filter match the table.
- * Amounts are the row's share of each transaction, signed the way the row is
- * (income and expenses both read as positive totals).
- */
-function drilldownEntries(
-  transactions: Doc<"transactions">[],
-  data: ReturnType<typeof useData>,
-  groupBy: string,
-  rowId: string,
-  categoryId?: string,
-): DrillEntry[] {
-  const categories = new Map(data.categories.map((c) => [c._id, c])),
-    groups = new Map(data.groups.map((g) => [g._id, g]));
-  const result: DrillEntry[] = [];
-  for (const tx of transactions) {
-    if (tx.removedFromBank) continue;
-    let amountCents = 0,
-      matched = false;
-    for (const entry of entries(tx)) {
-      if (categoryId && entry.categoryId !== categoryId) continue;
-      const category = categories.get(entry.categoryId),
-        categoryGroup = category && groups.get(category.groupId);
-      if (!categoryGroup || categoryGroup.kind === "transfer") continue;
-      const id =
-        groupBy === "merchant"
-          ? entry.merchantId
-          : groupBy === "group"
-            ? categoryGroup._id
-            : entry.categoryId;
-      if (`${categoryGroup.kind}:${id}` !== rowId) continue;
-      matched = true;
-      amountCents +=
-        categoryGroup.kind === "income"
-          ? -entry.amountCents
-          : entry.amountCents;
-    }
-    if (matched) result.push({ tx, amountCents });
-  }
-  return result;
-}
 function sortDrill(list: DrillEntry[], sort: DrillSort) {
   return [...list].sort((a, b) =>
     sort === "date-desc"
@@ -670,6 +638,8 @@ function sortDrill(list: DrillEntry[], sort: DrillSort) {
 function Drilldown({
   row,
   entries: sorted,
+  loading,
+  partial,
   sort,
   onSortChange,
   from,
@@ -679,6 +649,8 @@ function Drilldown({
 }: {
   row: BreakdownRow | null;
   entries: DrillEntry[];
+  loading: boolean;
+  partial: boolean;
   sort: DrillSort;
   onSortChange: (sort: DrillSort) => void;
   from: string;
@@ -701,18 +673,30 @@ function Drilldown({
   if (row) shown.current = row;
   const current = row ?? shown.current;
   const income = current?.id.startsWith("income:") ?? false;
-  const total = sorted.reduce((sum, entry) => sum + entry.amountCents, 0);
+  const loadedTotal = sorted.reduce((sum, entry) => sum + entry.amountCents, 0);
+  const total = loading || partial ? (current?.value ?? 0) : loadedTotal;
   const largest = sorted.reduce(
     (max, entry) => Math.max(max, entry.amountCents),
     0,
   );
   const stats = [
-    { name: "Transactions", value: sorted.length.toLocaleString() },
+    {
+      name: "Transactions",
+      value: loading
+        ? "—"
+        : partial
+          ? `${sorted.length.toLocaleString()}+`
+          : sorted.length.toLocaleString(),
+    },
     {
       name: "Average",
-      value: sorted.length ? money(total / sorted.length) : "—",
+      value:
+        !loading && sorted.length ? money(loadedTotal / sorted.length) : "—",
     },
-    { name: "Largest", value: sorted.length ? money(largest) : "—" },
+    {
+      name: "Largest",
+      value: !loading && sorted.length ? money(largest) : "—",
+    },
   ];
   return (
     <Modal
@@ -765,45 +749,58 @@ function Drilldown({
               options={drillSortOptions}
             />
           </div>
-          {sorted.length ? (
-            <div className="report-drilldown-list" role="list">
-              {sorted.map(({ tx, amountCents }) => {
-                const merchant = tx.merchantId
-                    ? merchants.get(tx.merchantId)
-                    : undefined,
-                  account = accounts.get(tx.accountId);
-                return (
-                  <button
-                    type="button"
-                    role="listitem"
-                    key={tx._id}
-                    className="report-drilldown-row"
-                    onClick={() => onOpen(tx._id)}
-                  >
-                    <Avatar
-                      name={merchant?.name ?? tx.originalName}
-                      logo={merchant?.resolvedLogoUrl}
-                      color={merchant?.color}
-                      size="small"
-                    />
-                    <span className="report-drilldown-merchant">
-                      <strong>{merchant?.name ?? tx.originalName}</strong>
-                      <small>
-                        {dateLabel(tx.date, { month: "short", day: "numeric" })}
-                        {" · "}
-                        {account?.name ?? "Account"}
-                      </small>
-                    </span>
-                    <span
-                      className={`report-drilldown-amount ${income ? "positive" : ""}`}
+          {loading ? (
+            <Loading text="Loading transactions…" />
+          ) : sorted.length ? (
+            <>
+              {partial && (
+                <p className="report-table-note">
+                  Showing the newest {sorted.length.toLocaleString()} matching
+                  transactions.
+                </p>
+              )}
+              <div className="report-drilldown-list" role="list">
+                {sorted.map(({ tx, amountCents }) => {
+                  const merchant = tx.merchantId
+                      ? merchants.get(tx.merchantId)
+                      : undefined,
+                    account = accounts.get(tx.accountId);
+                  return (
+                    <button
+                      type="button"
+                      role="listitem"
+                      key={tx._id}
+                      className="report-drilldown-row"
+                      onClick={() => onOpen(tx._id)}
                     >
-                      {income ? "+" : ""}
-                      {money(Math.abs(amountCents))}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                      <Avatar
+                        name={merchant?.name ?? tx.originalName}
+                        logo={merchant?.resolvedLogoUrl}
+                        color={merchant?.color}
+                        size="small"
+                      />
+                      <span className="report-drilldown-merchant">
+                        <strong>{merchant?.name ?? tx.originalName}</strong>
+                        <small>
+                          {dateLabel(tx.date, {
+                            month: "short",
+                            day: "numeric",
+                          })}
+                          {" · "}
+                          {account?.name ?? "Account"}
+                        </small>
+                      </span>
+                      <span
+                        className={`report-drilldown-amount ${income ? "positive" : ""}`}
+                      >
+                        {income ? "+" : ""}
+                        {money(Math.abs(amountCents))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
           ) : (
             <Empty
               title="No transactions match"
@@ -842,33 +839,40 @@ function useDrilldown(resetKey: string) {
 function DrilldownSection({
   drill,
   rows,
-  transactions,
   groupBy,
-  categoryId,
+  filters,
   from,
   to,
 }: {
   drill: ReturnType<typeof useDrilldown>;
   rows: BreakdownRow[];
-  transactions: Doc<"transactions">[];
-  groupBy: string;
-  categoryId?: string;
+  groupBy: GroupBy;
+  filters?: ReportFilters;
   from: string;
   to: string;
 }) {
   useAmountsHidden();
-  const data = useData();
   const [sort, setSort] = useState<DrillSort>("date-desc");
   const row = rows.find((item) => item.id === drill.selected) ?? null;
+  const drillData = useQuery(
+    api.transactions.reportDrilldown,
+    row
+      ? {
+          from,
+          to,
+          groupBy,
+          rowId: row.id,
+          accountId: filters?.accountId,
+          categoryId: filters?.categoryId,
+          merchantId: filters?.merchantId,
+          tagId: filters?.tagId,
+        }
+      : "skip",
+  );
+  const loading = !!row && drillData === undefined;
   const list = useMemo(
-    () =>
-      row
-        ? sortDrill(
-            drilldownEntries(transactions, data, groupBy, row.id, categoryId),
-            sort,
-          )
-        : [],
-    [row, transactions, data, groupBy, categoryId, sort],
+    () => (drillData ? sortDrill(drillData.entries, sort) : []),
+    [drillData, sort],
   );
   const index = list.findIndex((entry) => entry.tx._id === drill.openId);
   return (
@@ -876,6 +880,8 @@ function DrilldownSection({
       <Drilldown
         row={row}
         entries={list}
+        loading={loading}
+        partial={drillData !== undefined && !drillData.complete}
         sort={sort}
         onSortChange={setSort}
         from={from}
@@ -904,35 +910,28 @@ export function CashFlow() {
   const data = useData();
   const [anchor, setAnchor] = useState(monthStart()),
     [period, setPeriod] = useState<Period>("monthly"),
-    [groupBy, setGroupBy] = useState("category"),
+    [groupBy, setGroupBy] = useState<GroupBy>("category"),
     [chart, setChart] = useState<ChartKind>(
       () => data.profile?.chartDefaults?.cashflow ?? defaultCharts.cashflow,
     ),
     [stacked, setStacked] = useState(false);
   const range = periodDates(anchor, period);
   const periods = comparisonPeriods(anchor, period);
-  const transactions = useTransactions(
-    { from: periods[0].from, to: range.to },
-    true,
+  const reportData = useQuery(api.transactions.reportSummary, {
+    from: range.from,
+    to: range.to,
+    timelineFrom: periods[0].from,
+    timelineTo: range.to,
+    groupBy,
+  });
+  const complete = reportData !== undefined;
+  const partial = complete && !reportData.complete;
+  const summary: Summary = reportData ?? emptySummary;
+  const timeline = useMemo(
+    () => aggregatePeriods(reportData?.timelineMonths ?? [], periods),
+    [reportData?.timelineMonths, periods],
   );
-  const complete = transactions.status === "Exhausted";
-  const selectedTransactions = useMemo(
-    () =>
-      transactions.results.filter(
-        (tx) => tx.date >= range.from && tx.date <= range.to,
-      ),
-    [transactions.results, range.from, range.to],
-  );
-  const summary = useMemo(
-    () => summarize(selectedTransactions, data, groupBy),
-    [selectedTransactions, data, groupBy],
-  );
-  const history = useMemo(
-    () => summarize(transactions.results, data),
-    [transactions.results, data],
-  );
-  const timeline = aggregatePeriods(history.months, periods);
-  const count = selectedTransactions.length;
+  const count = reportData?.count ?? 0;
   const drill = useDrilldown(`${range.from}|${range.to}|${groupBy}`);
   const move = (direction: number) => {
     const date = new Date(`${anchor}T12:00:00`);
@@ -1008,7 +1007,7 @@ export function CashFlow() {
             className="report-chart-panel"
             action={
               <div className="report-chart-actions">
-                <ReportBasis count={count} />
+                <ReportBasis count={count} partial={partial} />
                 <ChartSwitcher
                   chart={chart}
                   report="cashflow"
@@ -1050,7 +1049,6 @@ export function CashFlow() {
           <DrilldownSection
             drill={drill}
             rows={[...summary.spending, ...summary.earnings]}
-            transactions={selectedTransactions}
             groupBy={groupBy}
             from={range.from}
             to={range.to}
@@ -1074,7 +1072,7 @@ export function Reports() {
   const [report, setReport] = useState<ReportKind>("cashflow"),
     [from, setFrom] = useState(() => monthOffset(monthStart(), -5)),
     [to, setTo] = useState(monthEnd()),
-    [groupBy, setGroupBy] = useState("category"),
+    [groupBy, setGroupBy] = useState<GroupBy>("category"),
     [chart, setChart] = useState<ChartKind>(
       () => data.profile?.chartDefaults?.cashflow ?? defaultCharts.cashflow,
     ),
@@ -1092,15 +1090,10 @@ export function Reports() {
   const {
     summary,
     complete: loaded,
+    partial,
     timeline,
     count,
-    transactions: reportTransactions,
-  } = useReport(
-    valid ? from : "9999-12-31",
-    valid ? to : "9999-12-31",
-    groupBy,
-    filters,
-  );
+  } = useReport(from, to, groupBy, filters, !valid);
   const complete = valid && loaded;
   const drill = useDrilldown(
     `${from}|${to}|${groupBy}|${report}|${filters.accountId ?? ""}|${filters.categoryId ?? ""}|${filters.merchantId ?? ""}|${filters.tagId ?? ""}`,
@@ -1122,7 +1115,7 @@ export function Reports() {
       setTo(saved.to);
       setGroupBy(
         groupOptions.some((g) => g.value === saved.groupBy)
-          ? saved.groupBy
+          ? (saved.groupBy as GroupBy)
           : "category",
       );
       setChart(normalizeReportChart(saved.chart, kind));
@@ -1335,7 +1328,7 @@ export function Reports() {
             className="report-chart-panel"
             action={
               <div className="report-chart-actions">
-                {complete && <ReportBasis count={count} />}
+                {complete && <ReportBasis count={count} partial={partial} />}
                 <ChartSwitcher
                   chart={chart}
                   report={report}
@@ -1398,9 +1391,8 @@ export function Reports() {
                   ...(report !== "income" ? summary.spending : []),
                   ...(report !== "spending" ? summary.earnings : []),
                 ]}
-                transactions={reportTransactions}
                 groupBy={groupBy}
-                categoryId={filters.categoryId}
+                filters={filters}
                 from={from}
                 to={to}
               />

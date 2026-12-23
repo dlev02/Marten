@@ -8,7 +8,7 @@ import {
   SortableHandle,
 } from "../components/folio/SortableList";
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "../lib/convex";
+import { useMutation, usePaginatedQuery, useQuery } from "../lib/convex";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowDown,
@@ -21,7 +21,8 @@ import {
 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { recurringDates } from "../../convex/lib/finance";
-import { accountNetWorth, useData, useTransactions } from "../lib/data";
+import { accountNetWorth, useData } from "../lib/data";
+import { lookups } from "../lib/lookups";
 import {
   dateLabel,
   localDate,
@@ -30,7 +31,6 @@ import {
   monthStart,
   message,
 } from "../lib/format";
-import { summarize } from "../lib/reporting";
 import {
   Avatar,
   Button,
@@ -74,8 +74,20 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
     from = monthStart(),
     to = monthEnd(),
     sixMonths = monthOffset(from, -5);
-  const monthly = useTransactions({ from, to }, true),
-    historyTx = useTransactions({ from: sixMonths, to }, true);
+  // One server aggregation supplies both monthly spending and the 6-month cash
+  // flow chart (and warms the exact cache entry used by Cash Flow).
+  const report = useQuery(api.transactions.reportSummary, {
+    from,
+    to,
+    timelineFrom: sixMonths,
+    timelineTo: to,
+    groupBy: "category",
+  });
+  const recent = usePaginatedQuery(
+    api.transactions.list,
+    { from, to },
+    { initialNumItems: 10 },
+  );
   const history = useQuery(api.workspace.netWorthHistory, {
     from: sixMonths,
     to: today,
@@ -83,14 +95,13 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const [customize, setCustomize] = useState(false),
     [range, setRange] = useState("6M"),
     [activeSpending, setActiveSpending] = useState<string | null>(null);
-  const summary = useMemo(
-      () => summarize(monthly.results, data),
-      [monthly.results, data],
-    ),
-    flow = useMemo(
-      () => summarize(historyTx.results, data),
-      [historyTx.results, data],
-    );
+  const byId = lookups(data);
+  const flow = useMemo(() => {
+    const months = report?.timelineMonths ?? [];
+    const income = months.reduce((sum, month) => sum + month.income, 0);
+    const expense = months.reduce((sum, month) => sum + month.expense, 0);
+    return { months, income, expense, savings: income - expense };
+  }, [report?.timelineMonths]);
   const networth = data.accounts
     .filter((a) => a.currency === "USD")
     .reduce((sum, a) => sum + accountNetWorth(a), 0);
@@ -114,12 +125,12 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const schedules = data.recurring
     .filter((r) => r.active)
     .flatMap((r) => {
-      const merchant = data.merchants.find((m) => m._id === r.merchantId);
+      const merchant = byId.merchants.get(r.merchantId);
       return recurringDates(r.nextDate, r.frequency, today, to).map((date) => ({
         ...r,
         date,
         name: r.name ?? merchant?.name ?? "Recurring transaction",
-        account: data.accounts.find((a) => a._id === r.accountId)?.name ?? "",
+        account: byId.accounts.get(r.accountId)?.name ?? "",
         color: merchant?.color,
         logo: merchant?.resolvedLogoUrl,
       }));
@@ -164,7 +175,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const widgets = data.profile?.widgets?.length
     ? data.profile.widgets.filter((w) => w in widgetNames)
     : defaultWidgets;
-  const complete = monthly.status === "Exhausted";
+  const complete = report !== undefined;
   const panels: Record<string, React.ReactNode> = {
     netWorth: (
       <Panel
@@ -232,13 +243,17 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </Link>
         }
       >
-        {monthly.status === "LoadingFirstPage" ? (
+        {recent.status === "LoadingFirstPage" ? (
           <Loading />
-        ) : monthly.results.length ? (
+        ) : recent.results.length ? (
           <div className="dashboard-transactions">
-            {monthly.results.slice(0, 5).map((tx) => {
-              const m = data.merchants.find((m) => m._id === tx.merchantId),
-                c = data.categories.find((c) => c._id === tx.categoryId);
+            {recent.results.slice(0, 5).map((tx) => {
+              const m = tx.merchantId
+                  ? byId.merchants.get(tx.merchantId)
+                  : undefined,
+                c = tx.categoryId
+                  ? byId.categories.get(tx.categoryId)
+                  : undefined;
               return (
                 <button
                   className="dashboard-tx-row"
@@ -367,11 +382,11 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
       >
         {!complete ? (
           <Loading text="Calculating monthly spending…" />
-        ) : summary.spending.length ? (
+        ) : report.spending.length ? (
           <div className="spending-widget">
             <SpendingDonut
-              data={summary.spending.filter((s) => s.value > 0)}
-              total={summary.expense}
+              data={report.spending.filter((s) => s.value > 0)}
+              total={report.expense}
               active={activeSpending}
               onHover={setActiveSpending}
               small
@@ -380,7 +395,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
               className="spending-legend"
               onMouseLeave={() => setActiveSpending(null)}
             >
-              {summary.spending.slice(0, 5).map((s) => (
+              {report.spending.slice(0, 5).map((s) => (
                 <button
                   key={s.id}
                   className={activeSpending === s.name ? "active" : ""}
@@ -416,7 +431,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </Link>
         }
       >
-        {historyTx.status !== "Exhausted" ? (
+        {!complete ? (
           <Loading text="Calculating cash flow…" />
         ) : (
           <>

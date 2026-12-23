@@ -23,6 +23,7 @@ import { transactionFields } from "./validators";
 import {
   matchesTransactionFilters,
   transactionFilterFields,
+  type TransactionFilters,
 } from "./lib/transactionFilters";
 import {
   changeMerchantCount,
@@ -37,7 +38,8 @@ import {
   describeTransactionChange,
 } from "./lib/transactions";
 import type { Id } from "./_generated/dataModel";
-import { normalize } from "./lib/finance";
+import { entries, normalize } from "./lib/finance";
+import { chartColors } from "./lib/chartDefaults";
 import { saveRecurringForUser } from "./recurring";
 import {
   deleteMerchantAliases,
@@ -54,6 +56,8 @@ const listArgs = {
   search: v.optional(v.string()),
   accountId: v.optional(v.id("accounts")),
   merchantId: v.optional(v.id("merchants")),
+  sort: v.optional(v.union(v.literal("newest"), v.literal("oldest"))),
+  ...transactionFilterFields,
 };
 const transactionListInput = v.object(listArgs);
 type TransactionRange = Omit<
@@ -65,8 +69,10 @@ async function checkRange(ctx: UserRead, args: TransactionRange) {
   if (args.to) date(args.to);
   if (args.accountId) await owned(ctx, args.accountId);
   if (args.merchantId) await owned(ctx, args.merchantId);
+  if (args.categoryId) await owned(ctx, args.categoryId);
+  if (args.tagId) await owned(ctx, args.tagId);
 }
-/** Newest-first index range for the list; search is handled separately. */
+/** Date-ordered index range for the list; search is handled separately. */
 function rangeQuery(ctx: UserRead, args: TransactionRange) {
   const transactions = ctx.db.query("transactions");
   return (
@@ -92,7 +98,7 @@ function rangeQuery(ctx: UserRead, args: TransactionRange) {
               .gte("date", args.from ?? "0000")
               .lte("date", args.to ?? "9999"),
           )
-  ).order("desc");
+  ).order(args.sort === "oldest" ? "asc" : "desc");
 }
 function searchQuery(ctx: UserRead, search: string) {
   return ctx.db
@@ -154,35 +160,72 @@ function matchesReviewFilters(
     (!filters.tagId || tx.tagIds.includes(filters.tagId))
   );
 }
+function hasTransactionFilters(filters: TransactionFilters) {
+  return (
+    !!filters.receipts ||
+    filters.categoryId !== undefined ||
+    filters.tagId !== undefined ||
+    filters.review !== undefined ||
+    filters.visibility !== undefined ||
+    filters.source !== undefined ||
+    filters.minCents !== undefined ||
+    filters.maxCents !== undefined
+  );
+}
 /**
- * The same predicate in the database, so a page fills with matches instead of
- * returning mostly-empty pages. Array membership cannot be expressed here, so
- * split and tag filters only skip rows with no splits or tags; the exact check
- * above finishes the job.
+ * The same predicates in the database, so a filtered page fills with matches
+ * instead of returning mostly-empty pages. Array membership cannot be
+ * expressed here, so split and tag filters only skip rows with no splits or
+ * tags; the exact checks on the page finish the job.
  */
-function reviewPrefilter(
+function listPrefilter(
   q: FilterBuilder<DataModel["transactions"]>,
-  filters: TransactionReviewFilters,
+  args: TransactionRange,
+  filters?: TransactionReviewFilters,
 ) {
   const parts = [q.neq(q.field("removedFromBank"), true)];
-  if (filters.reviewed !== undefined)
-    parts.push(q.eq(q.field("reviewed"), filters.reviewed));
-  if (filters.pending !== undefined)
-    parts.push(q.eq(q.field("pending"), filters.pending));
-  if (filters.hidden !== undefined)
-    parts.push(q.eq(q.field("hidden"), filters.hidden));
-  if (filters.source !== undefined)
-    parts.push(q.eq(q.field("source"), filters.source));
-  if (filters.updatedSince !== undefined)
-    parts.push(q.gte(q.field("updatedAt"), filters.updatedSince));
-  if (filters.categoryIds)
+  // rangeQuery uses accountId's index when both accountId and merchantId are set.
+  if (args.accountId && args.merchantId)
+    parts.push(q.eq(q.field("merchantId"), args.merchantId));
+  if (args.receipts) parts.push(q.gt(q.field("attachmentCount"), 0));
+  if (args.categoryId)
     parts.push(
       q.or(
-        ...filters.categoryIds.map((id) => q.eq(q.field("categoryId"), id)),
+        q.eq(q.field("categoryId"), args.categoryId),
         q.neq(q.field("splits"), []),
       ),
     );
-  if (filters.tagId) parts.push(q.neq(q.field("tagIds"), []));
+  if (args.tagId) parts.push(q.neq(q.field("tagIds"), []));
+  if (args.review !== undefined)
+    parts.push(q.eq(q.field("reviewed"), args.review === "reviewed"));
+  if (args.visibility !== undefined)
+    parts.push(q.eq(q.field("hidden"), args.visibility === "hidden"));
+  if (args.source !== undefined)
+    parts.push(q.eq(q.field("source"), args.source));
+  if (args.minCents !== undefined)
+    parts.push(q.gte(q.field("amountCents"), args.minCents));
+  if (args.maxCents !== undefined)
+    parts.push(q.lte(q.field("amountCents"), args.maxCents));
+  if (filters) {
+    if (filters.reviewed !== undefined)
+      parts.push(q.eq(q.field("reviewed"), filters.reviewed));
+    if (filters.pending !== undefined)
+      parts.push(q.eq(q.field("pending"), filters.pending));
+    if (filters.hidden !== undefined)
+      parts.push(q.eq(q.field("hidden"), filters.hidden));
+    if (filters.source !== undefined)
+      parts.push(q.eq(q.field("source"), filters.source));
+    if (filters.updatedSince !== undefined)
+      parts.push(q.gte(q.field("updatedAt"), filters.updatedSince));
+    if (filters.categoryIds)
+      parts.push(
+        q.or(
+          ...filters.categoryIds.map((id) => q.eq(q.field("categoryId"), id)),
+          q.neq(q.field("splits"), []),
+        ),
+      );
+    if (filters.tagId) parts.push(q.neq(q.field("tagIds"), []));
+  }
   return q.and(...parts);
 }
 export async function listTransactionsForUser(
@@ -196,12 +239,15 @@ export async function listTransactionsForUser(
   if (filters?.tagId) await owned(ctx, filters.tagId);
   for (const id of filters?.categoryIds ?? []) await owned(ctx, id);
   const search = args.search?.trim();
-  const filtered = hasReviewFilters(filters);
+  const txFiltered = hasTransactionFilters(args);
+  const reviewFiltered = hasReviewFilters(filters);
+  const prefiltered =
+    txFiltered || reviewFiltered || (!!args.accountId && !!args.merchantId);
   const result = search
     ? await searchQuery(ctx, search).paginate(args.paginationOpts)
-    : filtered
+    : prefiltered
       ? await rangeQuery(ctx, args)
-          .filter((q) => reviewPrefilter(q, filters!))
+          .filter((q) => listPrefilter(q, args, filters))
           .paginate({
             ...args.paginationOpts,
             maximumRowsRead: FILTERED_SCAN_ROWS,
@@ -211,7 +257,9 @@ export async function listTransactionsForUser(
     ...result,
     page: result.page.filter(
       (tx) =>
-        inRange(tx, args) && (!filtered || matchesReviewFilters(tx, filters!)),
+        inRange(tx, args) &&
+        (!txFiltered || matchesTransactionFilters(tx, args)) &&
+        (!reviewFiltered || matchesReviewFilters(tx, filters!)),
     ),
   };
 }
@@ -273,6 +321,380 @@ export const list = userQuery({
   args: listArgs,
   returns: paginationResultValidator(schema.doc("transactions")),
   handler: listTransactionsForUser,
+});
+const reportGroupBy = v.union(
+  v.literal("category"),
+  v.literal("group"),
+  v.literal("merchant"),
+);
+const breakdownRowValidator = v.object({
+  id: v.string(),
+  name: v.string(),
+  emoji: v.string(),
+  value: v.number(),
+  count: v.number(),
+  color: v.string(),
+});
+const reportMonthValidator = v.object({
+  month: v.string(),
+  label: v.string(),
+  income: v.number(),
+  expense: v.number(),
+  savings: v.number(),
+});
+const MONTH_LABELS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+const shortMonthLabel = (month: string) =>
+  MONTH_LABELS[Number(month.slice(5, 7)) - 1] ?? month;
+const DRILLDOWN_LIMIT = 2000;
+/**
+ * Report and cash-flow totals aggregated on the server in one pass, so
+ * Dashboard, Cash Flow, and Reports never download thousands of transactions
+ * page by page. Optional timeline bounds let Dashboard and Cash Flow compute
+ * the current period breakdown and multi-period trend together in one read.
+ */
+export const reportSummary = userQuery({
+  args: {
+    from: v.string(),
+    to: v.string(),
+    timelineFrom: v.optional(v.string()),
+    timelineTo: v.optional(v.string()),
+    groupBy: v.optional(reportGroupBy),
+    accountId: v.optional(v.id("accounts")),
+    categoryId: v.optional(v.id("categories")),
+    merchantId: v.optional(v.id("merchants")),
+    tagId: v.optional(v.id("tags")),
+  },
+  returns: v.object({
+    income: v.number(),
+    expense: v.number(),
+    savings: v.number(),
+    rate: v.number(),
+    count: v.number(),
+    complete: v.boolean(),
+    spending: v.array(breakdownRowValidator),
+    earnings: v.array(breakdownRowValidator),
+    months: v.array(reportMonthValidator),
+    timelineMonths: v.array(reportMonthValidator),
+  }),
+  handler: async (ctx, args) => {
+    await checkRange(ctx, args);
+    if (args.timelineFrom) date(args.timelineFrom);
+    if (args.timelineTo) date(args.timelineTo);
+    if (args.from > args.to)
+      return {
+        income: 0,
+        expense: 0,
+        savings: 0,
+        rate: 0,
+        count: 0,
+        complete: true,
+        spending: [],
+        earnings: [],
+        months: [],
+        timelineMonths: [],
+      };
+    const [groupDocs, categoryDocs] = await Promise.all([
+      ctx.db
+        .query("groups")
+        .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+        .take(201),
+      ctx.db
+        .query("categories")
+        .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+        .take(501),
+    ]);
+    const groupById = new Map(groupDocs.map((g) => [g._id, g]));
+    const categoryById = new Map(categoryDocs.map((c) => [c._id, c]));
+    const tlFrom = args.timelineFrom ?? args.from;
+    const tlTo = args.timelineTo ?? args.to;
+    const separateTimeline = tlFrom !== args.from || tlTo !== args.to;
+    const scanFrom = tlFrom < args.from ? tlFrom : args.from;
+    const scanTo = tlTo > args.to ? tlTo : args.to;
+    const scanArgs: TransactionRange = {
+      from: scanFrom,
+      to: scanTo,
+      accountId: args.accountId,
+      merchantId: args.merchantId,
+    };
+    const groupBy = args.groupBy ?? "category";
+    type MonthRow = {
+      month: string;
+      label: string;
+      income: number;
+      expense: number;
+      savings: number;
+    };
+    const months = new Map<string, MonthRow>();
+    const timelineMonths = separateTimeline
+      ? new Map<string, MonthRow>()
+      : months;
+    const addMonth = (
+      target: Map<string, MonthRow>,
+      month: string,
+      isIncome: boolean,
+      amountCents: number,
+    ) => {
+      let row = target.get(month);
+      if (!row) {
+        row = {
+          month,
+          label: shortMonthLabel(month),
+          income: 0,
+          expense: 0,
+          savings: 0,
+        };
+        target.set(month, row);
+      }
+      if (isIncome) row.income -= amountCents;
+      else row.expense += amountCents;
+      row.savings = row.income - row.expense;
+    };
+    const breakdown = new Map<
+      string,
+      {
+        id: string;
+        rawId: string;
+        name: string;
+        emoji: string;
+        value: number;
+        count: number;
+        color: string;
+      }
+    >();
+    const merchantIds = new Set<Id<"merchants">>();
+    let income = 0,
+      expense = 0,
+      count = 0,
+      complete = true,
+      scanned = 0;
+    for await (const tx of rangeQuery(ctx, scanArgs)) {
+      if (
+        inRange(tx, scanArgs) &&
+        (!args.tagId || tx.tagIds.includes(args.tagId))
+      ) {
+        const inPrimary = tx.date >= args.from && tx.date <= args.to;
+        const inTimeline = tx.date >= tlFrom && tx.date <= tlTo;
+        if (inPrimary) count++;
+        if (inPrimary || inTimeline) {
+          for (const entry of entries(tx)) {
+            if (args.categoryId && entry.categoryId !== args.categoryId)
+              continue;
+            const category = categoryById.get(entry.categoryId);
+            const categoryGroup = category && groupById.get(category.groupId);
+            if (!categoryGroup || categoryGroup.kind === "transfer") continue;
+            const month = entry.date.slice(0, 7);
+            const isIncome = categoryGroup.kind === "income";
+            if (inTimeline && separateTimeline)
+              addMonth(timelineMonths, month, isIncome, entry.amountCents);
+            if (!inPrimary) continue;
+            addMonth(months, month, isIncome, entry.amountCents);
+            if (isIncome) income -= entry.amountCents;
+            else expense += entry.amountCents;
+            const rawId =
+              groupBy === "merchant"
+                ? entry.merchantId
+                : groupBy === "group"
+                  ? categoryGroup._id
+                  : entry.categoryId;
+            const key = `${categoryGroup.kind}:${rawId}`;
+            const previous = breakdown.get(key);
+            if (previous) {
+              previous.value += isIncome
+                ? -entry.amountCents
+                : entry.amountCents;
+              previous.count += 1;
+            } else {
+              if (groupBy === "merchant") merchantIds.add(entry.merchantId);
+              const colorIndex = breakdown.size % chartColors.length;
+              breakdown.set(key, {
+                id: key,
+                rawId,
+                name:
+                  groupBy === "merchant"
+                    ? "Unknown merchant"
+                    : groupBy === "group"
+                      ? categoryGroup.name
+                      : (category?.name ?? "Uncategorized"),
+                emoji: groupBy === "merchant" ? "" : (category?.emoji ?? ""),
+                value: isIncome ? -entry.amountCents : entry.amountCents,
+                count: 1,
+                color: `var(--report-chart-${colorIndex + 1}, ${chartColors[colorIndex]})`,
+              });
+            }
+          }
+        }
+      }
+      if (++scanned % 250 !== 0) continue;
+      const metrics = await ctx.meta.getTransactionMetrics();
+      const docReserve =
+        SUMMARY_READ_RESERVE.documents +
+        (groupBy === "merchant" ? merchantIds.size : 0);
+      if (
+        metrics.documentsRead.remaining < docReserve ||
+        metrics.bytesRead.remaining < SUMMARY_READ_RESERVE.bytes
+      ) {
+        complete = false;
+        break;
+      }
+    }
+    if (groupBy === "merchant" && merchantIds.size > 0) {
+      const merchantDocs = await Promise.all(
+        [...merchantIds].map((id) => ctx.db.get(id)),
+      );
+      const merchantNames = new Map<string, string>();
+      for (const merchant of merchantDocs)
+        if (merchant && merchant.userId === ctx.userId)
+          merchantNames.set(merchant._id, merchant.name);
+      for (const row of breakdown.values())
+        row.name = merchantNames.get(row.rawId) ?? "Unknown merchant";
+    }
+    const toRows = (prefix: string) =>
+      [...breakdown.values()]
+        .filter((row) => row.id.startsWith(prefix))
+        .sort((a, b) => b.value - a.value)
+        .map(({ rawId: _rawId, ...row }) => row);
+    const sortMonths = (source: Map<string, MonthRow>) =>
+      [...source.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([, row]) => row);
+    const sortedMonths = sortMonths(months);
+    return {
+      income,
+      expense,
+      savings: income - expense,
+      rate: income > 0 ? ((income - expense) / income) * 100 : 0,
+      count,
+      complete,
+      spending: toRows("expense:"),
+      earnings: toRows("income:"),
+      months: sortedMonths,
+      timelineMonths: separateTimeline
+        ? sortMonths(timelineMonths)
+        : sortedMonths,
+    };
+  },
+});
+/**
+ * Transactions behind one breakdown row, loaded on demand when a user clicks
+ * a row in Cash Flow or Reports. Uses the same entry and split rules as
+ * `reportSummary`.
+ */
+export const reportDrilldown = userQuery({
+  args: {
+    from: v.string(),
+    to: v.string(),
+    groupBy: reportGroupBy,
+    rowId: v.string(),
+    accountId: v.optional(v.id("accounts")),
+    categoryId: v.optional(v.id("categories")),
+    merchantId: v.optional(v.id("merchants")),
+    tagId: v.optional(v.id("tags")),
+  },
+  returns: v.object({
+    entries: v.array(
+      v.object({
+        tx: schema.doc("transactions"),
+        amountCents: v.number(),
+      }),
+    ),
+    complete: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    await checkRange(ctx, args);
+    if (args.from > args.to) return { entries: [], complete: true };
+    const [groupDocs, categoryDocs] = await Promise.all([
+      ctx.db
+        .query("groups")
+        .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+        .take(201),
+      ctx.db
+        .query("categories")
+        .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+        .take(501),
+    ]);
+    const groupById = new Map(groupDocs.map((g) => [g._id, g]));
+    const categoryById = new Map(categoryDocs.map((c) => [c._id, c]));
+    let merchantId = args.merchantId;
+    if (args.groupBy === "merchant" && !merchantId) {
+      const separator = args.rowId.indexOf(":");
+      const targetId =
+        separator >= 0
+          ? ctx.db.normalizeId("merchants", args.rowId.slice(separator + 1))
+          : null;
+      if (targetId) {
+        const merchant = await ctx.db.get(targetId);
+        if (!merchant || merchant.userId !== ctx.userId)
+          return { entries: [], complete: true };
+        merchantId = targetId;
+      }
+    }
+    const scanArgs: TransactionRange = {
+      from: args.from,
+      to: args.to,
+      accountId: args.accountId,
+      merchantId,
+    };
+    const result: { tx: Doc<"transactions">; amountCents: number }[] = [];
+    let complete = true,
+      scanned = 0;
+    for await (const tx of rangeQuery(ctx, scanArgs)) {
+      if (
+        inRange(tx, scanArgs) &&
+        (!args.tagId || tx.tagIds.includes(args.tagId))
+      ) {
+        let amountCents = 0,
+          matched = false;
+        for (const entry of entries(tx)) {
+          if (args.categoryId && entry.categoryId !== args.categoryId) continue;
+          const category = categoryById.get(entry.categoryId);
+          const categoryGroup = category && groupById.get(category.groupId);
+          if (!categoryGroup || categoryGroup.kind === "transfer") continue;
+          const id =
+            args.groupBy === "merchant"
+              ? entry.merchantId
+              : args.groupBy === "group"
+                ? categoryGroup._id
+                : entry.categoryId;
+          if (`${categoryGroup.kind}:${id}` !== args.rowId) continue;
+          matched = true;
+          amountCents +=
+            categoryGroup.kind === "income"
+              ? -entry.amountCents
+              : entry.amountCents;
+        }
+        if (matched) {
+          if (result.length >= DRILLDOWN_LIMIT) {
+            complete = false;
+            break;
+          }
+          result.push({ tx, amountCents });
+        }
+      }
+      if (++scanned % 250 !== 0) continue;
+      const metrics = await ctx.meta.getTransactionMetrics();
+      if (
+        metrics.documentsRead.remaining < SUMMARY_READ_RESERVE.documents ||
+        metrics.bytesRead.remaining < SUMMARY_READ_RESERVE.bytes
+      ) {
+        complete = false;
+        break;
+      }
+    }
+    return { entries: result, complete };
+  },
 });
 /** Explicit history boundaries per account; never infer coverage across accounts. */
 export const importedHistory = userQuery({

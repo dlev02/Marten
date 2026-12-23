@@ -123,12 +123,13 @@ export async function readTaxonomy(ctx: UserRead) {
     tags: tags.sort((a, b) => a.order - b.order),
   };
 }
+/** Stay comfortably under Convex's 8,192-item return array ceiling without locking out large histories. */
+const MERCHANT_READ_LIMIT = 5000;
 async function readMerchants(ctx: UserRead) {
   const merchants = await ctx.db
     .query("merchants")
     .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-    .take(2001);
-  checkLimit(merchants, 2000);
+    .take(MERCHANT_READ_LIMIT);
   return await Promise.all(
     merchants.map(async ({ logoStorageId, ...m }) => ({
       ...m,
