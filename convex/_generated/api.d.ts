@@ -52,6 +52,7 @@ import type * as lib_merchantAliases from "../lib/merchantAliases.js";
 import type * as lib_merchantImageFetch from "../lib/merchantImageFetch.js";
 import type * as lib_merchantImageValidation from "../lib/merchantImageValidation.js";
 import type * as lib_merchantNames from "../lib/merchantNames.js";
+import type * as lib_passwordHash from "../lib/passwordHash.js";
 import type * as lib_passwordReset from "../lib/passwordReset.js";
 import type * as lib_plaidApi from "../lib/plaidApi.js";
 import type * as lib_providerLimits from "../lib/providerLimits.js";
@@ -134,6 +135,7 @@ declare const fullApi: ApiFromModules<{
   "lib/merchantImageFetch": typeof lib_merchantImageFetch;
   "lib/merchantImageValidation": typeof lib_merchantImageValidation;
   "lib/merchantNames": typeof lib_merchantNames;
+  "lib/passwordHash": typeof lib_passwordHash;
   "lib/passwordReset": typeof lib_passwordReset;
   "lib/plaidApi": typeof lib_plaidApi;
   "lib/providerLimits": typeof lib_providerLimits;

@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { serviceErrorKind, serviceMessages } from "./serviceErrors";
 
 export const money = (cents: number, decimals = true, currency = "USD") =>
@@ -45,9 +46,13 @@ export const parseMoney = (s: string) => {
  * explanation instead of request IDs or stack text.
  */
 export const message = (error: unknown) => {
+  if (error instanceof ConvexError && typeof error.data === "string")
+    return error.data.trim();
   const raw = error instanceof Error ? error.message : String(error ?? "");
   const convex = raw.match(/Uncaught ConvexError: ([\s\S]*?)(?:\n|$)/);
   if (convex?.[1]) return convex[1].trim();
+  if (raw.includes("TooManyFailedAttempts"))
+    return "Too many sign-in attempts. Wait a few minutes and try again.";
   if (raw.includes("InvalidAccountId") || raw.includes("InvalidSecret"))
     return "The email or password is incorrect.";
   const kind = serviceErrorKind(error);

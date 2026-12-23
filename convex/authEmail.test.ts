@@ -12,7 +12,9 @@ import {
   vi,
 } from "vitest";
 import { api, internal } from "./_generated/api";
+import { Password } from "@convex-dev/auth/providers/Password";
 import { AGENT_ACCESS_MS, AGENT_IDLE_MS, hashSecret } from "./lib/agentAuth";
+import { isPbkdf2Hash } from "./lib/passwordHash";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -335,5 +337,41 @@ describe("real Password provider reset flow", () => {
     expect(await asUser.query(api.agentAccess.browserStatus, {})).toMatchObject(
       { enabled: false, allowEdits: false },
     );
+  });
+
+  test("new signups hash with PBKDF2, legacy Scrypt accounts upgrade in place, and unknown resets stay silent", async () => {
+    const { t, signUp, signIn, request } = authFixture();
+    await signUp(alice);
+    const created = await t.run((ctx) => ctx.db.query("authAccounts").unique());
+    expect(created?.secret && isPbkdf2Hash(created.secret)).toBe(true);
+
+    // Simulate a legacy Scrypt account created before the PBKDF2 migration.
+    const legacyProvider = Password() as unknown as {
+      options?: { crypto?: { hashSecret?: (s: string) => Promise<string> } };
+    };
+    const legacyHash = await legacyProvider.options!.crypto!.hashSecret!(
+      oldPassword,
+    );
+    expect(isPbkdf2Hash(legacyHash)).toBe(false);
+    await t.run((ctx) => ctx.db.patch(created!._id, { secret: legacyHash }));
+
+    // Wrong password fails with a client-safe ConvexError and leaves legacy hash intact.
+    await expect(signIn("wrong-password-999")).rejects.toThrow(
+      "The email or password is incorrect.",
+    );
+    const afterWrong = await t.run((ctx) => ctx.db.get(created!._id));
+    expect(afterWrong?.secret).toBe(legacyHash);
+
+    // Correct password verifies legacy Scrypt in the action and upgrades stored hash to PBKDF2.
+    expect((await signIn(oldPassword)).tokens?.token !== undefined).toBe(true);
+    const upgraded = await t.run((ctx) => ctx.db.get(created!._id));
+    expect(upgraded?.secret && isPbkdf2Hash(upgraded.secret)).toBe(true);
+    expect((await signIn(oldPassword)).tokens?.token !== undefined).toBe(true);
+
+    // Requesting a reset for an unregistered email succeeds quietly with no delivery.
+    await expect(request("unknown-person@example.test")).resolves.toMatchObject(
+      { tokens: null },
+    );
+    expect(deliveries).toHaveLength(0);
   });
 });

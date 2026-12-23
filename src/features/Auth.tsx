@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "../lib/convex";
 import { ArrowRight, Building2, Check, Eye, EyeOff } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Button, useTask } from "../components/folio/ui";
+import { message } from "../lib/format";
 import { PasswordRecovery } from "./PasswordRecovery";
 import "./auth.css";
 import "./demo.css";
@@ -16,19 +17,29 @@ export function Brand({ markOnly = false }: { markOnly?: boolean }) {
   );
 }
 export function AuthScreen() {
-  const { signIn } = useAuthActions(),
-    { busy, run } = useTask();
+  const { signIn } = useAuthActions();
   const [signup, setSignup] = useState(
     () => new URLSearchParams(window.location.search).get("signup") === "1",
   );
   const [recovery, setRecovery] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const emailAvailability = useQuery(api.authEmail.availability, {});
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setError("");
+    setBusy(true);
     const data = new FormData(event.currentTarget);
     data.set("flow", signup ? "signUp" : "signIn");
-    await run(() => signIn("password", data));
+    try {
+      await signIn("password", data);
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
   }
   return (
     <main className="auth-page">
@@ -49,6 +60,9 @@ export function AuthScreen() {
               </p>
             </div>
             <form
+              onChange={() => {
+                if (error) setError("");
+              }}
               onSubmit={(e) => {
                 void submit(e);
               }}
@@ -70,13 +84,28 @@ export function AuthScreen() {
                 <input
                   name="email"
                   type="email"
-                  autoComplete="email"
+                  autoComplete={signup ? "email" : "username"}
                   required
                   placeholder="you@example.com"
                 />
               </label>
               <label>
-                Password
+                <span className="auth-label-row">
+                  <span>Password</span>
+                  {!signup && emailAvailability?.passwordReset && (
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => {
+                        setError("");
+                        setShowPassword(false);
+                        setRecovery(true);
+                      }}
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </span>
                 <span className="auth-password">
                   <input
                     name="password"
@@ -99,16 +128,10 @@ export function AuthScreen() {
                   </button>
                 </span>
               </label>
-              {!signup && emailAvailability?.passwordReset && (
-                <div className="auth-forgot">
-                  <button
-                    type="button"
-                    className="text-link"
-                    onClick={() => setRecovery(true)}
-                  >
-                    Forgot password?
-                  </button>
-                </div>
+              {error && (
+                <p className="auth-error" role="alert">
+                  {error}
+                </p>
               )}
               <Button tone="primary" type="submit" disabled={busy}>
                 {busy
@@ -125,7 +148,11 @@ export function AuthScreen() {
               <button
                 type="button"
                 className="auth-alternative"
-                onClick={() => setSignup(!signup)}
+                onClick={() => {
+                  setSignup(!signup);
+                  setShowPassword(false);
+                  setError("");
+                }}
               >
                 {signup ? "Sign in instead" : "Create account"}
                 <ArrowRight size={15} aria-hidden="true" />
