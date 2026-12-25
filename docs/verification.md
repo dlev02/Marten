@@ -1,5 +1,13 @@
 # Verification record
 
+## December 25 — Stop, resume, and merge single accounts
+
+- **Live dev backend (`stoic-narwhal-224`)**: Deployed the additive schema and functions via `npx convex dev --once`.
+- **Browser QA (Chromium against local Vite, fictional demo workspace)**: With four copies of two accounts on one Plaid Item and two accounts on one SimpleFIN connection, checked the missing-from-sync status, Keep default, Swap and its warning, a completed two-batch merge (50 transactions afterwards: 44 moved plus 6 combined), stopping accounts on both services, the resume dialog, the last-account message, finishing an interrupted merge, and in-app links from Institutions. Checked desktop light at 1440×900, tablet light and dark at 820×1180 (Account detail, Merge modal, Swap Keep/Remove, Institutions), and phone dark at 390×844, with zero console or page errors. The temporary seed fixture was removed afterwards.
+- **Real iOS Safari QA (`iPhone 18 Pro` Simulator, iOS 27.2)**: Exercised `/demo` → Accounts → Everyday Checking → Merge duplicate accounts → Picker selection → **Swap** Keep/Remove in dark appearance; confirmed crisp Lucide SVG icons, sticky header/footer scrolling, and non-wrapping signed net-worth impact (`−$42,300.00`).
+- **Automated checks**: `git diff --check`, `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), `npx tsc -p convex/tsconfig.json --noEmit`, 446 tests across 59 files, and `npm run build` passed. `convex/accountSync.test.ts` drives complete syncs against fictional Plaid, SimpleFIN and Lunch Flow responses. Removing each of six safeguards in turn made it fail.
+- **Remaining proof boundaries**: No real bank was used. Resuming against live Plaid and the bridge review dialog after **Resume syncing** (unavailable in the demo) were not exercised against live credentials.
+
 ## December 24 — Bank reconnect deduplication, merchant cleanup, inline creation, cash purchases, sticky modals, and customizable mobile navigation
 
 - **Live dev backend (`stoic-narwhal-224`)**: Deployed additive schema (`profiles.navigation`, `plaidItems.attention`, `simplefinConnections.attention`, `accounts.previousPlaidAccountIds`, `accounts.reconciledAt`) and functions (`bridgeConnectionsSlice`, `previewAccountMerge`, upgraded `mergeAccounts`, `transactions.createCash`, `plaidInternal.prepareReconnectSync`, `simplefinInternal.previewContext`) via `npx convex dev --once` (3.64s).

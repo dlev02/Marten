@@ -12,6 +12,7 @@ import {
   LUNCHFLOW_NOTICE,
 } from "./lib/lunchflowApi";
 import { suggestExistingAccount } from "./lib/importedAccounts";
+import { replayTwins } from "./lib/transactions";
 import { ConvexError, v, type Infer } from "convex/values";
 import { env, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -476,10 +477,16 @@ async function runImport(
           );
     const prepared = selections.map((selection) => {
       const row = remote.accounts.get(selection.externalAccountId);
-      if (!row)
-        throw new ConvexError(
-          `A selected account is no longer available in ${providerName(provider)}. Review your accounts again.`,
+      if (!row) {
+        const saved = existing.find(
+          (account) => account.simplefinAccountId === selection.externalAccountId,
         );
+        throw new ConvexError(
+          saved
+            ? `${saved.name}${saved.mask ? ` ··${saved.mask}` : ""} is no longer available in ${providerName(provider)}. Open it in Accounts to stop syncing it, or review your accounts again.`
+            : `A selected account is no longer available in ${providerName(provider)}. Review your accounts again.`,
+        );
+      }
       return {
         selection,
         account: normalizeSimplefinAccount(row, selection),
@@ -541,12 +548,20 @@ async function runImport(
       const mapping = begun.mappings.find(
         (entry) => entry.externalId === batch.externalId,
       )!;
-      for (let offset = 0; offset < batch.transactions.length; offset += 100) {
+      const twinsOf = replayTwins(
+        batch.transactions,
+        (row) => row.externalId,
+        () => batch.externalId,
+      );
+      // Each new row checks nearby history for a copy, so batches stay small.
+      for (let offset = 0; offset < batch.transactions.length; offset += 50) {
+        const transactions = batch.transactions.slice(offset, offset + 50);
         const counts: { imported: number; updated: number } =
           await ctx.runMutation(internal.simplefinInternal.ingest, {
             ...lease,
             accountId: mapping.accountId,
-            transactions: batch.transactions.slice(offset, offset + 100),
+            transactions,
+            twinIds: twinsOf(transactions),
           });
         imported += counts.imported;
         updated += counts.updated;

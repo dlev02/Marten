@@ -1,7 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { excludedAccountIds, redundantAliases } from "./lib/accountSync";
 import {
+  investmentEventKey,
   investmentLimits,
   normalizedInvestmentEvent,
   normalizedPosition,
@@ -71,7 +73,13 @@ export const commit = internalMutation({
         )
         .map((row) => [row.plaidAccountId, row._id]),
     );
+    const skipped = new Set([
+      ...excludedAccountIds(item),
+      ...redundantAliases(accounts),
+    ]);
+    /** Null for an account the owner stopped or merged away. */
     const accountFor = (providerId: string) => {
+      if (skipped.has(providerId)) return null;
       const id = accountMap.get(providerId);
       if (!id)
         throw new ConvexError(
@@ -83,29 +91,38 @@ export const commit = internalMutation({
       .query("investmentSecurities")
       .withIndex("by_itemId", (q) => q.eq("itemId", item._id))
       .take(investmentLimits.securities + 1);
-    const previousHoldings = await ctx.db
+    // Only accounts still syncing here take part in reconciliation; history
+    // kept on a stopped or merged account is never removed by its siblings.
+    const activeAccountIds = new Set<string>(accounts.map((row) => row._id));
+    const savedHoldings = await ctx.db
       .query("investmentHoldings")
       .withIndex("by_itemId", (q) => q.eq("itemId", item._id))
       .take(investmentLimits.holdings + 1);
-    const previousEvents = await ctx.db
+    const savedEvents = await ctx.db
       .query("investmentTransactions")
       .withIndex("by_itemId", (q) => q.eq("itemId", item._id))
       .take(investmentLimits.events + 1);
     if (
       existingSecurities.length > investmentLimits.securities ||
-      previousHoldings.length > investmentLimits.holdings ||
-      previousEvents.length > investmentLimits.events
+      savedHoldings.length > investmentLimits.holdings ||
+      savedEvents.length > investmentLimits.events
     )
       throw new ConvexError(
         "Investment history has reached Marten's storage limit. Previous data has been kept.",
       );
     for (const row of [
       ...existingSecurities,
-      ...previousHoldings,
-      ...previousEvents,
+      ...savedHoldings,
+      ...savedEvents,
     ])
       if (row.userId !== item.userId)
         throw new ConvexError("Investment ownership could not be verified.");
+    const previousHoldings = savedHoldings.filter((row) =>
+      activeAccountIds.has(row.accountId),
+    );
+    const previousEvents = savedEvents.filter((row) =>
+      activeAccountIds.has(row.accountId),
+    );
 
     const securities = new Map(
       existingSecurities.map((row) => [row.providerSecurityId, row._id]),
@@ -153,20 +170,23 @@ export const commit = internalMutation({
       ]),
     );
     const retained = new Set<string>();
+    const refreshed = new Set<Id<"accounts">>();
     const now = Date.now();
     for (const {
       providerAccountId,
       providerSecurityId,
       ...position
     } of args.holdings) {
-      const accountId = accountFor(providerAccountId),
-        securityId = securityFor(providerSecurityId);
+      const accountId = accountFor(providerAccountId);
+      if (!accountId) continue;
+      const securityId = securityFor(providerSecurityId);
       const key = holdingKey(accountId, securityId);
       if (retained.has(key))
         throw new ConvexError(
           "The bank returned duplicate investment positions. Previous data has been kept.",
         );
       retained.add(key);
+      refreshed.add(accountId);
       const row = {
         ...position,
         userId: item.userId,
@@ -181,9 +201,22 @@ export const commit = internalMutation({
     }
     for (const [key, row] of oldHoldings)
       if (!retained.has(key)) await ctx.db.delete(row._id);
+    // Positions kept from an earlier connection or a merge were a stand-in
+    // until this account's own snapshot arrived.
+    for (const accountId of refreshed)
+      for (const row of await ctx.db
+        .query("investmentHoldings")
+        .withIndex("by_userId_and_accountId", (q) =>
+          q.eq("userId", item.userId).eq("accountId", accountId),
+        )
+        .filter((q) => q.neq(q.field("itemId"), item._id))
+        .take(investmentLimits.holdings + 1))
+        await ctx.db.delete(row._id);
 
     const incoming = new Map(
-      args.events.map((row) => [row.providerTransactionId, row]),
+      args.events
+        .filter((row) => accountFor(row.providerAccountId))
+        .map((row) => [row.providerTransactionId, row]),
     );
     const oldEvents = new Map(
       previousEvents.map((row) => [row.providerTransactionId, row]),
@@ -195,6 +228,61 @@ export const commit = internalMutation({
       throw new ConvexError(
         "Investment activity has reached Marten's 5,000-event storage limit. Previous data has been kept.",
       );
+    // Activity kept while an account was stopped, or merged into it, comes back
+    // from the bank. Take those rows over instead of saving a second copy.
+    const reclaimed = new Map<string, Id<"investmentTransactions">>();
+    const unsaved = [...incoming.values()].filter(
+      (row) => !oldEvents.has(row.providerTransactionId),
+    );
+    for (const accountId of new Set(
+      unsaved.map((row) => accountFor(row.providerAccountId)!),
+    )) {
+      const kept = await ctx.db
+        .query("investmentTransactions")
+        .withIndex("by_userId_and_accountId_and_date", (q) =>
+          q
+            .eq("userId", item.userId)
+            .eq("accountId", accountId)
+            .gte("date", args.from)
+            .lte("date", args.to),
+        )
+        .filter((q) =>
+          q.and(
+            q.neq(q.field("itemId"), item._id),
+            q.eq(q.field("removed"), false),
+          ),
+        )
+        .take(investmentLimits.events);
+      if (!kept.length) continue;
+      const events = unsaved.filter(
+        (row) => accountFor(row.providerAccountId) === accountId,
+      );
+      const free = new Set(kept);
+      const claim = (
+        same: (
+          event: (typeof events)[number],
+          row: (typeof kept)[number],
+        ) => boolean,
+      ) => {
+        for (const event of events) {
+          if (reclaimed.has(event.providerTransactionId)) continue;
+          for (const row of free)
+            if (same(event, row)) {
+              reclaimed.set(event.providerTransactionId, row._id);
+              free.delete(row);
+              break;
+            }
+        }
+      };
+      claim(
+        (event, row) =>
+          event.providerTransactionId === row.providerTransactionId,
+      );
+      claim(
+        (event, row) =>
+          investmentEventKey(event) === investmentEventKey(row),
+      );
+    }
     // Cancellation references can cross a page or extend outside this fetched window.
     const canceled = new Set<string>();
     for (const row of [
@@ -217,14 +305,16 @@ export const commit = internalMutation({
         ...event,
         userId: item.userId,
         itemId: item._id,
-        accountId: accountFor(providerAccountId),
+        accountId: accountFor(providerAccountId)!,
         securityId:
           providerSecurityId === null ? null : securityFor(providerSecurityId),
         canceled: canceled.has(event.providerTransactionId),
         removed: false,
       };
-      const previous = oldEvents.get(event.providerTransactionId);
-      if (previous) await ctx.db.replace(previous._id, row);
+      const previous =
+        oldEvents.get(event.providerTransactionId)?._id ??
+        reclaimed.get(event.providerTransactionId);
+      if (previous) await ctx.db.replace(previous, row);
       else await ctx.db.insert("investmentTransactions", row);
     }
     for (const row of previousEvents) {

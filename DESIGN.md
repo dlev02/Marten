@@ -842,4 +842,9 @@ Receipt names in transaction details are download buttons styled like the existi
   Accounts, AccountDetail, and Dashboard with direct **Reconnect** actions and
   Institutions deep links. Duplicate accounts can be combined via the upgraded
   `MergeAccount` modal with Keep/Remove cards and a live `previewAccountMerge`
-  summary before confirmation.
+  summary before confirmation. Keep defaults to the copy the bank still returns;
+  **Swap** appears only when either copy can survive.
+- **Stop or resume one account**: Account detail stacks `StopSyncing` and
+  `ResumeSyncing` (`accounts/AccountSync.tsx`) with Merge as full-width drawer
+  actions, each behind a `disconnect-confirm` dialog. A connected account the
+  bank left out shows **Not in last bank sync** with a warning dot.

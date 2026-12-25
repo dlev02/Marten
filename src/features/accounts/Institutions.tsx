@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { useAction, useQuery } from "../../lib/convex";
 import {
@@ -144,16 +144,16 @@ export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
                 )}
                 <div className="institution-accounts">
                   {accounts.map((account) => (
-                    <a
+                    <Link
                       key={account._id}
-                      href={`/accounts?account=${account._id}`}
+                      to={`/accounts?account=${account._id}`}
                     >
                       <span>
                         {account.name}
                         {account.mask && ` · ••${account.mask}`}
                       </span>
                       <ArrowUpRight size={13} />
-                    </a>
+                    </Link>
                   ))}
                 </div>
                 <div className="institution-actions">

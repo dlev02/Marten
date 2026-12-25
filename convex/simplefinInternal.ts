@@ -22,6 +22,7 @@ import {
 import { providerRateLimiter } from "./lib/providerLimits";
 import {
   applyRules,
+  canAdoptBankRow,
   changeMerchantCount,
   findBankDuplicateTransaction,
   refreshSearch,
@@ -393,6 +394,13 @@ export const begin = internalMutation({
       let remapped = false;
       if (target) {
         selectedTargets.add(target._id);
+        if (target.mergeState)
+          throw new ConvexError(
+            `Finish merging ${target.name} before importing into it.`,
+          );
+        // Choosing a stopped account resumes it. Its history overlaps the
+        // import, so match saved purchases rather than refusing the range.
+        if (target.syncDetached) remapped = true;
         if (
           target.simplefinConnectionId &&
           target.simplefinConnectionId !== connectionId
@@ -468,6 +476,11 @@ export const begin = internalMutation({
         itemId: undefined,
         plaidAccountId: undefined,
         manual: false,
+        syncDetached: undefined,
+        detachedItemId: undefined,
+        detachedProvider: undefined,
+        lastSyncedAt: Date.now(),
+        presentInLastSync: true,
         updatedAt: Date.now(),
       };
       let accountId: Id<"accounts">;
@@ -597,6 +610,8 @@ export const ingest = internalMutation({
     ...fenceArgs,
     accountId: v.id("accounts"),
     transactions: v.array(simplefinTransaction),
+    // Bank IDs elsewhere in this import that this batch must not adopt.
+    twinIds: v.optional(v.array(v.string())),
   },
   returns: v.object({ imported: v.number(), updated: v.number() }),
   handler: async (ctx, args) => {
@@ -617,6 +632,8 @@ export const ingest = internalMutation({
       .withIndex("by_userId", (q) => q.eq("userId", connection.userId))
       .unique();
     const userCtx = { ...ctx, userId: connection.userId };
+    const twins = new Set(args.twinIds);
+    const source = connection.provider ?? "simplefin";
     let imported = 0,
       updated = 0;
     for (const incoming of args.transactions) {
@@ -758,23 +775,26 @@ export const ingest = internalMutation({
       }
       // After remapping a rotated account ID or switching providers, adopt
       // matching prior posted transactions instead of duplicating them.
-      const reconnectedRow = account.reconciledAt
-        ? await findBankDuplicateTransaction(
-            userCtx,
-            {
-              accountId: account._id,
-              date: incoming.date,
-              amountCents: incoming.amountCents,
-              originalName: incoming.name,
-              merchantName: incoming.merchant,
-            },
-            (row) =>
-              !row.pending &&
-              row.simplefinTransactionId !== incoming.externalId &&
-              (row.source !== (connection.provider ?? "simplefin") ||
-                row.updatedAt < account.reconciledAt!),
-          )
-        : null;
+      // History merged in from a retired copy is adopted the same way.
+      const reconnectedRow = await findBankDuplicateTransaction(
+        userCtx,
+        {
+          accountId: account._id,
+          date: incoming.date,
+          amountCents: incoming.amountCents,
+          originalName: incoming.name,
+          merchantName: incoming.merchant,
+        },
+        (row) =>
+          !(
+            row.simplefinTransactionId && twins.has(row.simplefinTransactionId)
+          ) &&
+          canAdoptBankRow(
+            row,
+            { date: incoming.date, source },
+            account.reconciledAt,
+          ),
+      );
       const writeTimestamp = account.reconciledAt
         ? Math.max(Date.now(), account.reconciledAt + 1)
         : Date.now();
@@ -958,6 +978,9 @@ export const ingestHoldings = internalMutation({
         await ctx.db.delete(before.holding._id);
         await ctx.db.delete(before.security._id);
       }
+    // Positions kept from before this connection stood in until this snapshot.
+    for (const holding of saved)
+      if (!holding.simplefinConnectionId) await ctx.db.delete(holding._id);
     return null;
   },
 });

@@ -76,7 +76,19 @@ Account refresh runs bidirectional 1-to-1 reconciliation (`reconcilePlaidAccount
 2. **Disconnect and re-add**: matches an open disconnected/unconnected account from the same institution by `(mask, kind, currency)` + compatible name.
 3. **Imported manual history**: adopts an open unconnected imported manual account matching source label, last four digits, type, and currency.
 
-When `reconciledAt` is set on an account, transaction ingestion matches replayed posted transactions against prior posted rows (`findBankDuplicateTransaction`: exact amount, 3-day window, matching normalized description/merchant, rejecting ambiguous ties) and folds stray pending twins before inserting new rows. Existing duplicate accounts created before this reconciliation can be combined in Account detail → **Merge a duplicate account** (`previewAccountMerge` + `mergeAccounts`), which supports manual, disconnected, and orphaned rotated copies without doubling transactions or investment holdings.
+When `reconciledAt` is set on an account, transaction ingestion matches replayed posted transactions against prior posted rows (`findBankDuplicateTransaction`: exact amount, 3-day window, matching normalized description/merchant, rejecting ambiguous ties) and folds stray pending twins before inserting new rows. Existing duplicates can be combined in Account detail → **Merge a duplicate account**.
+
+Each refresh reserves accounts still known by their current Plaid ID before trying former IDs, so the order Plaid lists accounts in never matters. A former ID returned beside the account that replaced it is skipped. `presentInLastSync` records whether the latest refresh returned an account, and Account detail shows **Not in last bank sync** when it did not.
+
+### Stopping, resuming, and merging one account
+
+**Stop syncing this account** (`workspace.detachAccount`) turns one account into a manual account while its siblings keep syncing. The Item records the Plaid ID in `excludedAccounts`, and that same mutation bumps `syncVersion`, so running work is discarded. Accounts, transactions and investments for excluded IDs are skipped; pagination and the cursor still advance. The list holds at most 100 entries and refuses more rather than dropping one, survives Reconnect, and is never returned to a client. The last syncing account cannot be stopped: disconnect the bank instead. Bank access and Plaid billing are per Item and do not change.
+
+**Resume syncing** (`plaid.resumeAccount`) removes the exclusion and replays the Item from an empty cursor within its import cutoff. Saved rows match by Plaid transaction ID. Plaid does not repeat removals from before the replay, so an authorization the bank cancelled while the account was stopped stays until it is hidden.
+
+A stopped account is never matched automatically. Connecting the same bank again as a new Item creates a separate account, which can then be merged.
+
+Two copies on one Item can be merged directly. The first `mergeAccounts` batch stops the removed copy and saves the merge rules in `mergeState`; an interrupted merge can only be finished into the same account. Moved rows drop their bank IDs, so the retired feed can never change them. Unreviewed pending rows without notes, tags, splits, edits or receipts are dropped when the kept account is connected.
 
 ## Choosing a service
 

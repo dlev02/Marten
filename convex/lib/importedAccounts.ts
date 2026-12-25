@@ -81,6 +81,10 @@ export function importedAccountMatch(
   return uniquePair(accounts, incoming, incomingAccounts, matches);
 }
 
+/** The owner stopped or is merging this account, so matching must not claim it. */
+const heldBack = (account: Doc<"accounts">) =>
+  !!account.syncDetached || !!account.mergeState;
+
 /**
  * Conservative, provider-safe account reconciliation for Plaid updates and
  * re-connections. Prevents duplicate accounts when:
@@ -121,7 +125,7 @@ export function reconcilePlaidAccount(params: {
       .filter((id): id is string => !!id),
   );
   const available = ownedAccounts.filter(
-    (a) => !a.closed && !claimedAccountIds.has(a._id),
+    (a) => !a.closed && !heldBack(a) && !claimedAccountIds.has(a._id),
   );
 
   // Tier 1: Same Plaid Item rotated account_id (e.g. Chase/Amex/Schwab OAuth
@@ -266,6 +270,7 @@ export function suggestExistingAccount(params: {
   const eligible = ownedAccounts.filter(
     (a) =>
       !a.closed &&
+      !heldBack(a) &&
       a.currency === "USD" &&
       (!a.itemId || disconnectedItemIds.has(a.itemId)) &&
       (!a.simplefinConnectionId ||

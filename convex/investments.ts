@@ -71,13 +71,26 @@ export async function investmentOverviewForUser(
         .take(1001);
   if (rows.length > 1000)
     throw new ConvexError("Choose one account to view up to 1,000 holdings.");
+  const bridgeOf = new Map(
+    selected.map((account) => [account._id, account.simplefinConnectionId]),
+  );
+  const refreshed = new Set(
+    rows
+      .filter(
+        (row) =>
+          row.simplefinConnectionId &&
+          row.simplefinConnectionId === bridgeOf.get(row.accountId),
+      )
+      .map((row) => row.accountId),
+  );
   const holdings = rows.filter((row) => {
-    const account = selected.find((account) => account._id === row.accountId);
-    return (
-      selectedIds.has(row.accountId) &&
-      (!account?.simplefinConnectionId ||
-        row.simplefinConnectionId === account.simplefinConnectionId)
-    );
+    if (!selectedIds.has(row.accountId)) return false;
+    const bridge = bridgeOf.get(row.accountId);
+    if (!bridge) return true;
+    // Until this connection reports positions, show the ones already kept.
+    return refreshed.has(row.accountId)
+      ? row.simplefinConnectionId === bridge
+      : !row.simplefinConnectionId && !row.itemId;
   });
   const securityIds = [...new Set(holdings.map((row) => row.securityId))];
   const securityRows = await Promise.all(

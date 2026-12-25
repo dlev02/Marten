@@ -249,6 +249,61 @@ export function unionTags(current: Id<"tags">[], added: Id<"tags">[]) {
   return [...current, ...added.filter((id) => !current.includes(id))];
 }
 
+/**
+ * A replay can deliver two similar purchases days apart, both already saved.
+ * Returns, for a batch, the bank IDs elsewhere in the same sync that duplicate
+ * matching could confuse with it, so one purchase never takes over another's row.
+ */
+export function replayTwins<T extends { date: string; amountCents: number }>(
+  all: T[],
+  idOf: (row: T) => string,
+  accountOf: (row: T) => string,
+) {
+  const key = (row: T) => `${accountOf(row)}|${row.amountCents}`;
+  const groups = new Map<string, T[]>();
+  for (const row of all) {
+    const group = groups.get(key(row));
+    if (group) group.push(row);
+    else groups.set(key(row), [row]);
+  }
+  return (batch: T[]) => [
+    ...new Set(
+      batch.flatMap((row) => {
+        const from = shiftDate(row.date, -MATCH_WINDOW_DAYS),
+          to = shiftDate(row.date, MATCH_WINDOW_DAYS);
+        return (groups.get(key(row)) ?? [])
+          .filter((other) => other !== row && other.date >= from && other.date <= to)
+          .map(idOf);
+      }),
+    ),
+  ];
+}
+/**
+ * Whether a saved row may adopt an incoming bank purchase. On a reconciled
+ * account that is any earlier row; otherwise only history merged in from a
+ * retired copy, on the same day, since that copy was this same account.
+ */
+export function canAdoptBankRow(
+  row: Doc<"transactions">,
+  incoming: { date: string; source: Doc<"transactions">["source"] },
+  reconciledAt: number | undefined,
+) {
+  if (row.pending) return false;
+  if (
+    row.mergeSourceId &&
+    row.source !== "manual" &&
+    row.source !== "csv" &&
+    !row.plaidTransactionId &&
+    !row.simplefinTransactionId &&
+    row.date === incoming.date
+  )
+    return true;
+  return (
+    reconciledAt !== undefined &&
+    (row.source !== incoming.source || row.updatedAt < reconciledAt)
+  );
+}
+
 function descriptorTokens(value: string) {
   return normalize(value)
     .split(" ")

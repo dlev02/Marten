@@ -2,6 +2,7 @@ import { ConvexError } from "convex/values";
 import type { ActionCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
+import { excludedAccountIds } from "./accountSync";
 import { plaidRequest } from "./plaidApi";
 import {
   investmentLimits,
@@ -20,6 +21,9 @@ export async function syncInvestments(
   version: number,
 ) {
   const lease = { itemId: item._id, version };
+  const excluded = excludedAccountIds(item);
+  const syncing = (row: unknown) =>
+    !excluded.has((row as { account_id?: string } | null)?.account_id ?? "");
   await ctx.runMutation(internal.plaidInternal.heartbeat, lease);
   const positions = await plaidRequest<unknown>(
     "/investments/holdings/get",
@@ -28,7 +32,9 @@ export async function syncInvestments(
     },
     item.environment,
   );
-  const holdings = responseArray(positions, "holdings").map(normalizePosition);
+  const holdings = responseArray(positions, "holdings")
+    .filter(syncing)
+    .map(normalizePosition);
   const securities = new Map<string, SecurityData>();
   for (const security of responseArray(positions, "securities").map(
     normalizeSecurity,
@@ -67,10 +73,8 @@ export async function syncInvestments(
         "Investment activity changed while loading. Sync again to get a complete snapshot.",
       );
     expectedTotal = total;
-    const page = responseArray(response, "investment_transactions").map(
-      normalizeInvestmentEvent,
-    );
-    for (const event of page) {
+    const page = responseArray(response, "investment_transactions");
+    for (const event of page.filter(syncing).map(normalizeInvestmentEvent)) {
       if (events.has(event.providerTransactionId))
         throw new ConvexError(
           "Investment activity changed while loading. Sync again to get a complete snapshot.",

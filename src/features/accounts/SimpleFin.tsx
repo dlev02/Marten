@@ -1,4 +1,4 @@
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   providerName,
   type BankProvider,
@@ -445,6 +445,7 @@ export function SimpleFinImport({
                     const eligible = data.accounts.filter(
                       (row) =>
                         !row.closed &&
+                        !row.mergeState &&
                         row.kind === choice.kind &&
                         row.currency === "USD" &&
                         (!row.itemId ||
@@ -552,7 +553,10 @@ export function SimpleFinImport({
                                   },
                                   ...eligible.map((row) => ({
                                     value: row._id,
-                                    label: row.name,
+                                    label: `${row.name}${row.mask && !row.name.includes(row.mask) ? ` · ••${row.mask}` : ""}`,
+                                    detail: row.syncDetached
+                                      ? "Stopped syncing"
+                                      : undefined,
                                   })),
                                 ]}
                               />
@@ -741,9 +745,9 @@ export function SimpleFinConnection({
                     {accounts
                       .filter((account) => account.institution === institution)
                       .map((account) => (
-                        <a
+                        <Link
                           key={account._id}
-                          href={`/accounts?account=${account._id}`}
+                          to={`/accounts?account=${account._id}`}
                         >
                           <span>
                             {account.name}
@@ -757,7 +761,7 @@ export function SimpleFinConnection({
                             </small>
                           </span>
                           <ArrowUpRight size={13} />
-                        </a>
+                        </Link>
                       ))}
                   </section>
                 ),

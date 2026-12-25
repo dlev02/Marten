@@ -1143,7 +1143,7 @@ describe("net worth history", () => {
         sourceId: oldAccountId,
         targetId: newAccountId,
       }),
-    ).rejects.toThrow("Disconnect");
+    ).rejects.toThrow("Stop syncing the older account first");
     // Disconnect the older Plaid item.
     await t.run((ctx) => ctx.db.patch(oldItemId, { status: "disconnected" }));
     // Add an account-scoped rule pointing at oldAccountId.

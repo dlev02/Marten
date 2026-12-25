@@ -30,7 +30,7 @@ export const searchDestinations: SearchDestination[] = [
     section: "Pages",
     path: "/accounts",
     keywords:
-      "net worth balance history assets liabilities manual bank brokerage retirement ira",
+      "net worth balance history assets liabilities manual bank brokerage retirement ira stop resume syncing merge duplicate account",
   },
   {
     id: "transactions",

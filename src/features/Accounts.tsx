@@ -9,6 +9,7 @@ import {
   AlertCircle,
   ArrowDownRight,
   ArrowRight,
+  ArrowUpDown,
   ArrowUpRight,
   Banknote,
   ChevronDown,
@@ -17,10 +18,12 @@ import {
   Download,
   EyeOff,
   Landmark,
+  Link2,
   Loader2,
   Merge,
   Pencil,
   Plus,
+  Unplug,
   Upload,
   WalletCards,
 } from "lucide-react";
@@ -52,6 +55,7 @@ import {
 } from "../components/folio/ui";
 import { NetWorthChart } from "../components/folio/charts";
 import { AccountForm } from "./accounts/AddAccount";
+import { ResumeSyncing, StopSyncing } from "./accounts/AccountSync";
 import { ConnectionAttention } from "./accounts/ConnectionAttention";
 import { PageHeader } from "../components/folio/PageHeader";
 import { elapsedLabel, writtenByLabel } from "../lib/provenance";
@@ -104,6 +108,36 @@ function isAccountActiveConnection(account: Doc<"accounts">, data: Metadata) {
   }
   return false;
 }
+/** Two live copies one connection reports separately; these can merge as they are. */
+function isSameActiveConnection(
+  a: Doc<"accounts">,
+  b: Doc<"accounts">,
+  data: Metadata,
+) {
+  if (!isAccountActiveConnection(a, data) || !isAccountActiveConnection(b, data))
+    return false;
+  return (
+    (!!a.itemId &&
+      a.itemId === b.itemId &&
+      a.plaidAccountId !== b.plaidAccountId) ||
+    (!!a.simplefinConnectionId &&
+      a.simplefinConnectionId === b.simplefinConnectionId &&
+      a.simplefinAccountId !== b.simplefinAccountId)
+  );
+}
+const lastSynced = (account: Doc<"accounts">) =>
+  account.lastSyncedAt ?? account.simplefinUpdatedAt ?? account.updatedAt;
+/** The copy to keep: the one the bank still returns, then the fresher one. */
+function preferredCopy(account: Doc<"accounts">, other: Doc<"accounts">) {
+  if (account.presentInLastSync !== other.presentInLastSync) {
+    if (
+      account.presentInLastSync === false ||
+      other.presentInLastSync === false
+    )
+      return account.presentInLastSync === false ? other : account;
+  }
+  return lastSynced(account) > lastSynced(other) ? account : other;
+}
 function isLikelyDuplicate(a: Doc<"accounts">, b: Doc<"accounts">) {
   if (a._id === b._id || a.closed || b.closed) return false;
   if (a.kind !== b.kind || a.currency !== b.currency) return false;
@@ -111,6 +145,7 @@ function isLikelyDuplicate(a: Doc<"accounts">, b: Doc<"accounts">) {
     a.institution.trim().toLowerCase() !== "manual" &&
     a.institution.trim().toLowerCase() === b.institution.trim().toLowerCase();
   if (!sameInst) return false;
+  if (a.mask && b.mask && a.mask !== b.mask) return false;
   if (/^\d{4}$/.test(a.mask) && a.mask === b.mask) return true;
   return a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
 }
@@ -156,6 +191,8 @@ function accountConnection(
   const item = institutions.find((row) => row._id === account.itemId);
   switch (item?.status) {
     case "connected":
+      if (account.presentInLastSync === false)
+        return { label: "Not in last bank sync", color: "var(--warning)" };
       return { label: "Connected", color: "var(--positive)" };
     case "syncing":
       return { label: "Updating", color: "var(--blue)" };
@@ -593,6 +630,7 @@ function AccountDetail({
     [importing, setImporting] = useState(false),
     [merging, setMerging] = useState(false),
     [mergeInitialId, setMergeInitialId] = useState<string | undefined>(),
+    [syncAction, setSyncAction] = useState<"stop" | "resume" | null>(null),
     [now] = useState(Date.now);
   const likelyDuplicate = data.accounts.find((other) =>
     isLikelyDuplicate(account, other),
@@ -605,10 +643,18 @@ function AccountDetail({
     !!likelyDuplicate &&
     accountActive &&
     duplicateActive &&
-    !(
-      account.itemId &&
-      account.itemId === likelyDuplicate.itemId &&
-      account.plaidAccountId !== likelyDuplicate.plaidAccountId
+    !isSameActiveConnection(account, likelyDuplicate, data);
+  const mergingInto = data.accounts.find(
+    (row) => row._id === account.mergeState?.targetId,
+  );
+  const missingFromSync =
+    accountActive && !account.closed && account.presentInLastSync === false;
+  const stopped = account.manual && !account.closed && !account.mergeState;
+  const canResumePlaid =
+    stopped &&
+    data.institutions.some(
+      (row) =>
+        row._id === account.detachedItemId && row.status !== "disconnected",
     );
   const history = useQuery(api.workspace.balanceHistory, {
     accountId: account._id,
@@ -656,7 +702,11 @@ function AccountDetail({
           <span
             className="status-dot"
             style={{
-              background: account.closed ? "var(--muted)" : connection.color,
+              background: account.closed
+                ? "var(--muted)"
+                : missingFromSync
+                  ? "var(--warning)"
+                  : connection.color,
             }}
           />
           {account.closed
@@ -665,7 +715,15 @@ function AccountDetail({
               ? account.writtenBy
                 ? `Updated by ${account.writtenBy.name}`
                 : "Manually updated"
-              : connection.label}
+              : missingFromSync
+                ? "Not in last bank sync"
+                : connection.label}
+          {missingFromSync && (
+            <InfoTip
+              label="About missing accounts"
+              text="Your bank left this account out of its latest update. It may be an older copy, or no longer shared with Marten."
+            />
+          )}
           {account.manual && account.writtenBy && (
             <InfoTip
               label="About assistant updates"
@@ -676,7 +734,7 @@ function AccountDetail({
             {account.manual && account.writtenBy
               ? elapsedLabel(account.writtenBy.at, now)
               : `${account.simplefinConnectionId ? "Imported" : "Updated"} ${new Date(
-                  account.updatedAt,
+                  (!account.manual && account.lastSyncedAt) || account.updatedAt,
                 ).toLocaleDateString("en-US", {
                   month: "short",
                   day: "numeric",
@@ -708,23 +766,28 @@ function AccountDetail({
               : " The provider did not supply a balance update time."}
           </div>
         )}
-        {likelyDuplicate && !account.closed && (
+        {mergingInto && (
+          <div className="account-notice account-duplicate-notice">
+            <span>Merging into {mergingInto.name} didn’t finish.</span>
+            <Button
+              onClick={() => {
+                setMergeInitialId(mergingInto._id);
+                setMerging(true);
+              }}
+            >
+              Finish merging
+            </Button>
+          </div>
+        )}
+        {likelyDuplicate && !account.closed && !account.mergeState && (
           <div className="account-notice account-duplicate-notice">
             {bothActiveDuplicate ? (
               <>
                 <span>
                   This looks like the same account as {likelyDuplicate.name}
                   {likelyDuplicate.mask ? ` · ••${likelyDuplicate.mask}` : ""},
-                  and both connections are active. Disconnect the older
-                  connection in{" "}
-                  <Link
-                    className="text-link"
-                    to="/settings/institutions"
-                    onClick={onClose}
-                  >
-                    Institutions
-                  </Link>
-                  , then merge them.
+                  and both are still syncing. Stop syncing the older account
+                  first, then merge them.
                 </span>
               </>
             ) : (
@@ -842,12 +905,38 @@ function AccountDetail({
             >
               View transactions
             </Button>
-            {!account.closed && (
+            {accountActive && !account.closed && (
+              <Button
+                className="account-transactions-link"
+                icon={<Unplug size={16} />}
+                onClick={() => setSyncAction("stop")}
+              >
+                Stop syncing this account
+              </Button>
+            )}
+            {(canResumePlaid || (stopped && account.detachedProvider)) && (
+              <Button
+                className="account-transactions-link"
+                icon={<Link2 size={16} />}
+                onClick={() => {
+                  if (canResumePlaid) return setSyncAction("resume");
+                  onClose();
+                  void navigate(
+                    `/settings/institutions#${account.detachedProvider}`,
+                  );
+                }}
+              >
+                Resume syncing
+              </Button>
+            )}
+            {!account.closed && !account.mergeState && (
               <Button
                 className="account-transactions-link"
                 icon={<Merge size={16} />}
                 onClick={() => {
-                  setMergeInitialId(likelyDuplicate?._id);
+                  setMergeInitialId(
+                    bothActiveDuplicate ? undefined : likelyDuplicate?._id,
+                  );
                   setMerging(true);
                 }}
               >
@@ -913,6 +1002,19 @@ function AccountDetail({
       {importing && (
         <BalanceImport account={account} onClose={() => setImporting(false)} />
       )}
+      {syncAction === "stop" && (
+        <StopSyncing
+          account={account}
+          onClose={() => setSyncAction(null)}
+          onLeave={onClose}
+        />
+      )}
+      {syncAction === "resume" && (
+        <ResumeSyncing
+          account={account}
+          onClose={() => setSyncAction(null)}
+        />
+      )}
       {merging && (
         <MergeAccount
           account={account}
@@ -953,9 +1055,9 @@ function EditAccountModal({
   );
 }
 /**
- * Combines a duplicate or manual account into another open account of the
- * same type. When one side is actively connected, the connected account is
- * automatically kept so future bank syncs keep updating it.
+ * Combines a duplicate into another open account of the same type. When only
+ * one side is connected it is always kept, so bank syncs keep updating it;
+ * otherwise the owner can swap which copy survives.
  */
 function MergeAccount({
   account,
@@ -972,6 +1074,11 @@ function MergeAccount({
   const data = useData(),
     merge = useMutation(api.workspace.mergeAccounts),
     [otherId, setOtherId] = useState(initialOtherId ?? ""),
+    // Chosen once per pair: a sync finishing in the background never swaps it.
+    [keepId, setKeepId] = useState(() => {
+      const initial = data.accounts.find((a) => a._id === initialOtherId);
+      return initial ? preferredCopy(account, initial)._id : undefined;
+    }),
     [confirmedSame, setConfirmedSame] = useState(false),
     [progress, setProgress] = useState(""),
     { busy, run } = useTask();
@@ -981,17 +1088,15 @@ function MergeAccount({
       a._id !== account._id &&
       !a.closed &&
       a.kind === account.kind &&
-      a.currency === account.currency,
+      a.currency === account.currency &&
+      (!a.mergeState || a.mergeState.targetId === account._id),
   );
   const optionFor = (other: Doc<"accounts">) => {
     const otherActive = isAccountActiveConnection(other, data);
-    const sameItemOrphan =
+    const disabled =
       accountActive &&
       otherActive &&
-      account.itemId &&
-      account.itemId === other.itemId &&
-      account.plaidAccountId !== other.plaidAccountId;
-    const disabled = accountActive && otherActive && !sameItemOrphan;
+      !isSameActiveConnection(account, other, data);
     return {
       value: other._id,
       label: `${other.name}${other.mask ? ` · ••${other.mask}` : ""}`,
@@ -1011,28 +1116,28 @@ function MergeAccount({
   const options = [...likely.map(optionFor), ...rest.map(optionFor)];
   const other = candidates.find((a) => a._id === otherId);
   const otherActive = other ? isAccountActiveConnection(other, data) : false;
-  // The connected account always survives. When both are on the same Item, the
-  // more recently synced account survives. When neither is connected, the
-  // opened account folds into the chosen destination.
-  const keep =
-    !other
-      ? null
-      : accountActive && !otherActive
-        ? account
-        : !accountActive && otherActive
-          ? other
-          : accountActive && otherActive
-            ? account.updatedAt >= other.updatedAt
-              ? account
-              : other
-            : other;
+  const started = account.mergeState ?? other?.mergeState;
+  const locked = !other
+    ? undefined
+    : started
+      ? started.targetId
+      : accountActive !== otherActive
+        ? (accountActive ? account : other)._id
+        : undefined;
+  const keep = !other
+    ? null
+    : (locked ?? keepId) === account._id
+      ? account
+      : other;
   const remove = !other || !keep ? null : keep._id === account._id ? other : account;
   const preview = useQuery(
     api.workspace.previewAccountMerge,
     keep && remove ? { sourceId: remove._id, targetId: keep._id } : "skip",
   );
   const needsAcknowledge =
-    !!preview && preview.eligible && !preview.sameInstitutionAndMask;
+    !!preview &&
+    preview.eligible &&
+    (!preview.sameInstitutionAndMask || preview.bothActiveSameConnection);
   const canSubmit =
     !!keep &&
     !!remove &&
@@ -1057,9 +1162,12 @@ function MergeAccount({
     }, `Merged into ${keep.name}`);
     if (done) onMerged();
   }
-  const statusTag = (row: Doc<"accounts">) => {
-    const info = accountConnection(row, data.institutions, data.bridgeConnections);
-    return info.label;
+  const cardDetail = (row: Doc<"accounts">) => {
+    if (row.presentInLastSync === false) return "Not in last sync";
+    const synced = row.lastSyncedAt ?? row.simplefinUpdatedAt;
+    return `${accountConnection(row, data.institutions, data.bridgeConnections).label} · ${synced ? "Synced" : "Updated"} ${new Date(
+      synced ?? row.updatedAt,
+    ).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
   };
   return (
     <Modal
@@ -1075,12 +1183,14 @@ function MergeAccount({
             label="Account to merge with"
             value={otherId}
             onChange={(value) => {
+              const next = candidates.find((a) => a._id === value);
               setOtherId(value);
+              setKeepId(next && preferredCopy(account, next)._id);
               setConfirmedSame(false);
             }}
             options={options}
             placeholder="Choose an account…"
-            disabled={busy}
+            disabled={busy || !!account.mergeState}
           />
         </Field>
         {!candidates.length && (
@@ -1098,11 +1208,24 @@ function MergeAccount({
                   {keep.mask ? ` · ••${keep.mask}` : ""}
                 </strong>
                 <small>
-                  {keep.institution} · {statusTag(keep)}
+                  {keep.institution} · {cardDetail(keep)}
                 </small>
               </div>
               <strong className="amount">{money(keep.balanceCents)}</strong>
             </div>
+            {!locked && (
+              <Button
+                className="merge-swap"
+                icon={<ArrowUpDown size={14} />}
+                disabled={busy}
+                onClick={() => {
+                  setKeepId(remove._id);
+                  setConfirmedSame(false);
+                }}
+              >
+                Swap
+              </Button>
+            )}
             <div className="merge-card remove">
               <span className="merge-card-tag">Remove</span>
               <div>
@@ -1111,25 +1234,30 @@ function MergeAccount({
                   {remove.mask ? ` · ••${remove.mask}` : ""}
                 </strong>
                 <small>
-                  {remove.institution} · {statusTag(remove)}
+                  {remove.institution} · {cardDetail(remove)}
                 </small>
               </div>
               <strong className="amount">{money(remove.balanceCents)}</strong>
             </div>
           </div>
         )}
+        {keep?.presentInLastSync === false &&
+          remove?.presentInLastSync === true && (
+            <div className="institution-error" role="alert">
+              <AlertCircle size={16} />
+              <span>
+                Your bank left the account you’re keeping out of its last sync,
+                so it may stop updating. Swap to keep the other one.
+              </span>
+            </div>
+          )}
         {keep && remove && preview === undefined && (
           <Loading text="Checking transactions and duplicates…" />
         )}
         {preview && !preview.eligible && (
           <div className="institution-error" role="alert">
             <AlertCircle size={16} />
-            <span>
-              {preview.blockReason}{" "}
-              <Link className="text-link" to="/settings/institutions" onClick={onClose}>
-                Open Institutions
-              </Link>
-            </span>
+            <span>{preview.blockReason}</span>
           </div>
         )}
         {preview && preview.eligible && (

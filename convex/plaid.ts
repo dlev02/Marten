@@ -2,7 +2,10 @@ import { ConvexError, v } from "convex/values";
 import { internalAction, env, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { userAction, userQuery } from "./lib/access";
+import { owned, userAction, userMutation, userQuery } from "./lib/access";
+import { excludedAccountIds, resumedItem } from "./lib/accountSync";
+import { providerRateLimiter } from "./lib/providerLimits";
+import { replayTwins } from "./lib/transactions";
 import { date as validateDate } from "./lib/access";
 import { syncInvestments } from "./lib/investmentSync";
 import { credentialKeyBytes } from "./lib/credentialCrypto";
@@ -336,6 +339,68 @@ export const disconnect = userAction({
     return null;
   },
 });
+/** Reconnects an account the owner stopped, through the bank link it came from. */
+export const resumeAccount = userMutation({
+  args: { accountId: v.id("accounts") },
+  returns: v.null(),
+  handler: async (ctx, { accountId }) => {
+    const account = await owned(ctx, accountId);
+    if (
+      !account.manual ||
+      account.closed ||
+      account.mergeState ||
+      !account.detachedItemId
+    )
+      throw new ConvexError("This account cannot resume syncing.");
+    const item = await ctx.db.get(account.detachedItemId);
+    if (!item || item.userId !== ctx.userId || item.status === "disconnected")
+      throw new ConvexError(
+        "This bank is no longer connected. Add the bank again to sync it.",
+      );
+    if ((item.syncLease ?? 0) > Date.now())
+      throw new ConvexError(
+        "This bank is syncing. Wait for it to finish, then try again.",
+      );
+    const entry = item.excludedAccounts?.find(
+      (row) => row.accountId === account._id && row.reason === "detached",
+    );
+    if (!entry) throw new ConvexError("This account cannot resume syncing.");
+    const inUse = await ctx.db
+      .query("accounts")
+      .withIndex("by_userId_and_plaidAccountId", (q) =>
+        q.eq("userId", ctx.userId).eq("plaidAccountId", entry.plaidAccountId),
+      )
+      .first();
+    if (inUse)
+      throw new ConvexError(
+        `${inUse.name} already syncs this bank account. Merge the two instead.`,
+      );
+    if (
+      !(await providerRateLimiter.limit(ctx, "bankSync", { key: ctx.userId }))
+        .ok
+    )
+      throw new ConvexError(
+        "Too many bank requests. Wait a few minutes and try again.",
+      );
+    const now = Date.now();
+    const resumed = resumedItem(item, entry);
+    await ctx.db.patch(item._id, resumed.item);
+    await ctx.db.patch(account._id, {
+      itemId: item._id,
+      plaidAccountId: entry.plaidAccountId,
+      previousPlaidAccountIds: resumed.previousPlaidAccountIds,
+      manual: false,
+      syncDetached: undefined,
+      detachedItemId: undefined,
+      reconciledAt: now,
+      updatedAt: now,
+    });
+    await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {
+      itemId: item._id,
+    });
+    return null;
+  },
+});
 function productSet(item: PlaidItem): string[] {
   return [
     ...new Set([...(item.products ?? []), ...(item.consented_products ?? [])]),
@@ -356,6 +421,7 @@ async function fetchTransactions(
 ) {
   // Do not persist pages until the full pagination loop succeeds. On mutation, discard
   // every page and restart from the last committed cursor, as Plaid requires.
+  const excluded = excludedAccountIds(item);
   for (let attempt = 0; attempt < 3; attempt++) {
     const changed = new Map<string, BankTransaction>();
     const removed = new Set<string>();
@@ -378,6 +444,7 @@ async function fetchTransactions(
           item.environment,
         );
         for (const tx of [...page.added, ...page.modified]) {
+          if (excluded.has(tx.account_id)) continue;
           changed.set(tx.transaction_id, normalizeTransaction(tx));
           removed.delete(tx.transaction_id);
         }
@@ -421,7 +488,10 @@ async function runSync(
     let warning: string | undefined;
     let warningAttention: ConnectionAttention | undefined;
     // USD-only is explicit: reject an unsupported connection instead of adding unlike currencies.
-    const accounts: BankAccount[] = result.accounts.map(normalizeAccount);
+    const excluded = excludedAccountIds(item);
+    const accounts: BankAccount[] = result.accounts
+      .filter((account) => !excluded.has(account.account_id))
+      .map(normalizeAccount);
     const hasDebt = accounts.some(
       (a) => a.kind === "credit" || a.kind === "loan",
     );
@@ -476,12 +546,20 @@ async function runSync(
     if (updates) {
       // Bounded, idempotent writes prevent an initial history import hitting mutation limits.
       // All posted identities are applied before removals, so pending records survive posting.
-      for (let i = 0; i < updates.transactions.length; i += 10)
+      const twinsOf = replayTwins(
+        updates.transactions,
+        (tx) => tx.transactionId,
+        (tx) => tx.accountId,
+      );
+      for (let i = 0; i < updates.transactions.length; i += 10) {
+        const batch = updates.transactions.slice(i, i + 10);
         await ctx.runMutation(internal.plaidInternal.ingestTransactions, {
           itemId,
           version,
-          transactions: updates.transactions.slice(i, i + 10),
+          transactions: batch,
+          twinIds: twinsOf(batch),
         });
+      }
       for (let i = 0; i < updates.removed.length; i += 100)
         await ctx.runMutation(internal.plaidInternal.removeTransactions, {
           itemId,

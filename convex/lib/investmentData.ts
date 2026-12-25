@@ -161,6 +161,15 @@ export function normalizeInvestmentEvent(value: unknown): InvestmentEventData {
   };
 }
 
+/** Identifies the same activity reported by two copies of one account. */
+export const investmentEventKey = (row: {
+  date: string;
+  amountCents: number;
+  type: string;
+  subtype: string;
+  name: string;
+}) =>
+  [row.date, row.amountCents, row.type, row.subtype, row.name].join("|");
 export function responseArray(response: unknown, field: string) {
   const value = record(response)[field];
   if (!Array.isArray(value))

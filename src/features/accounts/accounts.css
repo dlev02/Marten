@@ -980,6 +980,9 @@
   line-height: 1.7;
   color: var(--muted);
 }
+.disconnect-confirm p + p {
+  margin-top: 8px;
+}
 @media (max-width: 600px) {
   .institutions-heading {
     flex-wrap: wrap;
@@ -1200,6 +1203,9 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.merge-swap {
+  align-self: center;
 }
 .merge-card {
   display: flex;

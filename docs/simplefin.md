@@ -155,8 +155,17 @@ the bridge rotated an account ID) instead of defaulting to new duplicates.
 **Stop imports** ends future reads and keeps everything imported. **Remove**
 deletes the connection row and turns its accounts into manual accounts.
 
+**Stop syncing this account** in Account detail stops one account; the others on
+the connection keep importing. Stopping the last one stops imports but keeps the
+credential. To resume, open **Review linked accounts** and map the bank account
+back to the stopped one: overlapping history is matched instead of refused. If a
+mapped account disappears from the bridge, the import fails with that account's
+name so it can be stopped or mapped again. Two accounts on the same connection
+can be merged without stopping imports; see
+[merging](plaid.md#stopping-resuming-and-merging-one-account).
+
 Limits: 25 accounts per import, 200 accounts per bridge response, 20,000
-transactions per account response, 100 rows per write batch.
+transactions per account response, 50 rows per write batch.
 
 ## Hosting model
 

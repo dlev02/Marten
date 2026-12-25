@@ -23,6 +23,8 @@ import type * as imports from "../imports.js";
 import type * as investmentInternal from "../investmentInternal.js";
 import type * as investments from "../investments.js";
 import type * as lib_access from "../lib/access.js";
+import type * as lib_accountMerge from "../lib/accountMerge.js";
+import type * as lib_accountSync from "../lib/accountSync.js";
 import type * as lib_agentActor from "../lib/agentActor.js";
 import type * as lib_agentAudit from "../lib/agentAudit.js";
 import type * as lib_agentAuth from "../lib/agentAuth.js";
@@ -107,6 +109,8 @@ declare const fullApi: ApiFromModules<{
   investmentInternal: typeof investmentInternal;
   investments: typeof investments;
   "lib/access": typeof lib_access;
+  "lib/accountMerge": typeof lib_accountMerge;
+  "lib/accountSync": typeof lib_accountSync;
   "lib/agentActor": typeof lib_agentActor;
   "lib/agentAudit": typeof lib_agentAudit;
   "lib/agentAuth": typeof lib_agentAuth;

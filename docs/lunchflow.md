@@ -37,7 +37,7 @@ The existing `simplefinConnections` table and `simplefin*` foreign-key fields ar
 
 Set `CREDENTIALS_KEY` to a base64-encoded 32-byte key to seal credentials with AES-256-GCM. A missing or invalid key blocks new connections before a provider request; credentials are never silently saved unsealed. Never put a Lunch Flow key into a `VITE_*` variable.
 
-**Stop imports** pauses Marten reads. **Remove** forgets the saved credential and makes imported accounts manual while preserving history. Revoke the API destination or bank consent in Lunch Flow separately. Workspace/account deletion includes these connections in the existing cleanup path.
+**Stop syncing this account** in Account detail stops one account and leaves the rest importing; resuming and same-connection merges work as they do for [SimpleFIN](simplefin.md#mapping-retries-and-stopping). **Stop imports** pauses Marten reads. **Remove** forgets the saved credential and makes imported accounts manual while preserving history. Revoke the API destination or bank consent in Lunch Flow separately. Workspace/account deletion includes these connections in the existing cleanup path.
 
 ## Reviewed references (September 13, 2026)
 

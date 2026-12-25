@@ -1,4 +1,9 @@
 import { reconcilePlaidAccount } from "./lib/importedAccounts";
+import {
+  excludedAccountIds,
+  redundantAliases,
+  rotatedPlaidIds,
+} from "./lib/accountSync";
 import { connectionAttention } from "./lib/bankProviders";
 import { ConvexError, v } from "convex/values";
 import {
@@ -10,7 +15,7 @@ import {
 import { internal } from "./_generated/api";
 import { sealCredential } from "./lib/credentialCrypto";
 import { env } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import schema from "./schema";
 import {
   bankAccount,
@@ -24,6 +29,7 @@ import {
 } from "./lib/plaidApi";
 import {
   applyRules,
+  canAdoptBankRow,
   changeMerchantCount,
   findBankDuplicateTransaction,
   refreshSearch,
@@ -231,7 +237,8 @@ export const updateAccounts = internalMutation({
     const item = await fenced(ctx, args);
     if (args.accounts.length > 100)
       throw new ConvexError("This connection has too many accounts.");
-    const today = new Date().toISOString().slice(0, 10);
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
     const [ownedAccounts, userItems, userBridges] = await Promise.all([
       ctx.db
         .query("accounts")
@@ -248,49 +255,53 @@ export const updateAccounts = internalMutation({
     ]);
     if (ownedAccounts.length > 200)
       throw new ConvexError("This workspace has too many accounts.");
+    const disconnectedItems = userItems.filter(
+      (row) => row.status === "disconnected",
+    );
     const disconnectedItemIds = new Set<string>(
-      userItems
-        .filter((row) => row.status === "disconnected")
-        .map((row) => row._id),
+      disconnectedItems.map((row) => row._id),
     );
     const disconnectedItemInstitutionIds = new Map<string, string>(
-      userItems
-        .filter((row) => row.status === "disconnected")
-        .map((row) => [row._id, row.institutionId]),
+      disconnectedItems.map((row) => [row._id, row.institutionId]),
     );
     const disconnectedBridgeIds = new Set<string>(
       userBridges
         .filter((row) => row.status === "disconnected")
         .map((row) => row._id),
     );
-    const claimedAccountIds = new Set<string>();
-    const incomingForMatch = args.accounts.map((a) => ({
+    const excluded = excludedAccountIds(item);
+    const accounts = args.accounts.filter((a) => !excluded.has(a.accountId));
+    const incomingIds = new Set(accounts.map((a) => a.accountId));
+    const incomingForMatch = accounts.map((a) => ({
       ...a,
       institution: item.institution,
     }));
-    for (const incoming of args.accounts) {
+    const claimedAccountIds = new Set<string>();
+    // Reserve every account still known by its current ID first, so the order
+    // Plaid lists accounts in can never let an old copy take a live one's row.
+    const exactMatches = new Map<string, Doc<"accounts">>();
+    for (const { accountId: plaidAccountId } of accounts) {
+      const candidates = ownedAccounts.filter(
+        (a) =>
+          a.plaidAccountId === plaidAccountId &&
+          !a.mergeState &&
+          // Never silently steal an account actively bound to a different Item.
+          (!a.itemId ||
+            a.itemId === item._id ||
+            disconnectedItemIds.has(a.itemId)),
+      );
+      const exact =
+        candidates.find((a) => a.itemId === item._id) ?? candidates[0];
+      if (!exact) continue;
+      exactMatches.set(plaidAccountId, exact);
+      claimedAccountIds.add(exact._id);
+    }
+    const isCurrent = (a: Doc<"accounts">) =>
+      claimedAccountIds.has(a._id) ||
+      (!!a.plaidAccountId && incomingIds.has(a.plaidAccountId));
+    for (const incoming of accounts) {
       const { accountId: plaidAccountId, ...data } = incoming;
-      const exactRow = await ctx.db
-        .query("accounts")
-        .withIndex("by_userId_and_plaidAccountId", (q) =>
-          q.eq("userId", item.userId).eq("plaidAccountId", plaidAccountId),
-        )
-        .unique();
-      // Never silently steal an account actively bound to a different Item.
-      const exactMatch =
-        exactRow &&
-        !claimedAccountIds.has(exactRow._id) &&
-        (!exactRow.itemId ||
-          exactRow.itemId === item._id ||
-          disconnectedItemIds.has(exactRow.itemId))
-          ? exactRow
-          : (ownedAccounts.find(
-              (a) =>
-                !claimedAccountIds.has(a._id) &&
-                a.itemId === item._id &&
-                a.previousPlaidAccountIds?.includes(plaidAccountId),
-            ) ?? null);
-      const balances = {
+      const synced = {
         balanceCents: data.balanceCents,
         currency: data.currency,
         availableCents: data.availableCents,
@@ -299,58 +310,66 @@ export const updateAccounts = internalMutation({
         minimumCents: data.minimumCents,
         dueDate: data.dueDate,
         statementDate: data.statementDate,
-        updatedAt: Date.now(),
+        itemId: item._id,
+        plaidAccountId,
+        manual: false,
+        updatedAt: now,
+        lastSyncedAt: now,
+        presentInLastSync: true,
+        syncDetached: undefined,
+        detachedItemId: undefined,
+        detachedProvider: undefined,
+        ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
       };
       let accountId: Id<"accounts">;
-      if (exactMatch) {
-        accountId = exactMatch._id;
-        claimedAccountIds.add(accountId);
-        const reattachedFromDisconnected =
-          exactMatch.itemId && exactMatch.itemId !== item._id;
+      const exact = exactMatches.get(plaidAccountId);
+      const formerOwners = exact
+        ? []
+        : ownedAccounts.filter(
+            (a) =>
+              a.itemId === item._id &&
+              !a.mergeState &&
+              a.previousPlaidAccountIds?.includes(plaidAccountId),
+          );
+      // The bank still lists an old copy beside the account that replaced it.
+      if (formerOwners.some(isCurrent)) continue;
+      if (exact) {
+        accountId = exact._id;
         // Name and visibility are user preferences. Cached bank data never replaces them.
-        await ctx.db.patch(exactMatch._id, {
-          ...balances,
-          itemId: item._id,
-          plaidAccountId,
-          manual: false,
-          ...(reattachedFromDisconnected ? { reconciledAt: Date.now() } : {}),
-          ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
+        await ctx.db.patch(accountId, {
+          ...synced,
+          ...(exact.itemId && exact.itemId !== item._id
+            ? { reconciledAt: now }
+            : {}),
         });
       } else {
-        const reconciled = reconcilePlaidAccount({
-          ownedAccounts,
-          incoming: { ...incoming, institution: item.institution },
-          incomingAccounts: incomingForMatch,
-          itemId: item._id,
-          institutionId: item.institutionId,
-          institution: item.institution,
-          disconnectedItemIds,
-          disconnectedItemInstitutionIds,
-          disconnectedBridgeIds,
-          claimedAccountIds,
-        });
+        const reconciled =
+          formerOwners.length === 1
+            ? { account: formerOwners[0], reason: "rotated" as const }
+            : reconcilePlaidAccount({
+                ownedAccounts,
+                incoming: { ...incoming, institution: item.institution },
+                incomingAccounts: incomingForMatch,
+                itemId: item._id,
+                institutionId: item.institutionId,
+                institution: item.institution,
+                disconnectedItemIds,
+                disconnectedItemInstitutionIds,
+                disconnectedBridgeIds,
+                claimedAccountIds,
+              });
         if (reconciled) {
           const target = reconciled.account;
           accountId = target._id;
           claimedAccountIds.add(accountId);
-          const previousIds = target.plaidAccountId
-            ? [
-                ...new Set([
-                  ...(target.previousPlaidAccountIds ?? []),
-                  target.plaidAccountId,
-                ]),
-              ].slice(-10)
-            : target.previousPlaidAccountIds;
-          const now = Date.now();
-          await ctx.db.patch(accountId, {
-            ...balances,
-            itemId: item._id,
+          const previousPlaidAccountIds = rotatedPlaidIds(
+            target,
             plaidAccountId,
-            ...(previousIds?.length
-              ? { previousPlaidAccountIds: previousIds }
-              : {}),
+          );
+          await ctx.db.patch(accountId, {
+            ...synced,
+            previousPlaidAccountIds,
             ...(reconciled.reason !== "imported" ? { reconciledAt: now } : {}),
-            manual: false,
             institution: item.institution,
             subtype: data.subtype,
             // Clear stale disconnected bridge link only when adopting onto Plaid.
@@ -362,27 +381,26 @@ export const updateAccounts = internalMutation({
                   bankProvider: undefined,
                 }
               : {}),
-            ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
           });
           // Keep in-memory list accurate for remaining accounts in this batch.
           target.manual = false;
           target.itemId = item._id;
           target.plaidAccountId = plaidAccountId;
+          target.previousPlaidAccountIds = previousPlaidAccountIds;
         } else {
           if (ownedAccounts.length >= 200)
             throw new ConvexError("This connection would exceed 200 accounts.");
           accountId = await ctx.db.insert("accounts", {
-            ...data,
+            ...synced,
+            name: data.name,
+            mask: data.mask,
+            kind: data.kind,
+            subtype: data.subtype,
             userId: item.userId,
-            itemId: item._id,
-            plaidAccountId,
             institution: item.institution,
             hidden: false,
             excludeNetWorth: false,
             closed: false,
-            manual: false,
-            updatedAt: Date.now(),
-            ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
           });
           claimedAccountIds.add(accountId);
           ownedAccounts.push((await ctx.db.get(accountId))!);
@@ -404,6 +422,16 @@ export const updateAccounts = internalMutation({
           balanceCents: data.balanceCents,
         });
     }
+    for (const account of ownedAccounts)
+      if (
+        account.itemId === item._id &&
+        !account.manual &&
+        !account.closed &&
+        !account.mergeState &&
+        !claimedAccountIds.has(account._id) &&
+        account.presentInLastSync !== false
+      )
+        await ctx.db.patch(account._id, { presentInLastSync: false });
     return null;
   },
 });
@@ -447,7 +475,12 @@ async function defaultCategory(
   });
 }
 export const ingestTransactions = internalMutation({
-  args: { ...itemArgs, transactions: v.array(bankTransaction) },
+  args: {
+    ...itemArgs,
+    transactions: v.array(bankTransaction),
+    // Bank IDs elsewhere in this sync that this batch must not adopt.
+    twinIds: v.optional(v.array(v.string())),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const item = await fenced(ctx, args);
@@ -457,17 +490,30 @@ export const ingestTransactions = internalMutation({
       );
     const profile = await liveProfile(ctx, item.userId);
     const userCtx = { ...ctx, userId: item.userId };
+    const excluded = excludedAccountIds(item);
+    const twins = new Set(args.twinIds);
+    let aliases: Set<string> | undefined;
     for (const incoming of args.transactions) {
+      if (excluded.has(incoming.accountId)) continue;
       const account = await ctx.db
         .query("accounts")
         .withIndex("by_userId_and_plaidAccountId", (q) =>
           q.eq("userId", item.userId).eq("plaidAccountId", incoming.accountId),
         )
         .unique();
-      if (!account || account.itemId !== item._id)
+      if (!account || account.itemId !== item._id) {
+        aliases ??= redundantAliases(
+          await ctx.db
+            .query("accounts")
+            .withIndex("by_itemId", (q) => q.eq("itemId", item._id))
+            .take(201),
+        );
+        // The live copy of this account carries the same purchase.
+        if (aliases.has(incoming.accountId)) continue;
         throw new ConvexError(
           "A transaction account is unavailable. Reconnect to update the shared accounts.",
         );
+      }
       // Investment activity is opt-in; see profiles.investmentActivity.
       if (account.kind === "investment" && !profile?.investmentActivity)
         continue;
@@ -617,8 +663,9 @@ export const ingestTransactions = internalMutation({
       }
       // When an account was re-adopted (rotated Plaid ID or reconnected Item),
       // adopt matching prior posted rows in place instead of duplicating history.
+      // History merged in from a retired copy is adopted the same way.
       const reconnectedMatch =
-        account.reconciledAt && !incoming.pending
+        !incoming.pending
           ? await findBankDuplicateTransaction(
               userCtx,
               {
@@ -629,10 +676,12 @@ export const ingestTransactions = internalMutation({
                 merchantName: incoming.merchant,
               },
               (row) =>
-                !row.pending &&
-                row.plaidTransactionId !== incoming.transactionId &&
-                (row.source !== "plaid" ||
-                  row.updatedAt < account.reconciledAt!),
+                !(row.plaidTransactionId && twins.has(row.plaidTransactionId)) &&
+                canAdoptBankRow(
+                  row,
+                  { date: incoming.date, source: "plaid" },
+                  account.reconciledAt,
+                ),
             )
           : null;
       const writeTimestamp = account.reconciledAt

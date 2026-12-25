@@ -266,6 +266,25 @@ export default defineSchema({
     plaidAccountId: v.optional(v.string()),
     previousPlaidAccountIds: v.optional(v.array(v.string())),
     reconciledAt: v.optional(v.number()),
+    // Stamped only by a bank sync, never by a manual edit.
+    lastSyncedAt: v.optional(v.number()),
+    // Whether the latest sync returned this account. Absent means unknown.
+    presentInLastSync: v.optional(v.boolean()),
+    // The owner stopped syncing this account; only an explicit resume or
+    // mapping may connect it again.
+    syncDetached: v.optional(v.boolean()),
+    detachedItemId: v.optional(v.id("plaidItems")),
+    detachedProvider: v.optional(bankProvider),
+    // Decisions fixed on a merge's first batch, so later batches (and a merge
+    // resumed after an interruption) follow the same rules.
+    mergeState: v.optional(
+      v.object({
+        targetId: v.id("accounts"),
+        dropPending: v.boolean(),
+        targetHadHoldings: v.boolean(),
+        startedAt: v.number(),
+      }),
+    ),
     simplefinConnectionId: v.optional(v.id("simplefinConnections")),
     simplefinAccountId: v.optional(v.string()),
     bankProvider: v.optional(bankProvider),
@@ -382,6 +401,9 @@ export default defineSchema({
     importKey: v.optional(v.string()),
     // A category label is not a merchant identity; do not guess a bank match.
     importMatchDisabled: v.optional(v.boolean()),
+    // The merged-away account this row came from or was combined with. A merge
+    // never matches two of its own source rows to one kept row.
+    mergeSourceId: v.optional(v.id("accounts")),
   })
     .index("by_userId_and_date", ["userId", "date"])
     .index("by_userId_and_plaidTransactionId", ["userId", "plaidTransactionId"])
@@ -548,6 +570,17 @@ export default defineSchema({
     logoUrl: v.optional(v.string()),
     cursor: v.optional(v.string()),
     importFromDate: v.optional(v.string()),
+    // Plaid accounts this Item must not import. Server-only: holds Plaid IDs.
+    excludedAccounts: v.optional(
+      v.array(
+        v.object({
+          plaidAccountId: v.string(),
+          accountId: v.optional(v.id("accounts")),
+          reason: v.union(v.literal("detached"), v.literal("merged")),
+          at: v.number(),
+        }),
+      ),
+    ),
     environment: v.union(v.literal("sandbox"), v.literal("production")),
     status: v.union(
       v.literal("connected"),
