@@ -5,6 +5,7 @@ import { useAction, useMutation, useQuery } from "../../lib/convex";
 import {
   ArrowLeft,
   ArrowRight,
+  Banknote,
   Upload,
   Landmark,
   Link2,
@@ -18,6 +19,7 @@ import { useData } from "../../lib/data";
 import { parseMoney, localDate } from "../../lib/format";
 import { startPlaidFlow } from "../../lib/plaidLinkState";
 import { isDemoSession } from "../../lib/demo";
+import { useDirty } from "../../lib/useDirty";
 import type { BankProvider } from "../../../convex/lib/bankProviders";
 import { SimpleFinFlow } from "./SimpleFin";
 import { BankHistoryChoice } from "./BankHistoryChoice";
@@ -53,7 +55,8 @@ export function AddAccount({
   );
   const verifyEmail = useAction(api.reminderDelivery.verifyEmail);
   const [tab, setTab] = useState("connect"),
-    [mode, setMode] = useState<"transactions" | "investments">("transactions");
+    [mode, setMode] = useState<"transactions" | "investments">("transactions"),
+    [manualDirty, setManualDirty] = useState(false);
   // AddAccount stays mounted in Shell; reset per-connection choices on close
   // so a previous bank's mode or history cutoff does not leak into the next.
   useEffect(() => {
@@ -65,6 +68,7 @@ export function AddAccount({
     setVerificationCode("");
     setTab("connect");
     setMode("transactions");
+    setManualDirty(false);
   }, [open]);
   const standalonePwa =
     typeof window !== "undefined" &&
@@ -118,7 +122,14 @@ export function AddAccount({
   }
   return (
     <>
-      <Modal open={open && !bridge} onClose={onClose} title="Add an account">
+      <Modal
+        open={open && !bridge}
+        busy={busy}
+        dirty={tab === "manual" && manualDirty}
+        dirtyLabel="this account"
+        onClose={onClose}
+        title="Add an account"
+      >
         {!plaidOpen && (
           <Tabs
             value={tab}
@@ -346,25 +357,34 @@ export function AddAccount({
                     disabled={busy}
                   />
                 )}
-                <Button
-                  tone="primary"
-                  disabled={
-                    busy ||
-                    !!data.profile?.demo ||
-                    publicDemo ||
-                    (mode === "transactions" && importedHistory === undefined)
-                  }
-                  icon={
-                    busy ? (
-                      <Loader2 size={16} className="spin" />
-                    ) : (
-                      <ArrowRight size={16} />
-                    )
-                  }
-                  onClick={() => void begin()}
-                >
-                  {busy ? "Connecting…" : "Open Plaid"}
-                </Button>
+                <div className="modal-actions">
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setPlaidOpen(false)}
+                  >
+                    Back
+                  </Button>
+                  <Button
+                    tone="primary"
+                    disabled={
+                      busy ||
+                      !!data.profile?.demo ||
+                      publicDemo ||
+                      (mode === "transactions" && importedHistory === undefined)
+                    }
+                    icon={
+                      busy ? (
+                        <Loader2 size={16} className="spin" />
+                      ) : (
+                        <ArrowRight size={16} />
+                      )
+                    }
+                    onClick={() => void begin()}
+                  >
+                    {busy ? "Connecting…" : "Open Plaid"}
+                  </Button>
+                </div>
               </div>
             )}
             <p className="connect-scope">
@@ -378,7 +398,7 @@ export function AddAccount({
             )}
           </div>
         ) : (
-          <AccountForm onSaved={onClose} />
+          <AccountForm onSaved={onClose} onDirtyChange={setManualDirty} />
         )}
       </Modal>
       {open && bridge && (
@@ -436,9 +456,11 @@ const kinds = [
 export function AccountForm({
   account,
   onSaved,
+  onDirtyChange,
 }: {
   account?: Doc<"accounts">;
   onSaved: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const save = useMutation(api.workspace.saveAccount),
     { busy, run } = useTask();
@@ -459,6 +481,29 @@ export function AccountForm({
     [paymentPlan, setPaymentPlan] = useState<"statement" | "minimum">(
       account?.paymentPlan ?? "statement",
     );
+  const cashWallet = !account && kind === "cash" && subtype === "cash";
+  const editingCashWallet =
+    !!account && account.manual && kind === "cash" && subtype === "cash";
+  const dirty = useDirty(
+    {
+      name,
+      institution,
+      kind,
+      subtype,
+      balance,
+      mask,
+      apy,
+      hidden,
+      excluded,
+      closed,
+      paymentPlan,
+    },
+    true,
+    account?._id ?? "new",
+  );
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
   const bankManaged = !!account && !account.manual;
   // SimpleFIN never says what kind of account it sent, so the owner can correct it.
   const editableSimplefinType =
@@ -548,9 +593,38 @@ export function AccountForm({
   return (
     <form className="account-form" onSubmit={(event) => void submit(event)}>
       {!account && (
-        <p className="muted">
-          Track cash, property, or an account you update yourself.
-        </p>
+        <>
+          <p className="muted">
+            Track cash, property, or an account you update yourself.
+          </p>
+          <div className="account-manual-preset">
+            <div>
+              <Banknote size={18} />
+              <span>
+                <strong>Track cash spending</strong>
+                <small>
+                  Log cash purchases in Cash Flow without syncing a wallet
+                  balance.
+                </small>
+              </span>
+            </div>
+            <Button
+              type="button"
+              onClick={() => {
+                setName("Cash");
+                setInstitution("Cash");
+                setKind("cash");
+                setSubtype("cash");
+                setBalance("0.00");
+                setMask("");
+                setApy("");
+                setExcluded(true);
+              }}
+            >
+              Use Cash
+            </Button>
+          </div>
+        </>
       )}
       <Field label="Account name">
         <input
@@ -559,30 +633,32 @@ export function AccountForm({
           maxLength={120}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. Everyday checking"
+          placeholder={cashWallet ? "Cash" : "e.g. Everyday checking"}
           autoFocus
         />
       </Field>
-      <div className="account-form-grid">
-        <Field label="Institution">
-          <input
-            aria-label="Institution"
-            value={institution}
-            onChange={(e) => setInstitution(e.target.value)}
-            placeholder="e.g. Chase"
-            disabled={bankManaged}
-          />
-        </Field>
-        <Field label="Last digits (optional)">
-          <input
-            aria-label="Last digits"
-            value={mask}
-            onChange={(e) => setMask(e.target.value)}
-            placeholder="1234"
-            maxLength={8}
-          />
-        </Field>
-      </div>
+      {!cashWallet && (
+        <div className="account-form-grid">
+          <Field label="Institution">
+            <input
+              aria-label="Institution"
+              value={institution}
+              onChange={(e) => setInstitution(e.target.value)}
+              placeholder="e.g. Chase"
+              disabled={bankManaged}
+            />
+          </Field>
+          <Field label="Last digits (optional)">
+            <input
+              aria-label="Last digits"
+              value={mask}
+              onChange={(e) => setMask(e.target.value)}
+              placeholder="1234"
+              maxLength={8}
+            />
+          </Field>
+        </div>
+      )}
       {(!bankManaged || editableSimplefinType) && (
         <div className="account-form-grid">
           <Field label="Account type">
@@ -631,7 +707,9 @@ export function AccountForm({
           hint={
             kind === "credit" || kind === "loan"
               ? "Enter debt as a positive amount."
-              : undefined
+              : cashWallet || editingCashWallet
+                ? "Update this yourself. Cash purchases don’t change it."
+                : undefined
           }
         >
           <div className="money-input">
@@ -648,7 +726,7 @@ export function AccountForm({
             <small>USD</small>
           </div>
         </Field>
-        {kind === "cash" && (
+        {kind === "cash" && !cashWallet && (
           <Field label="APY (optional)">
             <input
               aria-label="APY"
@@ -664,6 +742,16 @@ export function AccountForm({
           </Field>
         )}
       </div>
+      {cashWallet && (
+        <div className="account-preferences">
+          <Toggle
+            checked={excluded}
+            onChange={setExcluded}
+            label="Exclude from net worth"
+            description="Recommended for spending-only cash tracking. Turn off to count cash on hand."
+          />
+        </div>
+      )}
       {bankManaged && (
         <p className="account-notice">
           {mirroredBalance

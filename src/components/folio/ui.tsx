@@ -3,6 +3,7 @@ import {
   forwardRef,
   useCallback,
   useContext,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -149,6 +150,9 @@ export function Modal({
   wide = false,
   drawer = false,
   description,
+  dirty = false,
+  busy = false,
+  dirtyLabel,
   onOpenAutoFocus,
   onCloseAutoFocus,
   className = "",
@@ -160,6 +164,9 @@ export function Modal({
   wide?: boolean;
   drawer?: boolean;
   description?: string;
+  dirty?: boolean;
+  busy?: boolean;
+  dirtyLabel?: string;
   onOpenAutoFocus?: (event: Event) => void;
   onCloseAutoFocus?: (event: Event) => void;
   className?: string;
@@ -168,68 +175,158 @@ export function Modal({
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(
     null,
   );
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  useEffect(() => {
+    if (!open) setConfirmDiscard(false);
+  }, [open]);
+  const requestClose = useCallback(() => {
+    if (busy) return;
+    if (dirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }, [busy, dirty, onClose]);
   return (
-    <Dialog.Root open={open} onOpenChange={(v) => !v && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-overlay" />
-        <Dialog.Content
-          ref={setPortalContainer}
-          className={`${drawer ? "drawer" : `modal ${wide ? "wide" : ""}`} ${className}`}
-          {...(!description ? { "aria-describedby": undefined } : {})}
-          onEscapeKeyDown={(event) => {
-            // Escape cancels an active reorder before it dismisses the dialog.
-            if (portalContainer?.querySelector("[data-active-drag]")) {
+    <>
+      <Dialog.Root
+        open={open}
+        onOpenChange={(v) => {
+          if (!v) requestClose();
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="modal-overlay" />
+          <Dialog.Content
+            ref={setPortalContainer}
+            className={`${drawer ? "drawer" : `modal ${wide ? "wide" : ""}`} ${className}`}
+            {...(!description ? { "aria-describedby": undefined } : {})}
+            onEscapeKeyDown={(event) => {
+              // Escape cancels an active reorder before it dismisses the dialog.
+              if (portalContainer?.querySelector("[data-active-drag]")) {
+                event.preventDefault();
+                return;
+              }
+              if (busy || confirmDiscard) {
+                event.preventDefault();
+                return;
+              }
+              if (dirty) {
+                event.preventDefault();
+                setConfirmDiscard(true);
+              }
+            }}
+            onPointerDownOutside={(event) => {
+              if (busy || confirmDiscard) {
+                event.preventDefault();
+                return;
+              }
+              if (dirty) {
+                event.preventDefault();
+                setConfirmDiscard(true);
+              }
+            }}
+            onInteractOutside={(event) => {
+              if (busy || dirty || confirmDiscard) event.preventDefault();
+            }}
+            onOpenAutoFocus={(event) => {
+              returnFocus.current =
+                document.activeElement instanceof HTMLElement
+                  ? document.activeElement
+                  : null;
+              if (onOpenAutoFocus) return onOpenAutoFocus(event);
+              // Starting at Close focuses its tooltip, which consumes the first Escape.
+              const content = event.target;
+              if (!(content instanceof HTMLElement)) return;
               event.preventDefault();
-            }
-          }}
-          onOpenAutoFocus={(event) => {
-            returnFocus.current =
-              document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-            if (onOpenAutoFocus) return onOpenAutoFocus(event);
-            // Starting at Close focuses its tooltip, which consumes the first Escape.
-            const content = event.target;
-            if (!(content instanceof HTMLElement)) return;
-            event.preventDefault();
-            // Avoid popping up the virtual keyboard on touch devices when opening an editor.
-            if (window.matchMedia?.("(pointer: coarse)").matches) {
-              content.focus({ preventScroll: true });
-              return;
-            }
-            const firstInput = Array.from(
-              content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-                'input:not([type="hidden"]):not([type="file"]):not([disabled]), textarea:not([disabled])',
-              ),
-            ).find((input) => input.getClientRects().length);
-            (firstInput ?? content).focus({ preventScroll: true });
-          }}
-          onCloseAutoFocus={(event) => {
-            if (onCloseAutoFocus) return onCloseAutoFocus(event);
-            event.preventDefault();
-            const target = returnFocus.current;
-            if (target?.isConnected) target.focus({ preventScroll: true });
-          }}
-        >
-          <div className="modal-heading">
-            <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close asChild>
-              <IconButton label="Close" tooltip={false}>
+              // Avoid popping up the virtual keyboard on touch devices when opening an editor.
+              if (window.matchMedia?.("(pointer: coarse)").matches) {
+                content.focus({ preventScroll: true });
+                return;
+              }
+              const firstInput = Array.from(
+                content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+                  'input:not([type="hidden"]):not([type="file"]):not([disabled]), textarea:not([disabled])',
+                ),
+              ).find((input) => input.getClientRects().length);
+              (firstInput ?? content).focus({ preventScroll: true });
+            }}
+            onCloseAutoFocus={(event) => {
+              if (onCloseAutoFocus) return onCloseAutoFocus(event);
+              event.preventDefault();
+              const target = returnFocus.current;
+              if (target?.isConnected) target.focus({ preventScroll: true });
+            }}
+          >
+            <div className="modal-heading">
+              <Dialog.Title>{title}</Dialog.Title>
+              <IconButton
+                label="Close"
+                tooltip={false}
+                disabled={busy}
+                onClick={requestClose}
+              >
                 <X size={20} />
               </IconButton>
-            </Dialog.Close>
-          </div>
-          {description && (
-            <Dialog.Description className="muted modal-description">
-              {description}
-            </Dialog.Description>
-          )}
-          <PickerPortalContext.Provider value={portalContainer}>
-            {children}
-          </PickerPortalContext.Provider>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+            </div>
+            {description && (
+              <Dialog.Description className="muted modal-description">
+                {description}
+              </Dialog.Description>
+            )}
+            <PickerPortalContext.Provider value={portalContainer}>
+              {children}
+            </PickerPortalContext.Provider>
+            {confirmDiscard && (
+              <Dialog.Root
+                open
+                onOpenChange={(v) => {
+                  if (!v) setConfirmDiscard(false);
+                }}
+              >
+                <Dialog.Portal>
+                  <Dialog.Overlay className="modal-overlay" />
+                  <Dialog.Content className="modal">
+                    <div className="modal-heading">
+                      <Dialog.Title>Discard changes?</Dialog.Title>
+                      <IconButton
+                        label="Keep editing"
+                        tooltip={false}
+                        onClick={() => setConfirmDiscard(false)}
+                      >
+                        <X size={20} />
+                      </IconButton>
+                    </div>
+                    <Dialog.Description className="muted modal-description">
+                      {dirtyLabel
+                        ? `Your changes to ${dirtyLabel} haven’t been saved.`
+                        : "Your changes haven’t been saved."}
+                    </Dialog.Description>
+                    <div className="modal-actions">
+                      <Button
+                        autoFocus
+                        onClick={() => setConfirmDiscard(false)}
+                      >
+                        Keep editing
+                      </Button>
+                      <Button
+                        tone="danger"
+                        onClick={() => {
+                          setConfirmDiscard(false);
+                          onClose();
+                        }}
+                      >
+                        Discard
+                      </Button>
+                    </div>
+                  </Dialog.Content>
+                </Dialog.Portal>
+              </Dialog.Root>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   );
 }
 export function Field({
@@ -251,6 +348,14 @@ export function Field({
   );
 }
 const PICKER_BATCH = 120;
+export type PickerOption = {
+  value: string;
+  label: string;
+  icon?: ReactNode;
+  group?: string;
+  disabled?: boolean;
+  detail?: string;
+};
 export function Picker({
   value,
   onChange,
@@ -264,7 +369,7 @@ export function Picker({
 }: {
   value: string;
   onChange: (value: string) => void;
-  options: { value: string; label: string; icon?: ReactNode; group?: string }[];
+  options: PickerOption[];
   placeholder?: string;
   label: string;
   className?: string;
@@ -275,8 +380,10 @@ export function Picker({
   const [open, setOpen] = useState(false),
     [search, setSearch] = useState("");
   const portalContainer = useContext(PickerPortalContext);
+  const menuRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const suppressCloseFocusRef = useRef(false);
   const menuId = useId();
   const [limit, setLimit] = useState(PICKER_BATCH);
   const selected = options.find((o) => o.value === value);
@@ -290,6 +397,15 @@ export function Picker({
     );
   }, [open, options, search]);
   const visible = filtered.slice(0, limit);
+  const trimmedSearch = search.trim();
+  const hasExactMatch =
+    !!trimmedSearch &&
+    options.some(
+      (o) =>
+        o.label.trim().toLocaleLowerCase() ===
+        trimmedSearch.toLocaleLowerCase(),
+    );
+  const showCreate = !!onCreate && !hasExactMatch;
   return (
     <Popover.Root
       open={open}
@@ -315,6 +431,7 @@ export function Picker({
       </Popover.Trigger>
       <Popover.Portal container={portalContainer}>
         <Popover.Content
+          ref={menuRef}
           className="picker-menu"
           align="start"
           sideOffset={5}
@@ -324,6 +441,12 @@ export function Picker({
             if (window.matchMedia?.("(pointer: coarse)").matches)
               event.preventDefault();
           }}
+          onCloseAutoFocus={(event) => {
+            if (suppressCloseFocusRef.current) {
+              suppressCloseFocusRef.current = false;
+              event.preventDefault();
+            }
+          }}
           onKeyDown={(event) => {
             if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
               return;
@@ -331,8 +454,8 @@ export function Picker({
             if (inSearch && (event.key === "Home" || event.key === "End"))
               return;
             const buttons = Array.from(
-              optionsRef.current?.querySelectorAll<HTMLButtonElement>(
-                ".picker-option",
+              menuRef.current?.querySelectorAll<HTMLButtonElement>(
+                ".picker-option:not(:disabled), .picker-create:not(:disabled)",
               ) ?? [],
             );
             if (!buttons.length) return;
@@ -389,14 +512,23 @@ export function Picker({
                 <button
                   type="button"
                   className="picker-option"
+                  disabled={o.disabled}
                   aria-pressed={value === o.value}
                   onClick={() => {
+                    if (o.disabled) return;
                     onChange(o.value);
                     setOpen(false);
                   }}
                 >
                   {o.icon}
-                  <span className="picker-label">{o.label}</span>
+                  <span className="picker-label">
+                    {o.label}
+                    {o.detail && (
+                      <small className="picker-option-detail muted">
+                        {o.detail}
+                      </small>
+                    )}
+                  </span>
                   {value === o.value && <Check size={15} />}
                 </button>
               </div>
@@ -404,23 +536,24 @@ export function Picker({
             {!filtered.length && (
               <div className="empty-compact muted">No results</div>
             )}
-            {onCreate && (
-              <button
-                type="button"
-                className="picker-option"
-                onClick={() => {
-                  setOpen(false);
-                  onCreate(search.trim());
-                }}
-              >
-                <Plus size={15} />
-                <span>
-                  {createLabel}
-                  {search.trim() ? ` “${search.trim()}”` : ""}
-                </span>
-              </button>
-            )}
           </div>
+          {showCreate && (
+            <button
+              type="button"
+              className="picker-create"
+              onClick={() => {
+                suppressCloseFocusRef.current = true;
+                setOpen(false);
+                onCreate(trimmedSearch);
+              }}
+            >
+              <Plus size={15} />
+              <span>
+                {createLabel}
+                {trimmedSearch ? ` “${trimmedSearch}”` : ""}
+              </span>
+            </button>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

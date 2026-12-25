@@ -30,10 +30,11 @@ import { recurringDates } from "../../convex/lib/finance";
 import { recurringName } from "../../convex/lib/recurring";
 import {
   accountOptions,
-  categoryOptions,
   merchantOptions,
   useData,
 } from "../lib/data";
+import { useDirty } from "../lib/useDirty";
+import { CategoryPicker } from "../components/folio/CategoryPicker";
 import {
   dateLabel,
   localDate,
@@ -921,17 +922,52 @@ export function RecurringEditor({
   const [note, setNote] = useState(initial?.note ?? ""),
     [active, setActive] = useState(initial?.active ?? true),
     [deleteConfirm, setDeleteConfirm] = useState(false);
+  const dirty = useDirty(
+    {
+      merchantId,
+      newMerchant,
+      name,
+      tolerance,
+      statementContains,
+      accountId,
+      categoryId,
+      amount,
+      income,
+      frequency,
+      nextDate,
+      note,
+      active,
+    },
+    true,
+    initial?._id ?? "new",
+  );
   async function submit() {
     await run(
       async () => {
-        if (!merchantId || !accountId || !categoryId || !nextDate)
+        if (
+          (!merchantId && !newMerchant.trim()) ||
+          !accountId ||
+          !categoryId ||
+          !nextDate
+        )
           throw new Error("Choose a merchant, account, category, and date.");
         const parsed = parseMoney(amount);
         if (parsed <= 0) throw new Error("Enter an amount greater than zero.");
-        const resolved =
-          merchantId === "__new__"
-            ? await saveMerchant({ name: newMerchant, color: "#64748b" })
-            : (merchantId as Id<"merchants">);
+        let resolved: Id<"merchants">;
+        if (merchantId && !newMerchant) {
+          resolved = merchantId as Id<"merchants">;
+        } else {
+          const trimmed = newMerchant.trim();
+          const existing = data.merchants.find(
+            (m) =>
+              m.name.trim().toLocaleLowerCase() === trimmed.toLocaleLowerCase(),
+          );
+          resolved =
+            existing?._id ??
+            (await saveMerchant({ name: trimmed, color: "#64748b" }));
+          setMerchantId(resolved);
+          setNewMerchant("");
+        }
         await save({
           ...(initial?._id ? { id: initial._id } : {}),
           merchantId: resolved,
@@ -955,6 +991,9 @@ export function RecurringEditor({
   return (
     <Modal
       open
+      busy={busy}
+      dirty={dirty}
+      dirtyLabel="this schedule"
       onClose={onClose}
       title={
         initial?._id
@@ -990,11 +1029,22 @@ export function RecurringEditor({
         <Field label="Merchant">
           <Picker
             label="Merchant"
-            value={merchantId}
-            onChange={setMerchantId}
+            value={newMerchant ? "__draft__" : merchantId}
+            onChange={(value) => {
+              if (value === "__draft__") return;
+              setNewMerchant("");
+              setMerchantId(value);
+            }}
+            createLabel="Create merchant"
+            onCreate={(search) => {
+              setMerchantId("");
+              setNewMerchant(search || "");
+            }}
             options={[
+              ...(newMerchant
+                ? [{ value: "__draft__", label: `${newMerchant} · new` }]
+                : []),
               ...merchantOptions(data),
-              { value: "__new__", label: "Add a new merchant…" },
             ]}
           />
         </Field>
@@ -1007,13 +1057,14 @@ export function RecurringEditor({
             <Pencil size={13} /> Edit merchant and logo
           </button>
         )}
-        {merchantId === "__new__" && (
+        {!merchantId && (
           <Field label="Merchant name">
             <input
               className="f-input"
               aria-label="Merchant name"
               value={newMerchant}
               onChange={(e) => setNewMerchant(e.target.value)}
+              placeholder="Or enter a new merchant"
               maxLength={120}
               required
             />
@@ -1052,11 +1103,11 @@ export function RecurringEditor({
           />
         </Field>
         <Field label="Category">
-          <Picker
+          <CategoryPicker
             label="Category"
             value={categoryId}
+            kind={income ? "income" : "expense"}
             onChange={setCategoryId}
-            options={categoryOptions(data)}
           />
         </Field>
         <div className="recurring-form-pair">
@@ -1227,6 +1278,7 @@ function StatementReminderEditor({
   const [minimum, setMinimum] = useState(
     source?.minimumCents === undefined ? "" : String(source.minimumCents / 100),
   );
+  const dirty = useDirty({ accountId, dueDate, amount, minimum });
   const account = accounts.find((account) => account._id === accountId);
   const save = useMutation(api.recurring.saveStatementReminder),
     clear = useMutation(api.recurring.clearStatementReminder),
@@ -1250,6 +1302,9 @@ function StatementReminderEditor({
   return (
     <Modal
       open
+      busy={busy}
+      dirty={dirty}
+      dirtyLabel="this reminder"
       onClose={onClose}
       title={
         account?.statementReminder

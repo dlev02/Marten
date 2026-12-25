@@ -68,6 +68,7 @@ import {
 import { PageHeader } from "../components/folio/PageHeader";
 import { Select } from "../components/folio/Select";
 import { DateRangeButton } from "../components/folio/DateRangeButton";
+import { CategoryPicker } from "../components/folio/CategoryPicker";
 import { TransactionDrawer } from "./transactions/TransactionDrawer";
 import {
   NewTransaction,
@@ -107,7 +108,12 @@ export function Transactions() {
   const [selected, setSelected] = useState<string | null>(
       params.get("transaction"),
     ),
-    [add, setAdd] = useState(false),
+    [add, setAdd] = useState(
+      params.get("new") === "cash" || params.get("new") === "1",
+    ),
+    [addAccount, setAddAccount] = useState<string | undefined>(
+      params.get("new") === "cash" ? "cash" : undefined,
+    ),
     [importOpen, setImportOpen] = useState(params.get("import") === "true"),
     [attachOpen, setAttachOpen] = useState(false),
     [selecting, setSelecting] = useState(false),
@@ -137,6 +143,21 @@ export function Transactions() {
   const requestedTo = params.get("to") ?? "";
   const requestedTab = params.get("tab") === "receipts" ? "receipts" : "all";
   const requestedImport = params.get("import") === "true";
+  const requestedNew = params.get("new");
+  useEffect(() => {
+    if (requestedNew === "cash" || requestedNew === "1") {
+      setAddAccount(requestedNew === "cash" ? "cash" : undefined);
+      setAdd(true);
+      setParams(
+        (previous) => {
+          const next = new URLSearchParams(previous);
+          next.delete("new");
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [requestedNew, setParams]);
   useEffect(() => {
     setSelected(requestedTransaction);
   }, [requestedTransaction]);
@@ -542,7 +563,10 @@ export function Transactions() {
         <Button
           tone="primary"
           icon={<Plus size={16} />}
-          onClick={() => setAdd(true)}
+          onClick={() => {
+            setAddAccount(undefined);
+            setAdd(true);
+          }}
         >
           Add transaction
         </Button>
@@ -922,7 +946,16 @@ export function Transactions() {
       />
       <NewTransaction
         open={add}
-        onClose={() => setAdd(false)}
+        initialAccount={addAccount}
+        onClose={() => {
+          setAdd(false);
+          setAddAccount(undefined);
+          if (params.has("new")) {
+            const next = new URLSearchParams(params);
+            next.delete("new");
+            setParams(next, { replace: true });
+          }
+        }}
         onCreated={(id) => openTx(id)}
       />
       <AttachReceipt
@@ -1117,16 +1150,19 @@ function InlineCategory({
   const c = transaction.categoryId
     ? byId.categories.get(transaction.categoryId)
     : undefined;
+  const currentGroup = c ? byId.groups.get(c.groupId) : undefined;
+  const kind =
+    currentGroup?.kind ?? (transaction.amountCents < 0 ? "income" : "expense");
   return transaction.splits.length ? (
     <span className="split-category">
       <CategoryIcon emoji={c?.emoji} /> {label}
     </span>
   ) : (
-    <Picker
+    <CategoryPicker
       label={`Category for ${(transaction.merchantId && byId.merchants.get(transaction.merchantId)?.name) || "transaction"}`}
       className="inline-picker"
       value={transaction.categoryId}
-      options={categoryOptions(data)}
+      kind={kind}
       onChange={(id) =>
         void run(() =>
           update({

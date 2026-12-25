@@ -827,6 +827,66 @@ export const create = userMutation({
   returns: v.id("transactions"),
   handler: (ctx, fields) => insertTransaction(ctx, fields, "manual"),
 });
+const { accountId: _cashOmitAccountId, ...cashTransactionFields } =
+  transactionFields;
+/**
+ * Records a cash purchase in one step. Reuses any open manual Cash account,
+ * or creates one excluded from net worth ($0 spending-only) so cash expenses
+ * count in Cash Flow and Reports without drifting net worth.
+ */
+export const createCash = userMutation({
+  args: cashTransactionFields,
+  returns: v.object({
+    transactionId: v.id("transactions"),
+    accountId: v.id("accounts"),
+  }),
+  handler: async (ctx, fields) => {
+    const accounts = await ctx.db
+      .query("accounts")
+      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+      .take(201);
+    const existingCash =
+      accounts.find(
+        (a) =>
+          a.manual &&
+          !a.closed &&
+          a.kind === "cash" &&
+          a.subtype === "cash" &&
+          normalize(a.name) === "cash",
+      ) ??
+      accounts.find(
+        (a) => a.manual && !a.closed && a.kind === "cash" && a.subtype === "cash",
+      );
+    let accountId = existingCash?._id;
+    if (!accountId) {
+      if (accounts.length >= 200)
+        throw new ConvexError("This workspace supports up to 200 accounts.");
+      accountId = await ctx.db.insert("accounts", {
+        userId: ctx.userId,
+        name: "Cash",
+        institution: "Cash",
+        mask: "",
+        kind: "cash",
+        subtype: "cash",
+        balanceCents: 0,
+        currency: "USD",
+        hidden: false,
+        excludeNetWorth: true,
+        closed: false,
+        manual: true,
+        updatedAt: Date.now(),
+      });
+    }
+    // Convex mutations roll back atomically if validation throws, so an invalid
+    // transaction never leaves an orphaned Cash account behind.
+    const transactionId = await insertTransaction(
+      ctx,
+      { ...fields, accountId },
+      "manual",
+    );
+    return { transactionId, accountId };
+  },
+});
 export const bulkUpdate = userMutation({
   args: {
     ids: v.array(v.id("transactions")),

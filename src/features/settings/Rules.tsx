@@ -48,6 +48,9 @@ import {
 } from "../../components/folio/SortableList";
 import { moveItem } from "./ordering";
 import { Select } from "../../components/folio/Select";
+import { CategoryPicker } from "../../components/folio/CategoryPicker";
+import { TagPicker } from "../transactions/TagPicker";
+import { useDirty } from "../../lib/useDirty";
 type RuleFields = Omit<Doc<"rules">, "_id" | "_creationTime" | "userId">;
 type Condition = RuleFields["conditions"][number];
 type SplitDraft = { categoryId: string; amount: string; note: string };
@@ -499,8 +502,15 @@ function RuleEditor({
     const typed = newMerchant.trim();
     const key = typed.toLowerCase().replace(/\s+/g, " ");
     const existing = data.merchants.find((m) => m.normalizedName === key);
-    if (existing) return existing._id;
-    return await saveMerchant({ name: typed, color: "#64748b" });
+    if (existing) {
+      updateActions({ merchantId: existing._id });
+      setNewMerchant("");
+      return existing._id;
+    }
+    const createdId = await saveMerchant({ name: typed, color: "#64748b" });
+    updateActions({ merchantId: createdId });
+    setNewMerchant("");
+    return createdId;
   }
   async function saveRule() {
     const fields = build(true);
@@ -527,10 +537,18 @@ function RuleEditor({
     onClose();
   }
   const chosenTags = actions.tagIds ?? [];
+  const dirty = useDirty(
+    { name, match, enabled, conditions, actions, newMerchant, on, splits },
+    true,
+    rule?._id ?? "new",
+  );
   return (
     <Modal
       open
-      onClose={() => !task.busy && onClose()}
+      busy={task.busy}
+      dirty={dirty}
+      dirtyLabel="this rule"
+      onClose={onClose}
       title={rule ? "Edit rule" : "Create rule"}
       wide
       description="Describe the transactions on the left and switch on the changes to make on the right."
@@ -751,7 +769,7 @@ function RuleEditor({
                   on={on.category}
                   onToggle={(value) => toggleAction("category", value)}
                 >
-                  <Picker
+                  <CategoryPicker
                     label="Category to apply"
                     placeholder="Choose a category"
                     value={actions.categoryId ?? ""}
@@ -762,7 +780,6 @@ function RuleEditor({
                           : undefined,
                       })
                     }
-                    options={categoryOptions(data)}
                   />
                 </ActionRow>
                 <ActionRow
@@ -771,45 +788,46 @@ function RuleEditor({
                   on={on.tags}
                   onToggle={(value) => toggleAction("tags", value)}
                 >
-                  {data.tags.length ? (
-                    <div className="rule-tags">
-                      {data.tags.map((tag) => (
-                        <label
-                          key={tag._id}
-                          className={
-                            chosenTags.includes(tag._id) ? "chosen" : ""
+                  <div className="rule-tags">
+                    {data.tags.map((tag) => (
+                      <label
+                        key={tag._id}
+                        className={
+                          chosenTags.includes(tag._id) ? "chosen" : ""
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={chosenTags.includes(tag._id)}
+                          onChange={(e) =>
+                            updateActions({
+                              tagIds: e.target.checked
+                                ? [...chosenTags, tag._id]
+                                : chosenTags.filter((id) => id !== tag._id),
+                            })
                           }
+                        />
+                        <span
+                          className="settings-tag-symbol"
+                          style={{ color: tag.color }}
                         >
-                          <input
-                            type="checkbox"
-                            checked={chosenTags.includes(tag._id)}
-                            onChange={(e) =>
-                              updateActions({
-                                tagIds: e.target.checked
-                                  ? [...chosenTags, tag._id]
-                                  : chosenTags.filter((id) => id !== tag._id),
-                              })
-                            }
-                          />
-                          <span
-                            className="settings-tag-symbol"
-                            style={{ color: tag.color }}
-                          >
-                            ●
-                          </span>
-                          {tag.name}
-                        </label>
-                      ))}
-                      <small className="muted">
-                        No tags selected clears existing tags.
-                      </small>
-                    </div>
-                  ) : (
-                    <p className="settings-helper">
-                      Create tags under Settings → Tags first. Saving with none
-                      selected clears existing tags.
-                    </p>
-                  )}
+                          ●
+                        </span>
+                        {tag.name}
+                      </label>
+                    ))}
+                    <TagPicker
+                      selected={chosenTags}
+                      onSelect={(id) =>
+                        updateActions({
+                          tagIds: [...new Set([...chosenTags, id])],
+                        })
+                      }
+                    />
+                    <small className="muted">
+                      No tags selected clears existing tags.
+                    </small>
+                  </div>
                 </ActionRow>
                 <ActionRow
                   label="Visibility"
@@ -855,7 +873,7 @@ function RuleEditor({
                   <div className="rule-splits">
                     {splits.map((split, index) => (
                       <div className="rule-split" key={index}>
-                        <Picker
+                        <CategoryPicker
                           label={`Split ${index + 1} category`}
                           value={split.categoryId}
                           onChange={(categoryId) =>
@@ -865,7 +883,6 @@ function RuleEditor({
                               ),
                             )
                           }
-                          options={categoryOptions(data)}
                         />
                         <AmountInput
                           aria-label={`Split ${index + 1} amount`}

@@ -4,7 +4,8 @@ import { useMutation } from "../../lib/convex";
 import type { FunctionArgs } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
-import { categoryOptions, merchantOptions, useData } from "../../lib/data";
+import { merchantOptions, useData } from "../../lib/data";
+import { CategoryPicker } from "../../components/folio/CategoryPicker";
 import {
   Button,
   Field,
@@ -29,8 +30,10 @@ export function BulkTransactions({
   const data = useData(),
     task = useTask();
   const update = useMutation(api.transactions.bulkUpdate),
-    remove = useMutation(api.transactions.bulkRemove);
+    remove = useMutation(api.transactions.bulkRemove),
+    saveMerchant = useMutation(api.settings.saveMerchant);
   const [merchant, setMerchant] = useState(""),
+    [newMerchant, setNewMerchant] = useState(""),
     [category, setCategory] = useState("");
   const [date, setDate] = useState(""),
     [visibility, setVisibility] = useState(""),
@@ -51,6 +54,7 @@ export function BulkTransactions({
     transactions.some((tx) => tx.pending) && !data.profile?.allowPending;
   const changed = !!(
     merchant ||
+    newMerchant.trim() ||
     category ||
     date ||
     visibility ||
@@ -68,10 +72,11 @@ export function BulkTransactions({
     <>
       <Modal
         open
+        busy={task.busy}
+        dirty={changed}
+        dirtyLabel="these edits"
         className="bulk-transaction-modal"
-        onClose={() => {
-          if (!task.busy) onClose();
-        }}
+        onClose={onClose}
         title={`Edit ${transactions.length} ${transactions.length === 1 ? "transaction" : "transactions"}`}
         description="Only the fields you change will be applied to every selected transaction."
       >
@@ -81,6 +86,20 @@ export function BulkTransactions({
             void task.run(async () => {
               const patch: Update["patch"] = {};
               if (merchant) patch.merchantId = merchant as Id<"merchants">;
+              else if (newMerchant.trim()) {
+                const trimmed = newMerchant.trim();
+                const existing = data.merchants.find(
+                  (m) =>
+                    m.name.trim().toLocaleLowerCase() ===
+                    trimmed.toLocaleLowerCase(),
+                );
+                const createdId =
+                  existing?._id ??
+                  (await saveMerchant({ name: trimmed, color: "#64748b" }));
+                setMerchant(createdId);
+                setNewMerchant("");
+                patch.merchantId = createdId;
+              }
               if (category) {
                 patch.categoryId = category as Id<"categories">;
                 patch.splits = [];
@@ -121,11 +140,24 @@ export function BulkTransactions({
             <Field label="Merchant">
               <Picker
                 label="Bulk merchant"
-                value={merchant}
+                value={newMerchant ? "__draft__" : merchant}
                 placeholder="No change"
-                onChange={setMerchant}
+                onChange={(value) => {
+                  if (value === "__draft__") return;
+                  setNewMerchant("");
+                  setMerchant(value);
+                }}
+                createLabel="Create merchant"
+                onCreate={(search) => {
+                  if (!search) return;
+                  setMerchant("");
+                  setNewMerchant(search);
+                }}
                 options={[
                   { value: "", label: "No change" },
+                  ...(newMerchant
+                    ? [{ value: "__draft__", label: `${newMerchant} · new` }]
+                    : []),
                   ...merchantOptions(data),
                 ]}
               />
@@ -138,15 +170,12 @@ export function BulkTransactions({
                   : undefined
               }
             >
-              <Picker
+              <CategoryPicker
                 label="Bulk category"
                 value={category}
                 placeholder="No change"
                 onChange={setCategory}
-                options={[
-                  { value: "", label: "No change" },
-                  ...categoryOptions(data),
-                ]}
+                leading={[{ value: "", label: "No change" }]}
               />
             </Field>
             <Field

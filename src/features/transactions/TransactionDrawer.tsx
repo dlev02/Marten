@@ -39,9 +39,11 @@ import {
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
-import { categoryOptions, merchantOptions, useData } from "../../lib/data";
+import { merchantOptions, useData } from "../../lib/data";
 import { message, parseMoney } from "../../lib/format";
+import { useDirty } from "../../lib/useDirty";
 import { DatePicker } from "../../components/folio/DatePicker";
+import { CategoryPicker } from "../../components/folio/CategoryPicker";
 import {
   Avatar,
   Button,
@@ -358,15 +360,31 @@ function TransactionFields({
           label="Merchant"
           disabled={!canEdit}
           value={tx.merchantId}
-          options={[
-            ...merchantOptions(data),
-            { value: "__new", label: "+ Create merchant" },
-          ]}
-          onChange={(id) =>
-            id === "__new"
-              ? setNewMerchant(true)
-              : void patch({ merchantId: id as Id<"merchants"> })
-          }
+          options={merchantOptions(data)}
+          onChange={(id) => void patch({ merchantId: id as Id<"merchants"> })}
+          createLabel="Create merchant"
+          onCreate={(search) => {
+            if (!canEdit) return;
+            if (search) {
+              void run(async () => {
+                const existing = data.merchants.find(
+                  (m) =>
+                    m.name.trim().toLocaleLowerCase() ===
+                    search.toLocaleLowerCase(),
+                );
+                const id =
+                  existing?._id ??
+                  (await saveMerchant({ name: search, color: "#648981" }));
+                if (!(await patch({ merchantId: id })))
+                  throw new Error(
+                    "Merchant created, but the transaction could not be updated.",
+                  );
+              }, "Merchant updated");
+              return;
+            }
+            setMerchantName("");
+            setNewMerchant(true);
+          }}
         />
         <div className="merchant-links">
           <Link
@@ -440,11 +458,17 @@ function TransactionFields({
               {tx.splits.length ? "Edit split" : "Split"}
             </button>
           </div>
-          <Picker
+          <CategoryPicker
             label="Transaction category"
             disabled={!canEdit}
             value={tx.categoryId}
-            options={categoryOptions(data)}
+            kind={
+              data.groups.find(
+                (g) =>
+                  g._id ===
+                  data.categories.find((c) => c._id === tx.categoryId)?.groupId,
+              )?.kind ?? (tx.amountCents < 0 ? "income" : "expense")
+            }
             onChange={(id) =>
               void patch({ categoryId: id as Id<"categories">, splits: [] })
             }
@@ -764,40 +788,69 @@ function TransactionFields({
       )}
       <Modal
         open={newMerchant}
-        onClose={() => setNewMerchant(false)}
+        busy={busy}
+        dirty={!!merchantName.trim()}
+        dirtyLabel="this merchant"
+        onClose={() => {
+          setNewMerchant(false);
+          setMerchantName("");
+        }}
         title="Create merchant"
       >
-        <label>
-          Merchant name
-          <input
-            value={merchantName}
-            onChange={(e) => setMerchantName(e.target.value)}
-            placeholder="e.g. Neighborhood Market"
-          />
-        </label>
-        <div className="modal-actions">
-          <Button onClick={() => setNewMerchant(false)}>Cancel</Button>
-          <Button
-            tone="primary"
-            disabled={busy || !canEdit || !merchantName.trim()}
-            onClick={() =>
-              void run(async () => {
-                const id = await saveMerchant({
-                  name: merchantName,
-                  color: "#648981",
-                });
-                if (!(await patch({ merchantId: id })))
-                  throw new Error(
-                    "Merchant created, but the transaction could not be updated.",
-                  );
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!canEdit || !merchantName.trim()) return;
+            void run(async () => {
+              const trimmed = merchantName.trim();
+              const existing = data.merchants.find(
+                (m) =>
+                  m.name.trim().toLocaleLowerCase() ===
+                  trimmed.toLocaleLowerCase(),
+              );
+              const id =
+                existing?._id ??
+                (await saveMerchant({ name: trimmed, color: "#648981" }));
+              if (!(await patch({ merchantId: id })))
+                throw new Error(
+                  "Merchant created, but the transaction could not be updated.",
+                );
+              setNewMerchant(false);
+              setMerchantName("");
+            }, "Merchant created");
+          }}
+        >
+          <label>
+            Merchant name
+            <input
+              value={merchantName}
+              onChange={(e) => setMerchantName(e.target.value)}
+              placeholder="e.g. Neighborhood Market"
+              required
+              autoFocus
+            />
+          </label>
+          <div className="modal-actions">
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => {
                 setNewMerchant(false);
                 setMerchantName("");
-              }, "Merchant created")
-            }
-          >
-            Create merchant
-          </Button>
-        </div>
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              tone="primary"
+              disabled={busy || !canEdit || !merchantName.trim()}
+            >
+              Create merchant
+            </Button>
+          </div>
+        </form>
       </Modal>
     </>
   );
@@ -842,13 +895,22 @@ function SplitTransaction({
       }
     }, 0),
     remaining = tx.amountCents - total;
+  const dirty = useDirty(rows, true, tx._id);
+  const txKind =
+    data.groups.find(
+      (g) =>
+        g._id === data.categories.find((c) => c._id === tx.categoryId)?.groupId,
+    )?.kind ?? (tx.amountCents < 0 ? "income" : "expense");
   function change(index: number, patch: Partial<(typeof rows)[number]>) {
     setRows((s) => s.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   }
   return (
     <Modal
       open
-      onClose={busy ? () => {} : onClose}
+      busy={busy}
+      dirty={dirty}
+      dirtyLabel="this split"
+      onClose={onClose}
       title="Split transaction"
       description="Give each part its own category. The amounts must match the original total."
     >
@@ -861,10 +923,10 @@ function SplitTransaction({
           <div key={index} className="split-row">
             <span className="split-number">{index + 1}</span>
             <div>
-              <Picker
+              <CategoryPicker
                 label={`Split ${index + 1} category`}
                 value={row.categoryId}
-                options={categoryOptions(data)}
+                kind={txKind}
                 onChange={(id) => change(index, { categoryId: id })}
               />
               <input
@@ -927,7 +989,7 @@ function SplitTransaction({
         >
           Remove split
         </Button>
-        <Button onClick={onClose}>Cancel</Button>
+        <Button disabled={busy} onClick={onClose}>Cancel</Button>
         <Button
           tone="primary"
           disabled={busy || remaining !== 0}

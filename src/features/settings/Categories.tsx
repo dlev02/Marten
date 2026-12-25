@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation } from "../../lib/convex";
 import { ArrowDown, ArrowUp, Loader2, Merge, Pencil, Plus } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
 import { useData } from "../../lib/data";
+import { searchCategoryIcons } from "../../lib/categoryIcons";
+import { useDirty } from "../../lib/useDirty";
 import {
   Button,
   Empty,
@@ -13,6 +15,7 @@ import {
   Picker,
   Toggle,
   useTask,
+  useToast,
 } from "../../components/folio/ui";
 import {
   SortableList,
@@ -256,25 +259,63 @@ export function Categories() {
     </>
   );
 }
-function CategoryEditor({
+export function CategoryEditor({
   category,
+  initialName = "",
   defaultGroup,
+  defaultKind = "expense",
+  onSaved,
   onClose,
 }: {
   category?: Doc<"categories">;
+  initialName?: string;
   defaultGroup?: Id<"groups">;
+  defaultKind?: Doc<"groups">["kind"];
+  onSaved?: (id: Id<"categories">) => void | Promise<unknown>;
   onClose: () => void;
 }) {
   const data = useData(),
     task = useTask(),
-    save = useMutation(api.settings.saveCategory);
-  const [name, setName] = useState(category?.name ?? ""),
-    [emoji, setEmoji] = useState(category?.emoji ?? "•"),
-    [groupId, setGroupId] = useState<string>(
-      category?.groupId ?? defaultGroup ?? data.groups[0]?._id ?? "",
+    toast = useToast(),
+    save = useMutation(api.settings.saveCategory),
+    saveGroup = useMutation(api.settings.saveGroup);
+  const suggestedEmoji = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return "•";
+    const exact = searchCategoryIcons(trimmed)[0]?.emoji;
+    if (exact) return exact;
+    for (const word of trimmed.split(/\s+/)) {
+      if (word.length < 3) continue;
+      const match = searchCategoryIcons(word)[0]?.emoji;
+      if (match) return match;
+    }
+    return "•";
+  };
+  const [name, setName] = useState(category?.name ?? initialName),
+    [emoji, setEmoji] = useState(
+      category?.emoji ?? suggestedEmoji(initialName),
     ),
+    [customEmoji, setCustomEmoji] = useState(!!category),
+    [groupId, setGroupId] = useState<string>(
+      category?.groupId ??
+        defaultGroup ??
+        data.groups.find((g) => g.kind === defaultKind)?._id ??
+        data.groups[0]?._id ??
+        "",
+    ),
+    [newGroupName, setNewGroupName] = useState(""),
+    [creatingGroup, setCreatingGroup] = useState(false),
     [enabled, setEnabled] = useState(category?.enabled ?? true),
     [merging, setMerging] = useState(false);
+  useEffect(() => {
+    if (category || customEmoji) return;
+    setEmoji(suggestedEmoji(name));
+  }, [category, customEmoji, name]);
+  const dirty = useDirty(
+    { name, emoji, groupId, newGroupName, enabled },
+    true,
+    category?._id ?? `new-${initialName}-${defaultGroup ?? ""}`,
+  );
   if (category && merging)
     return (
       <CategoryMerge
@@ -283,35 +324,88 @@ function CategoryEditor({
         onMerged={onClose}
       />
     );
+  const needsGroupName = !data.groups.length || creatingGroup;
   return (
     <Modal
       open
+      busy={task.busy}
+      dirty={dirty}
+      dirtyLabel="this category"
       onClose={onClose}
-      title={category ? "Edit category" : "Add category"}
+      title={category ? "Edit category" : "Create category"}
     >
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           void task.run(async () => {
-            if (!groupId) throw new Error("Create a group first.");
-            await save({
+            const trimmed = name.trim();
+            if (!trimmed) throw new Error("Enter a category name.");
+            // If creating inline and a disabled category already shares this name,
+            // re-enable and select it instead of creating a duplicate.
+            if (!category) {
+              const match = data.categories.find(
+                (c) =>
+                  c.name.trim().toLocaleLowerCase() ===
+                  trimmed.toLocaleLowerCase(),
+              );
+              if (match && !match.enabled) {
+                await save({
+                  id: match._id,
+                  name: match.name,
+                  emoji: match.emoji,
+                  groupId: match.groupId,
+                  enabled: true,
+                  order: match.order,
+                });
+                await onSaved?.(match._id);
+                toast(`${match.name} is available again`);
+                onClose();
+                return;
+              }
+              if (match && onSaved) {
+                await onSaved(match._id);
+                onClose();
+                return;
+              }
+            }
+            let resolvedGroupId = groupId as Id<"groups"> | "";
+            if (needsGroupName && newGroupName.trim()) {
+              resolvedGroupId = await saveGroup({
+                name: newGroupName.trim(),
+                kind: defaultKind,
+                order: data.groups.length,
+              });
+            }
+            if (!resolvedGroupId)
+              throw new Error("Choose or enter a category group.");
+            const id = await save({
               ...(category ? { id: category._id } : {}),
-              name,
+              name: trimmed,
               emoji,
-              groupId: groupId as Id<"groups">,
-              enabled,
+              groupId: resolvedGroupId,
+              enabled: category ? enabled : true,
               order:
-                category?.groupId === groupId
+                category?.groupId === resolvedGroupId
                   ? category.order
-                  : data.categories.filter((c) => c.groupId === groupId).length,
+                  : data.categories.filter((c) => c.groupId === resolvedGroupId)
+                      .length,
             });
+            await onSaved?.(id);
+            toast(category ? "Category saved" : "Category created");
             onClose();
-          }, "Category saved");
+          });
         }}
       >
         <div className="settings-form-grid">
           <Field label="Icon">
-            <CategoryIconPicker value={emoji} onChange={setEmoji} />
+            <CategoryIconPicker
+              value={emoji}
+              onChange={(next) => {
+                setCustomEmoji(true);
+                setEmoji(next);
+              }}
+            />
           </Field>
           <Field label="Name">
             <input
@@ -319,34 +413,74 @@ function CategoryEditor({
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={120}
+              placeholder="e.g. Pet care"
               required
               autoFocus
             />
           </Field>
         </div>
-        <Field label="Group">
-          <Picker
-            label="Category group"
-            value={groupId}
-            onChange={setGroupId}
-            options={data.groups.map((g) => ({
-              value: g._id,
-              label: g.name,
-              group:
-                g.kind === "expense"
-                  ? "Expenses"
-                  : g.kind === "income"
-                    ? "Income"
-                    : "Transfers",
-            }))}
+        {data.groups.length > 0 && !creatingGroup ? (
+          <Field label="Group">
+            <Picker
+              label="Category group"
+              value={groupId}
+              onChange={setGroupId}
+              createLabel="Create group"
+              onCreate={(search) => {
+                setNewGroupName(search);
+                setCreatingGroup(true);
+              }}
+              options={data.groups.map((g) => ({
+                value: g._id,
+                label: g.name,
+                group:
+                  g.kind === "expense"
+                    ? "Expenses"
+                    : g.kind === "income"
+                      ? "Income"
+                      : "Transfers",
+              }))}
+            />
+          </Field>
+        ) : (
+          <Field
+            label="New group name"
+            hint={
+              data.groups.length > 0
+                ? "This creates a new group for your category."
+                : "Your first category needs a group."
+            }
+          >
+            <input
+              aria-label="New group name"
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              placeholder="e.g. Household"
+              maxLength={120}
+              required
+            />
+            {data.groups.length > 0 && (
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setCreatingGroup(false);
+                  setNewGroupName("");
+                }}
+              >
+                Choose an existing group instead
+              </button>
+            )}
+          </Field>
+        )}
+        {category && (
+          <Toggle
+            label="Enabled"
+            description="Disabled categories remain on existing transactions but are hidden from category pickers."
+            checked={enabled}
+            onChange={setEnabled}
           />
-        </Field>
-        <Toggle
-          label="Enabled"
-          description="Disabled categories remain on existing transactions but are hidden from category pickers."
-          checked={enabled}
-          onChange={setEnabled}
-        />
+        )}
         <div className="settings-dialog-actions">
           {category && (
             <Button
@@ -360,11 +494,19 @@ function CategoryEditor({
               Merge into another category
             </Button>
           )}
-          <Button type="button" onClick={onClose}>
+          <Button type="button" disabled={task.busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" tone="primary" disabled={task.busy || !groupId}>
-            Save category
+          <Button
+            type="submit"
+            tone="primary"
+            disabled={
+              task.busy ||
+              !name.trim() ||
+              (needsGroupName ? !newGroupName.trim() : !groupId)
+            }
+          >
+            {category ? "Save category" : "Create category"}
           </Button>
         </div>
       </form>
@@ -472,11 +614,20 @@ function GroupEditor({
     save = useMutation(api.settings.saveGroup);
   const [name, setName] = useState(group?.name ?? ""),
     [kind, setKind] = useState<Doc<"groups">["kind"]>(group?.kind ?? "expense");
+  const dirty = useDirty({ name, kind }, true, group?._id ?? "new");
   return (
-    <Modal open onClose={onClose} title={group ? "Edit group" : "Add group"}>
+    <Modal
+      open
+      busy={task.busy}
+      dirty={dirty}
+      dirtyLabel="this group"
+      onClose={onClose}
+      title={group ? "Edit group" : "Add group"}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           void task.run(async () => {
             await save({
               ...(group ? { id: group._id } : {}),

@@ -56,9 +56,10 @@ export function TagPicker({
       />
       <Modal
         open={open}
-        onClose={() => {
-          if (!task.busy) setOpen(false);
-        }}
+        busy={task.busy}
+        dirty={!!name.trim()}
+        dirtyLabel="this tag"
+        onClose={() => setOpen(false)}
         title="Create tag"
       >
         <form

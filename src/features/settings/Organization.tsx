@@ -38,6 +38,7 @@ import {
 import { moveItem } from "./ordering";
 import { ColorPicker } from "../../components/folio/ColorPicker";
 import { searchBrandLogos } from "../../lib/brandLogos";
+import { useDirty } from "../../lib/useDirty";
 import { ConvexError } from "convex/values";
 type Merchant = Metadata["merchants"][number];
 const nameOrder = new Intl.Collator(undefined, { sensitivity: "base" });
@@ -228,6 +229,11 @@ export function MerchantEditor({
     },
   };
   const logos = searchBrandLogos(logoSearch);
+  const dirty = useDirty(
+    { name, color, chosenLogoUrl: chosenLogo?.url ?? null, hasFile: !!file },
+    true,
+    merchant?._id ?? "new",
+  );
   if (merchant && merging)
     return (
       <MergeMerchant
@@ -256,7 +262,10 @@ export function MerchantEditor({
   return (
     <Modal
       open
-      onClose={() => !task.busy && !finding && onClose()}
+      busy={task.busy || finding}
+      dirty={dirty}
+      dirtyLabel="this merchant"
+      onClose={onClose}
       title={merchant ? "Edit merchant" : "Add merchant"}
     >
       <form
@@ -271,6 +280,7 @@ export function MerchantEditor({
         }}
         onSubmit={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           void task.run(async () => {
             const id = await save({
               ...(savedId ? { id: savedId } : {}),
@@ -743,11 +753,20 @@ function TagEditor({
     save = useMutation(api.settings.saveTag),
     [name, setName] = useState(tag?.name ?? ""),
     [color, setColor] = useState(tag?.color ?? "#00a3bd");
+  const dirty = useDirty({ name, color }, true, tag?._id ?? "new");
   return (
-    <Modal open onClose={onClose} title={tag ? "Edit tag" : "Add tag"}>
+    <Modal
+      open
+      busy={task.busy}
+      dirty={dirty}
+      dirtyLabel="this tag"
+      onClose={onClose}
+      title={tag ? "Edit tag" : "Add tag"}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           void task.run(async () => {
             await save({
               ...(tag ? { id: tag._id } : {}),
