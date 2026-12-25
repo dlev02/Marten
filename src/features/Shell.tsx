@@ -4,27 +4,17 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { useTheme } from "next-themes";
 import { useAmountsHidden, setAmountsHidden } from "../lib/amountVisibility";
 import {
-  BarChart3,
-  ChartNoAxesCombined,
-  CalendarDays,
   ChevronDown,
-  Home,
-  List,
   LogOut,
-  Menu,
+  MoreHorizontal,
   PanelLeft,
   CircleHelp,
   Moon,
-  PieChart,
   Search,
   Settings2,
   Sparkles,
   Sun,
-  TrendingUp,
-  WalletCards,
-  X,
   ExternalLink,
-  Gauge,
   Heart,
   MessageSquare,
   Eye,
@@ -33,10 +23,16 @@ import {
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useSidebarLabels } from "../lib/sidebarLabels";
 import * as Popover from "@radix-ui/react-popover";
-import * as Dialog from "@radix-ui/react-dialog";
 import { profileAvatarUrl } from "../lib/profileAvatar";
 import { useData } from "../lib/data";
-import { Avatar, Loading, IconButton, useTask } from "../components/folio/ui";
+import { resolveNavigation, type ResolvedNavItem } from "../lib/navigation";
+import {
+  Avatar,
+  Loading,
+  IconButton,
+  Modal,
+  useTask,
+} from "../components/folio/ui";
 import { Brand } from "./Auth";
 import { GlobalSearch } from "./search/GlobalSearch";
 import { DemoBanner } from "./Demo";
@@ -45,6 +41,7 @@ import { ImportJobStatus } from "./transactions/ImportJobStatus";
 import { exitDemo, isDemoSession } from "../lib/demo";
 import { RouteErrorBoundary } from "../components/folio/RouteErrorBoundary";
 import { FeedbackDialog } from "./Feedback";
+import { getConnectionIssues } from "./accounts/connectionIssues";
 const loadDashboard = () => import("./Dashboard");
 const loadAccounts = () => import("./Accounts");
 const loadTransactions = () => import("./Transactions");
@@ -85,20 +82,24 @@ const Support = lazy(() =>
 );
 import { AddAccount } from "./accounts/AddAccount";
 import { PlaidLinkFlow } from "./accounts/PlaidLinkFlow";
-const nav = [
-  { path: "/dashboard", label: "Dashboard", icon: Home },
-  { path: "/accounts", label: "Accounts", icon: WalletCards },
-  { path: "/transactions", label: "Transactions", icon: List },
-  { path: "/cash-flow", label: "Cash Flow", icon: BarChart3 },
-  { path: "/reports", label: "Reports", icon: PieChart },
-  { path: "/recurring", label: "Recurring", icon: CalendarDays },
-  { path: "/investments", label: "Investments", icon: ChartNoAxesCombined },
-  { path: "/forecast", label: "Forecast", icon: TrendingUp },
-  { path: "/credit-scores", label: "Credit scores", icon: Gauge },
-];
+
 export function Shell() {
   const location = useLocation();
-  const [mobile, setMobile] = useState(false),
+  const data = useData();
+  const visibleNav = resolveNavigation(data.profile?.navigation).filter(
+    (item) => item.visible,
+  );
+  const firstPath = visibleNav[0]?.path ?? "/dashboard";
+  const phoneTabs = visibleNav.slice(0, 4);
+  const overflowNav = visibleNav.slice(4);
+  const hasReconnectIssue = getConnectionIssues(data).some(
+    (issue) => issue.attention === "reconnect",
+  );
+  const accountsHidden = !visibleNav.some((item) => item.id === "accounts");
+  const accountsInPhoneBar = phoneTabs.some((item) => item.id === "accounts");
+  const moreActive = !phoneTabs.some((item) => location.pathname === item.path);
+
+  const [moreOpen, setMoreOpen] = useState(false),
     [search, setSearch] = useState(false),
     [account, setAccount] = useState(false),
     [feedback, setFeedback] = useState(false),
@@ -118,14 +119,14 @@ export function Shell() {
   }, [collapsed]);
   useEffect(() => {
     const desktop = window.matchMedia("(min-width: 761px)");
-    const closeMobile = () => {
-      if (desktop.matches) setMobile(false);
+    const closeSheet = () => {
+      if (desktop.matches) setMoreOpen(false);
     };
-    desktop.addEventListener("change", closeMobile);
-    return () => desktop.removeEventListener("change", closeMobile);
+    desktop.addEventListener("change", closeSheet);
+    return () => desktop.removeEventListener("change", closeSheet);
   }, []);
   useEffect(() => {
-    setMobile(false);
+    setMoreOpen(false);
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [location.pathname]);
   // Search and the support page can deep-link straight into the feedback dialog.
@@ -161,7 +162,7 @@ export function Shell() {
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setMobile(false);
+        setMoreOpen(false);
         setSearch((s) => !s);
       }
     };
@@ -176,45 +177,22 @@ export function Shell() {
       {isDemoSession() && <DemoBanner />}
       <aside className="sidebar desktop-sidebar" id="desktop-navigation">
         <SidebarContent
+          navItems={visibleNav}
+          firstPath={firstPath}
+          accountsAttention={hasReconnectIssue}
+          settingsAttention={hasReconnectIssue && accountsHidden}
           collapsed={collapsed}
           onToggle={() => setCollapsed((value) => !value)}
-          onClose={() => setMobile(false)}
+          onClose={() => setMoreOpen(false)}
           onSearch={() => setSearch(true)}
           onFeedback={() => setFeedback(true)}
         />
       </aside>
       <div className="main-area">
         <div className="mobile-bar">
-          <Dialog.Root open={mobile} onOpenChange={setMobile}>
-            <Dialog.Trigger asChild>
-              <IconButton label="Open navigation" tooltip={false}>
-                <Menu size={21} />
-              </IconButton>
-            </Dialog.Trigger>
-            <Dialog.Portal>
-              <Dialog.Overlay className="mobile-scrim" />
-              <Dialog.Content
-                className="sidebar mobile-sidebar open"
-                aria-describedby={undefined}
-              >
-                <Dialog.Title className="sr-only">Navigation</Dialog.Title>
-                <SidebarContent
-                  collapsed={false}
-                  onToggle={() => {}}
-                  onClose={() => setMobile(false)}
-                  onSearch={() => {
-                    setMobile(false);
-                    setSearch(true);
-                  }}
-                  onFeedback={() => {
-                    setMobile(false);
-                    setFeedback(true);
-                  }}
-                />
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
-          <Brand />
+          <NavLink to={firstPath} aria-label="Marten home">
+            <Brand />
+          </NavLink>
           <IconButton
             label="Search"
             tooltip={false}
@@ -278,7 +256,57 @@ export function Shell() {
             </RouteErrorBoundary>
           </Suspense>
         </main>
+        <nav className="tab-bar" aria-label="Primary navigation">
+          {phoneTabs.map((item) => {
+            const active = location.pathname === item.path;
+            return (
+              <NavLink
+                key={item.id}
+                to={item.path}
+                className={`tab-bar-item ${active ? "active" : ""}`}
+                aria-current={active ? "page" : undefined}
+              >
+                <span className="tab-bar-pill">
+                  <item.icon size={21} strokeWidth={1.7} />
+                  {item.id === "accounts" && hasReconnectIssue && (
+                    <span className="nav-attention-dot" aria-hidden="true" />
+                  )}
+                </span>
+                <span>{item.shortLabel}</span>
+              </NavLink>
+            );
+          })}
+          <button
+            type="button"
+            className={`tab-bar-item ${moreActive || moreOpen ? "active" : ""}`}
+            aria-expanded={moreOpen}
+            aria-label="More navigation and settings"
+            onClick={() => setMoreOpen(true)}
+          >
+            <span className="tab-bar-pill">
+              <MoreHorizontal size={21} strokeWidth={1.7} />
+              {hasReconnectIssue && !accountsInPhoneBar && (
+                <span className="nav-attention-dot" aria-hidden="true" />
+              )}
+            </span>
+            <span>More</span>
+          </button>
+        </nav>
       </div>
+      <MobileMoreSheet
+        open={moreOpen}
+        overflowNav={overflowNav}
+        hasReconnectIssue={hasReconnectIssue}
+        onClose={() => setMoreOpen(false)}
+        onSearch={() => {
+          setMoreOpen(false);
+          setSearch(true);
+        }}
+        onFeedback={() => {
+          setMoreOpen(false);
+          setFeedback(true);
+        }}
+      />
       <PlaidLinkFlow />
       <ReminderDispatcher />
       <ImportJobStatus />
@@ -288,6 +316,173 @@ export function Shell() {
     </div>
   );
 }
+
+/**
+ * Mobile bottom sheet opened by the More tab: remaining visible pages, utility
+ * links, privacy/theme controls, and the same account links as the profile menu.
+ */
+function MobileMoreSheet({
+  open,
+  overflowNav,
+  hasReconnectIssue,
+  onClose,
+  onSearch,
+  onFeedback,
+}: {
+  open: boolean;
+  overflowNav: ResolvedNavItem[];
+  hasReconnectIssue: boolean;
+  onClose: () => void;
+  onSearch: () => void;
+  onFeedback: () => void;
+}) {
+  const { pathname } = useLocation();
+  const hideAmounts = useAmountsHidden();
+  const data = useData(),
+    { signOut } = useAuthActions(),
+    task = useTask(),
+    { resolvedTheme, setTheme } = useTheme();
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="More"
+      className="nav-sheet"
+    >
+      <div className="nav-sheet-content">
+        {overflowNav.length > 0 && (
+          <div className="nav-sheet-group">
+            {overflowNav.map((item) => (
+              <NavLink
+                key={item.id}
+                to={item.path}
+                onClick={onClose}
+                className={`nav-sheet-row ${pathname === item.path ? "selected" : ""}`}
+              >
+                <item.icon size={20} strokeWidth={1.7} />
+                <span>{item.label}</span>
+                {item.id === "accounts" && hasReconnectIssue && (
+                  <span className="nav-attention-dot inline" aria-hidden="true" />
+                )}
+              </NavLink>
+            ))}
+          </div>
+        )}
+        <div className="nav-sheet-group">
+          <button type="button" className="nav-sheet-row" onClick={onSearch}>
+            <Search size={20} strokeWidth={1.7} />
+            <span>Search</span>
+          </button>
+          <NavLink
+            to="/settings"
+            onClick={onClose}
+            className={`nav-sheet-row ${pathname.startsWith("/settings") ? "selected" : ""}`}
+          >
+            <Settings2 size={20} strokeWidth={1.7} />
+            <span>Settings</span>
+            {hasReconnectIssue && (
+              <span className="nav-attention-dot inline" aria-hidden="true" />
+            )}
+          </NavLink>
+          <NavLink
+            to="/support"
+            onClick={onClose}
+            className={`nav-sheet-row ${pathname.startsWith("/support") ? "selected" : ""}`}
+          >
+            <Heart size={20} strokeWidth={1.7} />
+            <span>Support Marten</span>
+          </NavLink>
+        </div>
+        <div className="nav-sheet-group">
+          <button
+            type="button"
+            className="nav-sheet-row"
+            onClick={() => {
+              setAmountsHidden(!hideAmounts);
+              onClose();
+            }}
+          >
+            {hideAmounts ? <Eye size={20} strokeWidth={1.7} /> : <EyeOff size={20} strokeWidth={1.7} />}
+            <span>{hideAmounts ? "Show amounts" : "Hide amounts"}</span>
+          </button>
+          <button
+            type="button"
+            className="nav-sheet-row"
+            onClick={() =>
+              setTheme(resolvedTheme === "dark" ? "light" : "dark")
+            }
+          >
+            {resolvedTheme === "dark" ? (
+              <Sun size={20} strokeWidth={1.7} />
+            ) : (
+              <Moon size={20} strokeWidth={1.7} />
+            )}
+            <span>
+              {resolvedTheme === "dark" ? "Light appearance" : "Dark appearance"}
+            </span>
+          </button>
+        </div>
+        <div className="nav-sheet-group">
+          <NavLink
+            to="/settings/preferences"
+            onClick={onClose}
+            className="nav-sheet-row"
+          >
+            <Avatar
+              name={data.profile?.name ?? "You"}
+              logo={profileAvatarUrl(data.profile)}
+              size="small"
+            />
+            <span>{data.profile?.name ?? "Preferences"}</span>
+          </NavLink>
+          <NavLink
+            to="/settings/faq"
+            onClick={onClose}
+            className="nav-sheet-row"
+          >
+            <CircleHelp size={20} strokeWidth={1.7} />
+            <span>Help & FAQ</span>
+          </NavLink>
+          <NavLink to="/changelog" onClick={onClose} className="nav-sheet-row">
+            <Sparkles size={20} strokeWidth={1.7} />
+            <span>What’s new</span>
+          </NavLink>
+          <button type="button" className="nav-sheet-row" onClick={onFeedback}>
+            <MessageSquare size={20} strokeWidth={1.7} />
+            <span>Send feedback</span>
+          </button>
+          {!isDemoSession() && (
+            <a
+              href="/demo"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={onClose}
+              className="nav-sheet-row"
+            >
+              <ExternalLink size={20} strokeWidth={1.7} />
+              <span>Open demo</span>
+            </a>
+          )}
+          <button
+            type="button"
+            className="nav-sheet-row nav-sheet-danger"
+            onClick={() =>
+              void task.run(() =>
+                isDemoSession()
+                  ? exitDemo(signOut)
+                  : signOut().then(() => window.location.assign("/")),
+              )
+            }
+          >
+            <LogOut size={20} strokeWidth={1.7} />
+            <span>{isDemoSession() ? "Exit demo" : "Sign out"}</span>
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 /**
  * Expanded: brand link plus a collapse control. Collapsed: the mark itself is
  * the expand control (hover or focus swaps in the panel icon), so the brand
@@ -295,10 +490,12 @@ export function Shell() {
  * stays on it after a keyboard toggle.
  */
 function SidebarBrandRow({
+  firstPath,
   collapsed,
   onToggle,
   onClose,
 }: {
+  firstPath: string;
   collapsed: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -306,11 +503,7 @@ function SidebarBrandRow({
   return (
     <div className="sidebar-top">
       {!collapsed && (
-        <NavLink
-          to="/dashboard"
-          aria-label="Marten dashboard"
-          onClick={onClose}
-        >
+        <NavLink to={firstPath} aria-label="Marten home" onClick={onClose}>
           <Brand />
         </NavLink>
       )}
@@ -324,14 +517,6 @@ function SidebarBrandRow({
       >
         {collapsed && <Brand markOnly />}
         <PanelLeft size={19} strokeWidth={1.7} />
-      </IconButton>
-      <IconButton
-        label="Close navigation"
-        tooltip={false}
-        className="mobile-only"
-        onClick={onClose}
-      >
-        <X size={20} />
       </IconButton>
     </div>
   );
@@ -358,12 +543,20 @@ function SidebarHint({
   );
 }
 function SidebarContent({
+  navItems,
+  firstPath,
+  accountsAttention,
+  settingsAttention,
   collapsed,
   onToggle,
   onClose,
   onSearch,
   onFeedback,
 }: {
+  navItems: ResolvedNavItem[];
+  firstPath: string;
+  accountsAttention: boolean;
+  settingsAttention: boolean;
   collapsed: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -381,12 +574,13 @@ function SidebarContent({
   return (
     <>
       <SidebarBrandRow
+        firstPath={firstPath}
         collapsed={collapsed}
         onToggle={onToggle}
         onClose={onClose}
       />
       <nav>
-        {nav.map((item) => (
+        {navItems.map((item) => (
           <SidebarHint key={item.path} label={item.label} enabled={showLabels}>
             <NavLink
               end={item.path === "/"}
@@ -397,6 +591,12 @@ function SidebarContent({
             >
               <item.icon size={21} strokeWidth={1.7} />
               <span>{item.label}</span>
+              {item.id === "accounts" && accountsAttention && (
+                <span
+                  className="nav-attention-dot inline"
+                  title="A bank connection needs attention"
+                />
+              )}
             </NavLink>
           </SidebarHint>
         ))}
@@ -423,6 +623,12 @@ function SidebarContent({
           >
             <Settings2 size={21} strokeWidth={1.7} />
             <span>Settings</span>
+            {settingsAttention && (
+              <span
+                className="nav-attention-dot inline"
+                title="A bank connection needs attention"
+              />
+            )}
           </NavLink>
         </SidebarHint>
         <SidebarHint label="Support Marten" enabled={showLabels}>

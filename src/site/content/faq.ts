@@ -129,6 +129,20 @@ export const publicFaq: FaqEntry[] = [
       "Yes. Open Transactions and choose Import. Select an Excel workbook (.xlsx) or CSV file, choose a worksheet, and match its date, description, and amount columns. A Monarch Money transaction export is recognized automatically: merchants, categories, accounts, notes, tags, review status, and IDs carry over, and rows that match a transaction your bank already synced update that transaction instead of duplicating it. A Monarch balance export rebuilds your net-worth history.",
   },
   {
+    id: "cash-purchases",
+    category: "Getting started",
+    question: "Can I record cash purchases?",
+    answer:
+      "Yes. Choose Add transaction on the Transactions page and pick Cash as the account. Marten sets up a manual Cash account for spending automatically (excluded from net worth by default so your net worth stays accurate without tracking wallet balances), or you can include a cash-on-hand balance in net worth anytime from Accounts.",
+  },
+  {
+    id: "customize-navigation",
+    category: "Getting started",
+    question: "Can I hide pages I don't use?",
+    answer:
+      "Yes. In Settings → Preferences → Navigation you can reorder pages and hide sections you don't need, such as Investments, Forecast, or Credit scores. Hidden pages keep their data and stay reachable through Search. On phones, your first four visible pages appear in the bottom tab bar.",
+  },
+  {
     id: "phone-tablet",
     category: "Getting started",
     question: "Does it work on my phone or tablet?",

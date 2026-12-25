@@ -206,6 +206,22 @@ export const faqQuestions = [
     linkLabel: "Open Start fresh",
   },
   {
+    question: "Can I record cash purchases without connecting a bank?",
+    answer:
+      "Yes. Open Transactions, choose Add transaction, and pick Cash under Account. On your first cash entry Marten creates a manual Cash account set to Spending only (excluded from net worth so your net worth does not drift when you spend cash). If you want to track cash on hand in net worth too, open the Cash account in Accounts and turn off Exclude from net worth.",
+    keywords: "cash wallet bills spending manual paid with cash",
+    to: "/transactions?new=cash",
+    linkLabel: "Record a cash purchase",
+  },
+  {
+    question: "Can I hide or reorder pages in the sidebar and phone bar?",
+    answer:
+      "Yes. Open Settings → Preferences → Navigation to reorder pages or hide ones you do not use. Hidden pages keep their data and stay available in Search. On phones, your first four visible pages appear in the bottom tab bar and the rest live under More.",
+    keywords: "navigation sidebar tabs mobile bottom bar hide reorder customize",
+    to: "/settings/preferences#navigation",
+    linkLabel: "Customize navigation",
+  },
+  {
     question: "Why don’t my stock purchases show up as transactions?",
     answer:
       "Trades, dividends and cash sweeps from brokerage and retirement accounts stay out of Transactions unless you turn on Preferences → Transactions → Investment account activity. Off is the default so buying shares never counts as spending in cash flow or reports and never fills the Merchants list; balances and holdings for those accounts still update. When you turn it on, daily imports include the activity and you can fetch what SimpleFIN already holds. Turning it off again offers to remove the rows an earlier import brought in.",

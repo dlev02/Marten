@@ -1,4 +1,5 @@
 import { chartDefaults } from "./lib/chartDefaults";
+import { navigationItem, navPageIds } from "./lib/navigation";
 import type { UserRead, UserMutationCtx } from "./lib/access";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { Infer } from "convex/values";
@@ -683,6 +684,7 @@ export const saveProfile = userMutation({
     allowPending: v.optional(v.boolean()),
     investmentActivity: v.optional(v.boolean()),
     widgets: v.optional(v.array(v.string())),
+    navigation: v.optional(v.array(navigationItem)),
     chartDefaults: v.optional(chartDefaults),
   },
   returns: v.null(),
@@ -701,6 +703,19 @@ export const saveProfile = userMutation({
         ))
     )
       throw new ConvexError("Choose supported dashboard widgets.");
+    if (fields.navigation) {
+      const seen = new Set<string>();
+      for (const item of fields.navigation) {
+        if (
+          !(navPageIds as readonly string[]).includes(item.id) ||
+          seen.has(item.id)
+        )
+          throw new ConvexError("Choose supported navigation pages.");
+        seen.add(item.id);
+      }
+      if (!fields.navigation.some((item) => item.visible))
+        throw new ConvexError("Keep at least one page visible in navigation.");
+    }
     await ctx.db.patch(profile._id, fields);
     return null;
   },

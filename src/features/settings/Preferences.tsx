@@ -2,16 +2,28 @@ import { defaultCharts } from "../../../convex/lib/chartDefaults";
 import type { Infer } from "convex/values";
 import type { chartDefaults } from "../../../convex/lib/chartDefaults";
 import { useAmountsHidden, setAmountsHidden } from "../../lib/amountVisibility";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSidebarLabels, setSidebarLabels } from "../../lib/sidebarLabels";
 import { useAction, useMutation, useQuery } from "../../lib/convex";
 import { useNavigate } from "react-router-dom";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useTheme } from "next-themes";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, RotateCcw } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useData } from "../../lib/data";
 import { isDemoSession } from "../../lib/demo";
+import { message } from "../../lib/format";
+import {
+  defaultNavigation,
+  isCustomNavigation,
+  resolveNavigation,
+} from "../../lib/navigation";
+import {
+  SortableItem,
+  SortableList,
+} from "../../components/folio/SortableList";
+import { OrderControls } from "./Categories";
+import { moveItem } from "./ordering";
 import {
   applyFont,
   readFont,
@@ -149,12 +161,6 @@ export function Preferences() {
       </div>
       <div id="appearance" tabIndex={-1}>
         <Panel title="Appearance" className="settings-preference-panel">
-          <Toggle
-            label="Collapsed sidebar labels"
-            description="Show the page name on hover or keyboard focus when the sidebar is collapsed. Saved on this device."
-            checked={sidebarLabels}
-            onChange={setSidebarLabels}
-          />
           <Field label="Theme">
             <Select
               aria-label="Appearance theme"
@@ -207,6 +213,11 @@ export function Preferences() {
           </Field>
         </Panel>
       </div>
+      <NavigationPreferences
+        saved={data.profile?.navigation}
+        sidebarLabels={sidebarLabels}
+        onSidebarLabels={setSidebarLabels}
+      />
       <div id="privacy" tabIndex={-1}>
         <Panel title="Privacy" className="settings-preference-panel">
           <Toggle
@@ -669,5 +680,170 @@ export function Preferences() {
         )}
       </Modal>
     </>
+  );
+}
+
+function NavigationPreferences({
+  saved,
+  sidebarLabels,
+  onSidebarLabels,
+}: {
+  saved?: { id: string; visible: boolean }[];
+  sidebarLabels: boolean;
+  onSidebarLabels: (value: boolean) => void;
+}) {
+  const save = useMutation(api.workspace.saveProfile),
+    toast = useToast();
+  const [items, setItems] = useState(() => resolveNavigation(saved));
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const saveSeq = useRef(0);
+  useEffect(() => {
+    // Only sync from server when no newer local optimistic write is in flight.
+    if (saveSeq.current === 0) setItems(resolveNavigation(saved));
+  }, [saved]);
+  const visibleCount = items.filter((item) => item.visible).length;
+  const phoneTabIds = new Set(
+    items
+      .filter((item) => item.visible)
+      .slice(0, 4)
+      .map((item) => item.id),
+  );
+  const customized = isCustomNavigation(
+    items.map(({ id, visible }) => ({ id, visible })),
+  );
+  async function commit(next: typeof items) {
+    const seq = ++saveSeq.current;
+    itemsRef.current = next;
+    setItems(next);
+    try {
+      await save({
+        navigation: next.map(({ id, visible }) => ({ id, visible })),
+      });
+      if (saveSeq.current === seq) saveSeq.current = 0;
+      return true;
+    } catch (error) {
+      if (saveSeq.current === seq) {
+        saveSeq.current = 0;
+        setItems(resolveNavigation(saved));
+      }
+      toast(message(error), true);
+      return false;
+    }
+  }
+  function reorder(orderedIds: string[]) {
+    const current = itemsRef.current;
+    const map = new Map(current.map((item) => [item.id, item]));
+    const next = orderedIds
+      .map((id) => map.get(id as (typeof current)[number]["id"]))
+      .filter((item): item is (typeof current)[number] => !!item);
+    return commit(next);
+  }
+  return (
+    <div
+      id="navigation"
+      tabIndex={-1}
+      className="settings-preference-anchor"
+    >
+      <Panel
+        title={
+          <>
+            Navigation{" "}
+            <InfoTip
+              disclosure
+              label="About navigation"
+              text="Hidden pages keep their data and stay available in Search. Your first four visible pages appear in the phone bottom bar."
+            />
+          </>
+        }
+        action={
+          customized ? (
+            <Button
+              tone="quiet"
+              icon={<RotateCcw size={14} />}
+              onClick={() => void commit(resolveNavigation(defaultNavigation()))}
+            >
+              Reset to default
+            </Button>
+          ) : undefined
+        }
+        className="settings-preference-panel"
+      >
+        <div className="settings-nav-prefs">
+          <SortableList
+            ids={items.map((item) => item.id)}
+            onReorder={reorder}
+          >
+            {(orderedIds) =>
+              orderedIds.map((id, index) => {
+                const item = items.find((entry) => entry.id === id)!;
+                const lastVisible = item.visible && visibleCount <= 1;
+                return (
+                  <SortableItem
+                    id={item.id}
+                    name={item.label}
+                    key={item.id}
+                    className={`settings-nav-pref-row ${item.visible ? "" : "disabled"}`}
+                  >
+                    <OrderControls
+                      name={item.label}
+                      first={index === 0}
+                      last={index === items.length - 1}
+                      onMove={(direction) =>
+                        void reorder(
+                          moveItem(
+                            itemsRef.current.map((entry) => entry.id),
+                            item.id,
+                            itemsRef.current[index + direction].id,
+                          ),
+                        )
+                      }
+                    />
+                    <item.icon size={17} strokeWidth={1.7} />
+                    <span className="settings-nav-pref-label">{item.label}</span>
+                    {phoneTabIds.has(item.id) && (
+                      <span className="settings-badge">Phone tab</span>
+                    )}
+                    <label
+                      className="toggle-row settings-nav-pref-toggle"
+                      aria-label={`Show ${item.label}`}
+                    >
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={item.visible}
+                        disabled={lastVisible}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          const current = itemsRef.current;
+                          if (
+                            !checked &&
+                            current.filter((entry) => entry.visible).length <= 1
+                          )
+                            return;
+                          const next = current.map((entry) =>
+                            entry.id === item.id
+                              ? { ...entry, visible: checked }
+                              : entry,
+                          );
+                          void commit(next);
+                        }}
+                      />
+                      <span className="switch" />
+                    </label>
+                  </SortableItem>
+                );
+              })
+            }
+          </SortableList>
+        </div>
+        <Toggle
+          label="Collapsed sidebar labels"
+          description="Show the page name on hover or keyboard focus when the sidebar is collapsed. Saved on this device."
+          checked={sidebarLabels}
+          onChange={onSidebarLabels}
+        />
+      </Panel>
+    </div>
   );
 }

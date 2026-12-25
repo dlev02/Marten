@@ -21,6 +21,7 @@ import {
 } from "./validators";
 import { chartDefaults } from "./lib/chartDefaults";
 import { bankProvider, connectionAttention } from "./lib/bankProviders";
+import { navigationItem } from "./lib/navigation";
 const owner = { userId: v.id("users") };
 const agentChange = v.object({
   target: v.string(),
@@ -211,6 +212,7 @@ export default defineSchema({
     // and holdings so a share purchase never reads as spending.
     investmentActivity: v.optional(v.boolean()),
     widgets: v.array(v.string()),
+    navigation: v.optional(v.array(navigationItem)),
     chartDefaults: v.optional(chartDefaults),
     // Set when the owner asked to delete the account; the scheduled sweep in
     // accountDeletion.ts is emptying every table and will remove the sign-in last.

@@ -743,6 +743,57 @@ html:has(.settings-page) {
   margin-left: 22px;
   margin-right: 22px;
 }
+.settings-nav-prefs {
+  margin: 0 22px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.settings-nav-pref-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 14px 6px 10px;
+  background: var(--surface);
+}
+.settings-nav-pref-row + .settings-nav-pref-row {
+  border-top: 1px solid var(--border);
+}
+@media (hover: hover) {
+  .settings-nav-pref-row:hover {
+    background: var(--hover);
+  }
+}
+.settings-nav-pref-row > svg {
+  color: var(--text);
+  flex-shrink: 0;
+}
+.settings-nav-pref-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-nav-pref-row.disabled .settings-nav-pref-label,
+.settings-nav-pref-row.disabled > svg {
+  opacity: 0.5;
+}
+.settings-nav-pref-toggle.toggle-row {
+  flex: none;
+  padding: 10px 0;
+  border-bottom: 0;
+  margin: 0;
+  gap: 0;
+}
+.settings-nav-pref-toggle.toggle-row input {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
 .settings-preference-panel > .f-button {
   margin-left: 22px;
 }
@@ -921,6 +972,13 @@ html:has(.settings-page) {
     gap: 6px;
     padding-left: 11px;
     padding-right: 11px;
+  }
+  .settings-nav-prefs {
+    margin: 0 14px 10px;
+  }
+  .settings-nav-pref-row {
+    gap: 8px;
+    padding: 6px 10px 6px 6px;
   }
 }
 @media (max-width: 960px) {

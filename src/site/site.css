@@ -123,6 +123,8 @@
   position: sticky;
   top: 0;
   z-index: 20;
+  padding-top: env(safe-area-inset-top);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   background: var(--site-ground);
   border-bottom: 1px solid
     color-mix(in oklab, var(--site-line) 70%, transparent);
@@ -724,6 +726,8 @@
 /* Footer --------------------------------------------------------------------- */
 .site-footer {
   border-top: 1px solid color-mix(in oklab, currentColor 14%, transparent);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
   transition: color 700ms var(--ease-out);
 }
 .site-footer-inner {

@@ -17,6 +17,7 @@ colors:
   positive-ink: "#fff"
   negative: "#c45846"
   negative-ink: "#fff"
+  warning: "#a67a1f"
   blue: "#039dbb"
   avatar: "#ece9e3"
   dark-canvas: "#191917"
@@ -34,6 +35,7 @@ colors:
   dark-positive-ink: "#142e23"
   dark-negative: "#e68c78"
   dark-negative-ink: "#351b15"
+  dark-warning: "#d7b465"
   dark-blue: "#56becf"
   dark-avatar: "#3a3a33"
 typography:
@@ -323,9 +325,14 @@ Within a dialog, put its primary confirmation at the end of the action row.
 - At 1240px and below, existing layouts tighten selected gaps and controls.
 - At 1000px and below, dense multicolumn app sections simplify. Inspect the
   feature stylesheet; not every panel shares one breakpoint.
-- At 760px and below, the desktop sidebar gives way to an offcanvas menu and
-  mobile bar. Content uses 16px horizontal padding; panels use 10px corners.
-  Drawers use the viewport width and forms/actions wrap.
+- At 760px and below, the desktop sidebar gives way to a sticky top mobile bar
+  (Brand + Search) and a fixed bottom tab bar (`.tab-bar`, up to four visible
+  pages in the user's saved order plus a **More** tab opening the bottom
+  `.nav-sheet` modal with overflow pages, utility links, theme/privacy toggles,
+  and profile links). Content adds `--bottom-bar` clearance (`calc(60px +
+  env(safe-area-inset-bottom))`), panels use 10px corners, drawers use the
+  viewport width, and forms/actions wrap. Above 760px (iPad portrait and wider),
+  the sidebar remains visible.
 - At 440px and below, content uses 14px horizontal padding; header actions can
   take their own row. Keep action text and financial amounts legible.
 - The public site has its own 960px and 760px adaptations.
@@ -357,10 +364,7 @@ on the canvas; stronger shadows belong to temporary surfaces that cover content.
 Demo workspaces disable vertical document rubber-banding so the sticky banner
 cannot move independently of the fixed sidebar. Normal page scrolling remains enabled.
 
-Overlay layers in the current implementation: desktop sidebar 30, demo banner 31, modal scrim 100,
-dialog/drawer 101, date/color popovers 110, Select/Picker 120, tooltip 1200,
-toast 1500. Reuse the owning component's stacking behavior. Raising z-index
-alone does not fix a menu outside a dialog's scroll boundary.
+Overlay layers in the current implementation: desktop sidebar 30, demo banner 31, phone bottom tab bar 40, modal scrim and dialog/drawer 101, date/color popovers 110, Select/Picker 120, tooltip 1200, toast 1500. Reuse the owning component's stacking behavior. Raising z-index alone does not fix a menu outside a dialog's scroll boundary.
 
 Focus is visible and distinct from hover: app controls use a 2px `--blue`
 outline with a 2px offset; compound date/search fields frame the whole control.
@@ -397,14 +401,14 @@ ordinary Marten control can bypass its styling and behavior.
 | Section                 | `Panel` in ui.tsx                                                                                  | Shared heading/action row, edge and clipping                                                                             |
 | Labeled form group      | `Field` in ui.tsx                                                                                  | Visible label, control and supporting content; wire labels to control IDs                                                |
 | Short fixed choice      | [Select.tsx](src/components/folio/Select.tsx)                                                      | Radix keyboard/type-ahead behavior; labeled options; supports an empty filter value                                      |
-| Long/searchable choice  | `Picker` in ui.tsx                                                                                 | Search, groups, current selection, scrolling and keyboard navigation                                                     |
+| Long/searchable choice  | `Picker` in ui.tsx; `CategoryPicker` in [CategoryPicker.tsx](src/components/folio/CategoryPicker.tsx) | Search, groups, current selection, disabled/detail rows, optional pinned footer creation (`onCreate`), scrolling and keyboard navigation; `CategoryPicker` adds inline category creation in every editable category picker |
 | Calendar date           | [DatePicker.tsx](src/components/folio/DatePicker.tsx)                                              | DayPicker plus typed date entry and min/max validation                                                                   |
 | Date range              | [DateRangeButton.tsx](src/components/folio/DateRangeButton.tsx)                                    | One calendar button: preset ranges first, then a custom From/Through pair; Transactions and Reports share it             |
 | Category/tag color      | [ColorPicker.tsx](src/components/folio/ColorPicker.tsx)                                            | Shared swatches and validated custom hex entry                                                                           |
 | View selection          | `Tabs` in ui.tsx / existing `.segments`                                                            | Underlined page tabs or compact segmented view controls; keep the established context                                    |
 | Boolean preference      | `Toggle` in ui.tsx                                                                                 | Label and optional description; visible checked/disabled/focus states                                                    |
 | Explaining a figure     | `InfoTip` in ui.tsx                                                                                | A small "i" beside the number or label it explains, with the note in its tooltip; never a freestanding footnote          |
-| Dialog/detail panel     | `Modal` in ui.tsx                                                                                  | `wide` for complex forms, `drawer` for inspection/editing in context                                                     |
+| Dialog/detail panel     | `Modal` in ui.tsx                                                                                  | `wide` for complex forms, `drawer` for inspection/editing in context; sticky header and action footer on scrolling dialogs, `dirty` / `busy` unsaved-changes guard on accidental dismissal |
 | Waiting / no data       | `Loading`, `Empty` in ui.tsx                                                                       | `Loading full` for whole-page waits; concise explanation and one useful empty-state action                               |
 | Feedback                | `useTask`, `useToast` in ui.tsx                                                                    | Pending state and readable failures; local inline errors for field correction                                            |
 | Identity                | `Avatar` in ui.tsx                                                                                 | Bundled merchant mark or clear initials; use existing logo lookup                                                        |
@@ -800,3 +804,42 @@ Receipt names in transaction details are download buttons styled like the existi
   Delete actions live at the start of each edit dialog's action row, and
   Merchants keeps its transaction count visible as a pill (showing the count
   plus arrow on narrow phones).
+
+### Navigation, modal footers, inline creation, and bank attention (December 2026)
+
+- **Warning token (`--warning`)**: Warm amber (`#a67a1f` light / `#d7b465` dark)
+  for bank-connection attention icons, subtle nav warning dots (`.nav-attention-dot`),
+  and `.institution-error` borders paired with full-contrast `--text` copy.
+- **Customizable navigation and phone bottom bar**: Preferences → Navigation
+  reuses `SortableList` + `OrderControls` and `.toggle-row` switches to reorder
+  or hide top-level pages (at least one remains visible; updates save
+  optimistically to `profiles.navigation`). The first four visible pages earn a
+  **Phone tab** badge and populate the fixed phone `.tab-bar` (`<= 760px`),
+  while overflow pages and profile actions live in the bottom-anchored
+  `.nav-sheet` modal.
+- **Sticky modal headers/footers and unsaved-changes guard**: Scrolling modals
+  (excluding `.command-palette`, and disabling sticky below `480px` viewport
+  height) pin `.modal-heading` at `top: 0` and action footers (`.modal-actions`,
+  `.account-form-footer`, `.settings-dialog-actions`, `.report-dialog-actions`,
+  `.feedback-actions`, `.profile-crop-actions`) at `bottom: 0` with zero
+  vertical negative margins (`padding-top: 0` on `.modal:not(.command-palette)`
+  and `padding-bottom: 0` when a sticky footer is present). Form modals wire
+  `useDirty` to `Modal`'s `dirty`/`busy`/`dirtyLabel` props so accidental
+  Escape, backdrop click, or close-button dismissal opens a nested **Discard
+  changes?** dialog while explicit **Cancel** buttons close immediately.
+- **Inline creation in pickers**: `Picker` supports a pinned `.picker-create`
+  footer outside `.picker-options` (hidden on exact match) and clean focus
+  handoff when opening a nested creation modal. `CategoryPicker` wires inline
+  `CategoryEditor` creation (prefilling search text, auto-suggesting an
+  illustrated icon with word-level fallback, re-enabling disabled matches, and
+  selecting the new category immediately) across Transactions, TransactionDrawer,
+  SplitTransaction, Add Transaction, Bulk Edit, Recurring, and Rules.
+- **Cash purchases and broken bank connections**: Add Transaction offers a
+  first-class **Cash** account choice (defaulted when all accounts are
+  bank-connected or via `/transactions?new=cash`) backed by an auto-created
+  manual Cash account excluded from net worth (`Spending only`). Broken Plaid,
+  SimpleFIN, and Lunch Flow connections render `ConnectionAttention` banners on
+  Accounts, AccountDetail, and Dashboard with direct **Reconnect** actions and
+  Institutions deep links. Duplicate accounts can be combined via the upgraded
+  `MergeAccount` modal with Keep/Remove cards and a live `previewAccountMerge`
+  summary before confirmation.

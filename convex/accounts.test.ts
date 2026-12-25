@@ -1080,4 +1080,265 @@ describe("net worth history", () => {
       accountFields.balanceCents,
     );
   });
+
+  test("duplicate bank account merge deduplicates 1-to-1, preserves edits, keeps identical same-day coffees, rewrites rules, and blocks two active links", async () => {
+    const { t, users, alice } = await fixture();
+    const metadata = await alice.query(api.workspace.metadata, {});
+    const [catA, catB] = metadata.categories;
+    const merchantId = await alice.mutation(api.settings.saveMerchant, {
+      name: "Corner Coffee",
+      color: "#000000",
+    });
+    const { oldItemId, newItemId, oldAccountId, newAccountId } = await t.run(
+      async (ctx) => {
+        const oldItemId = await ctx.db.insert("plaidItems", {
+          userId: users.alice,
+          plaidItemId: "item-old",
+          accessToken: "tok-old",
+          institutionId: "ins-1",
+          institution: "Sample Bank",
+          environment: "sandbox",
+          status: "connected",
+          products: ["transactions"],
+        });
+        const newItemId = await ctx.db.insert("plaidItems", {
+          userId: users.alice,
+          plaidItemId: "item-new",
+          accessToken: "tok-new",
+          institutionId: "ins-1",
+          institution: "Sample Bank",
+          environment: "sandbox",
+          status: "connected",
+          products: ["transactions"],
+        });
+        const oldAccountId = await ctx.db.insert("accounts", {
+          ...accountFields,
+          userId: users.alice,
+          itemId: oldItemId,
+          plaidAccountId: "acct-old",
+          manual: false,
+          balanceCents: 400000,
+          updatedAt: 100,
+        });
+        const newAccountId = await ctx.db.insert("accounts", {
+          ...accountFields,
+          userId: users.alice,
+          itemId: newItemId,
+          plaidAccountId: "acct-new",
+          manual: false,
+          balanceCents: 420000,
+          updatedAt: 200,
+        });
+        return { oldItemId, newItemId, oldAccountId, newAccountId };
+      },
+    );
+    // Two actively connected accounts cannot be merged until the older link is disconnected.
+    const blocked = await alice.query(api.workspace.previewAccountMerge, {
+      sourceId: oldAccountId,
+      targetId: newAccountId,
+    });
+    expect(blocked.eligible).toBe(false);
+    await expect(
+      alice.mutation(api.workspace.mergeAccounts, {
+        sourceId: oldAccountId,
+        targetId: newAccountId,
+      }),
+    ).rejects.toThrow("Disconnect");
+    // Disconnect the older Plaid item.
+    await t.run((ctx) => ctx.db.patch(oldItemId, { status: "disconnected" }));
+    // Add an account-scoped rule pointing at oldAccountId.
+    const ruleId = await alice.mutation(api.settings.saveRule, {
+      name: "Old checking rule",
+      enabled: true,
+      order: 0,
+      match: "all",
+      conditions: [
+        { field: "account", operator: "equals", value: oldAccountId },
+      ],
+      actions: { categoryId: catB._id },
+    });
+    // Seed: (1) matching duplicate purchase with user notes on oldAccount,
+    // (2) unique older purchase on oldAccount, (3) stale pending row on oldAccount,
+    // (4) two identical $5.00 same-day coffees on newAccount + one $5.00 coffee on oldAccount (ambiguous -> preserved!).
+    await t.run(async (ctx) => {
+      const base = {
+        userId: users.alice,
+        merchantId,
+        categoryId: catA._id,
+        notes: "",
+        tagIds: [],
+        reviewed: false,
+        hidden: false,
+        pending: false,
+        splits: [],
+        source: "plaid" as const,
+        searchText: "corner coffee",
+        updatedAt: 100,
+        editedFields: [] as string[],
+      };
+      // Matching pair (old has user note & category edit)
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: oldAccountId,
+        date: "2026-09-05",
+        amountCents: 1850,
+        originalName: "SPOTIFY USA",
+        categoryId: catB._id,
+        notes: "Family plan",
+        reviewed: true,
+        editedFields: ["categoryId", "notes"],
+        plaidTransactionId: "old-spotify",
+      });
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: newAccountId,
+        date: "2026-09-05",
+        amountCents: 1850,
+        originalName: "SPOTIFY USA",
+        plaidTransactionId: "new-spotify",
+      });
+      // Unique historical purchase only on oldAccount
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: oldAccountId,
+        date: "2026-08-01",
+        amountCents: 9900,
+        originalName: "OLD GROCERY",
+        plaidTransactionId: "old-unique",
+      });
+      // Stale pending authorization on disconnected oldAccount (dropped)
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: oldAccountId,
+        date: "2026-09-09",
+        amountCents: 2500,
+        originalName: "PENDING HOLD",
+        pending: true,
+        plaidTransactionId: "old-pending",
+      });
+      // Two identical same-day coffees on target -> must not falsely collapse!
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: newAccountId,
+        date: "2026-09-07",
+        amountCents: 500,
+        originalName: "CORNER COFFEE",
+        plaidTransactionId: "new-coffee-1",
+      });
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: newAccountId,
+        date: "2026-09-07",
+        amountCents: 500,
+        originalName: "CORNER COFFEE",
+        plaidTransactionId: "new-coffee-2",
+      });
+      await ctx.db.insert("transactions", {
+        ...base,
+        accountId: oldAccountId,
+        date: "2026-09-07",
+        amountCents: 500,
+        originalName: "CORNER COFFEE",
+        plaidTransactionId: "old-coffee-ambiguous",
+      });
+    });
+    const preview = await alice.query(api.workspace.previewAccountMerge, {
+      sourceId: oldAccountId,
+      targetId: newAccountId,
+    });
+    expect(preview).toMatchObject({
+      eligible: true,
+      transactionsToMove: 2,
+      duplicateTransactions: 1,
+      pendingDropped: 1,
+      netWorthImpactCents: -400000,
+      sameInstitutionAndMask: true,
+    });
+    let done = false;
+    while (!done) {
+      const step = await alice.mutation(api.workspace.mergeAccounts, {
+        sourceId: oldAccountId,
+        targetId: newAccountId,
+      });
+      done = step.done;
+    }
+    expect(await t.run((ctx) => ctx.db.get(oldAccountId))).toBeNull();
+    const txs = await t.run((ctx) => ctx.db.query("transactions").collect());
+    // 1 combined Spotify + 1 unique Old Grocery + 3 coffees (ambiguous pair kept!) = 5 rows; pending dropped.
+    expect(txs).toHaveLength(5);
+    const spotify = txs.find((r) => r.plaidTransactionId === "new-spotify")!;
+    expect(spotify).toMatchObject({
+      categoryId: catB._id,
+      notes: "Family plan",
+      reviewed: true,
+    });
+    const rule = await t.run((ctx) => ctx.db.get(ruleId));
+    expect(rule?.conditions[0].value).toBe(newAccountId);
+    expect(newItemId).toBeTruthy();
+  });
+
+  test("createCash creates one excluded $0 Cash account on first use and reuses it", async () => {
+    const { t, alice } = await fixture();
+    const metadata = await alice.query(api.workspace.metadata, {});
+    const categoryId = metadata.categories[0]._id;
+    const merchantId = await alice.mutation(api.settings.saveMerchant, {
+      name: "Farmers Market",
+      color: "#000000",
+    });
+    const base = {
+      merchantId,
+      categoryId,
+      date: "2026-09-10",
+      amountCents: 1500,
+      originalName: "Farmers Market",
+      notes: "Paid in cash",
+      tagIds: [],
+      reviewed: true,
+      hidden: false,
+      pending: false,
+      splits: [],
+    };
+    const first = await alice.mutation(api.transactions.createCash, base);
+    const second = await alice.mutation(api.transactions.createCash, {
+      ...base,
+      amountCents: 800,
+    });
+    expect(second.accountId).toBe(first.accountId);
+    const cashAccount = await t.run((ctx) => ctx.db.get(first.accountId));
+    expect(cashAccount).toMatchObject({
+      name: "Cash",
+      kind: "cash",
+      subtype: "cash",
+      balanceCents: 0,
+      excludeNetWorth: true,
+      manual: true,
+    });
+  });
+
+  test("profile navigation validates page IDs and requires at least one visible page", async () => {
+    const { alice } = await fixture();
+    await expect(
+      alice.mutation(api.workspace.saveProfile, {
+        navigation: [{ id: "unknown-page", visible: true }],
+      }),
+    ).rejects.toThrow("supported navigation");
+    await expect(
+      alice.mutation(api.workspace.saveProfile, {
+        navigation: [{ id: "accounts", visible: false }],
+      }),
+    ).rejects.toThrow("at least one page");
+    await alice.mutation(api.workspace.saveProfile, {
+      navigation: [
+        { id: "accounts", visible: true },
+        { id: "transactions", visible: true },
+        { id: "forecast", visible: false },
+      ],
+    });
+    const meta = await alice.query(api.workspace.metadata, {});
+    expect(meta.profile?.navigation).toEqual([
+      { id: "accounts", visible: true },
+      { id: "transactions", visible: true },
+      { id: "forecast", visible: false },
+    ]);
+  });
 });

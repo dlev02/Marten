@@ -40,6 +40,14 @@ export const searchDestinations: SearchDestination[] = [
     keywords: "purchases spending split notes edit bulk export",
   },
   {
+    id: "record-cash",
+    title: "Record a cash purchase",
+    section: "Transactions",
+    path: "/transactions?new=cash",
+    keywords:
+      "cash wallet paid with cash manual purchase spending bill ATM",
+  },
+  {
     id: "receipts",
     title: "Receipts & attachments",
     section: "Transactions",
@@ -281,10 +289,18 @@ export const searchDestinations: SearchDestination[] = [
       "settings preferences font typeface typography dm sans system text",
   },
   {
+    id: "navigation",
+    title: "Navigation · customize sidebar & tabs",
+    section: "Preferences",
+    path: "/settings/preferences#navigation",
+    keywords:
+      "navigation tabs sidebar hide show pages reorder menu bottom bar simplify",
+  },
+  {
     id: "sidebar-labels",
     title: "Collapsed sidebar labels",
     section: "Preferences",
-    path: "/settings/preferences#appearance",
+    path: "/settings/preferences#navigation",
     keywords: "sidebar collapsed labels tooltips hover navigation preferences",
   },
   {
