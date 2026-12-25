@@ -1,6 +1,6 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { accountKind } from "../validators";
-import { merchantDisplayName } from "./merchantNames";
+import { resolveProviderMerchant } from "./merchantNames";
 import { env } from "../_generated/server";
 
 /**
@@ -632,7 +632,7 @@ export function normalizeSimplefinTransactions(
       date,
       amountCents: -row.amountCents,
       name,
-      merchant: merchantDisplayName(row.payee || name),
+      merchant: resolveProviderMerchant(row.payee, name),
       category: mccCategory(row.mcc) || row.category || "",
     });
   }

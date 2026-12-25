@@ -1,5 +1,8 @@
 import { env } from "../_generated/server";
-import { merchantDisplayName, preferredAccountName } from "./merchantNames";
+import {
+  preferredAccountName,
+  resolveProviderMerchant,
+} from "./merchantNames";
 import { ConvexError, v, type Infer } from "convex/values";
 import { decodeProtectedHeader, importJWK, jwtVerify, type JWK } from "jose";
 import { openCredential } from "./credentialCrypto";
@@ -295,7 +298,7 @@ export function normalizeTransaction(t: PlaidTransaction): BankTransaction {
     date: t.date,
     amountCents: bankCents(t.amount),
     name: t.name.slice(0, 500),
-    merchant: merchantDisplayName(t.merchant_name || t.name || ""),
+    merchant: resolveProviderMerchant(t.merchant_name, t.name),
     ...(safeLogo(t.logo_url) ? { logoUrl: safeLogo(t.logo_url) } : {}),
     pending: t.pending,
     category:
