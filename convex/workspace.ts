@@ -1,6 +1,6 @@
 import { chartDefaults } from "./lib/chartDefaults";
 import type { UserRead, UserMutationCtx } from "./lib/access";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { Infer } from "convex/values";
 import { v, ConvexError } from "convex/values";
 import schema from "./schema";
@@ -22,6 +22,7 @@ import { plaidRequest } from "./lib/plaidApi";
 import { seedCategories, seedSample } from "./sample";
 import {
   changeMerchantCount,
+  findBankDuplicateTransaction,
   findMatchingTransaction,
   refreshSearch,
   unionTags,
@@ -31,6 +32,9 @@ import {
 const institutions = schema
   .doc("plaidItems")
   .omit("accessToken", "plaidItemId", "cursor", "syncLease");
+const bridgeConnections = schema
+  .doc("simplefinConnections")
+  .omit("accessUrl", "syncLease", "syncVersion");
 /**
  * The workspace metadata is read in slices so each client subscription only
  * re-runs when its own tables change: a bank sync that bumps balances or a
@@ -99,6 +103,20 @@ async function readInstitutions(ctx: UserRead) {
     }) => safe,
   );
 }
+async function readBridgeConnections(ctx: UserRead) {
+  const rows = await ctx.db
+    .query("simplefinConnections")
+    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+    .take(10);
+  return rows.map(
+    ({
+      accessUrl: _url,
+      syncLease: _lease,
+      syncVersion: _version,
+      ...safe
+    }) => safe,
+  );
+}
 export async function readTaxonomy(ctx: UserRead) {
   const [groups, categories, tags] = await Promise.all([
     ctx.db
@@ -160,15 +178,23 @@ async function readPlanning(ctx: UserRead) {
   return { rules, recurring, savedReports };
 }
 export async function readWorkspace(ctx: UserRead) {
-  const [profile, accounts, institutions, taxonomy, merchants, planning] =
-    await Promise.all([
-      readProfile(ctx),
-      readAccounts(ctx),
-      readInstitutions(ctx),
-      readTaxonomy(ctx),
-      readMerchants(ctx),
-      readPlanning(ctx),
-    ]);
+  const [
+    profile,
+    accounts,
+    institutions,
+    bridgeConnections,
+    taxonomy,
+    merchants,
+    planning,
+  ] = await Promise.all([
+    readProfile(ctx),
+    readAccounts(ctx),
+    readInstitutions(ctx),
+    readBridgeConnections(ctx),
+    readTaxonomy(ctx),
+    readMerchants(ctx),
+    readPlanning(ctx),
+  ]);
   return {
     profile,
     accounts,
@@ -176,6 +202,7 @@ export async function readWorkspace(ctx: UserRead) {
     merchants,
     ...planning,
     institutions,
+    bridgeConnections,
   };
 }
 /** The whole workspace in one read, for tests and one-off callers. */
@@ -192,6 +219,7 @@ export const metadata = userQuery({
     recurring: v.array(schema.doc("recurring")),
     savedReports: v.array(schema.doc("savedReports")),
     institutions: v.array(institutions),
+    bridgeConnections: v.array(bridgeConnections),
   }),
   handler: readWorkspace,
 });
@@ -209,6 +237,11 @@ export const institutionsSlice = userQuery({
   args: {},
   returns: v.array(institutions),
   handler: readInstitutions,
+});
+export const bridgeConnectionsSlice = userQuery({
+  args: {},
+  returns: v.array(bridgeConnections),
+  handler: readBridgeConnections,
 });
 export const taxonomySlice = userQuery({
   args: {},
@@ -899,11 +932,231 @@ export async function importBalancesForUser(
   }
 }
 
+async function accountMergeEligibility(
+  ctx: UserRead,
+  source: Doc<"accounts">,
+  target: Doc<"accounts">,
+): Promise<{
+  eligible: boolean;
+  blockReason?: string;
+  sourceActive: boolean;
+  targetActive: boolean;
+}> {
+  const isActive = async (account: Doc<"accounts">) => {
+    if (account.manual) return false;
+    if (account.itemId) {
+      const item = await ctx.db.get(account.itemId);
+      if (item && item.status !== "disconnected") return true;
+    }
+    if (account.simplefinConnectionId) {
+      const conn = await ctx.db.get(account.simplefinConnectionId);
+      if (conn && conn.status !== "disconnected") return true;
+    }
+    return false;
+  };
+  const [sourceActive, targetActive] = await Promise.all([
+    isActive(source),
+    isActive(target),
+  ]);
+  if (source._id === target._id)
+    return {
+      eligible: false,
+      blockReason: "Choose a different account to merge into.",
+      sourceActive,
+      targetActive,
+    };
+  if (target.closed)
+    return {
+      eligible: false,
+      blockReason: "Choose an open account to merge into.",
+      sourceActive,
+      targetActive,
+    };
+  if (source.kind !== target.kind || source.currency !== target.currency)
+    return {
+      eligible: false,
+      blockReason:
+        "Choose an account with the same account type and USD currency.",
+      sourceActive,
+      targetActive,
+    };
+  if (sourceActive) {
+    // Allow recovering an orphaned rotated Plaid account on the same active
+    // Item when the latest sync updated `target` and left `source` behind.
+    let orphanedSameItem = false;
+    if (
+      source.itemId &&
+      source.itemId === target.itemId &&
+      source.plaidAccountId !== target.plaidAccountId
+    ) {
+      const item = await ctx.db.get(source.itemId);
+      if (
+        item?.syncedAt &&
+        source.updatedAt < item.syncedAt - 60_000 &&
+        target.updatedAt >= item.syncedAt - 60_000
+      )
+        orphanedSameItem = true;
+    }
+    if (!orphanedSameItem)
+      return {
+        eligible: false,
+        blockReason:
+          "Disconnect the older connection in Settings → Institutions before merging this account.",
+        sourceActive,
+        targetActive,
+      };
+  }
+  return { eligible: true, sourceActive, targetActive };
+}
+
+function accountNetWorthValue(account: Doc<"accounts">) {
+  if (account.closed || account.excludeNetWorth) return 0;
+  return account.kind === "credit" || account.kind === "loan"
+    ? -account.balanceCents
+    : account.balanceCents;
+}
+
 /**
- * Folds a manually tracked account into another account, in bounded steps the
- * client repeats until `done`. Spreadsheet rows that duplicate a synced
- * purchase on the target enrich that row and disappear; everything else moves.
- * Used after connecting a bank whose history was first imported by hand.
+ * Read-only summary of what merging `sourceId` into `targetId` will move,
+ * combine, and remove, so the owner can review duplicates before confirming.
+ */
+export const previewAccountMerge = userQuery({
+  args: { sourceId: v.id("accounts"), targetId: v.id("accounts") },
+  returns: v.object({
+    eligible: v.boolean(),
+    blockReason: v.optional(v.string()),
+    transactionsToMove: v.number(),
+    duplicateTransactions: v.number(),
+    pendingDropped: v.number(),
+    capped: v.boolean(),
+    holdingsConflict: v.boolean(),
+    netWorthImpactCents: v.number(),
+    sameInstitutionAndMask: v.boolean(),
+  }),
+  handler: async (ctx, { sourceId, targetId }) => {
+    const [source, target] = await Promise.all([
+      owned(ctx, sourceId),
+      owned(ctx, targetId),
+    ]);
+    const check = await accountMergeEligibility(ctx, source, target);
+    const sameInstitutionAndMask =
+      source.institution.trim().toLowerCase() ===
+        target.institution.trim().toLowerCase() &&
+      (!source.mask || !target.mask || source.mask === target.mask);
+    const netWorthImpactCents = -accountNetWorthValue(source);
+    if (!check.eligible)
+      return {
+        eligible: false,
+        blockReason: check.blockReason,
+        transactionsToMove: 0,
+        duplicateTransactions: 0,
+        pendingDropped: 0,
+        capped: false,
+        holdingsConflict: false,
+        netWorthImpactCents,
+        sameInstitutionAndMask,
+      };
+    const [sourceTxs, sourceHoldings, targetHoldings] = await Promise.all([
+      ctx.db
+        .query("transactions")
+        .withIndex("by_userId_and_accountId_and_date", (q) =>
+          q.eq("userId", ctx.userId).eq("accountId", sourceId),
+        )
+        .take(501),
+      ctx.db
+        .query("investmentHoldings")
+        .withIndex("by_userId_and_accountId", (q) =>
+          q.eq("userId", ctx.userId).eq("accountId", sourceId),
+        )
+        .take(1),
+      ctx.db
+        .query("investmentHoldings")
+        .withIndex("by_userId_and_accountId", (q) =>
+          q.eq("userId", ctx.userId).eq("accountId", targetId),
+        )
+        .take(1),
+    ]);
+    const capped = sourceTxs.length > 500;
+    const rows = sourceTxs.slice(0, 500);
+    const claimedTargets = new Set<string>();
+    let transactionsToMove = 0,
+      duplicateTransactions = 0,
+      pendingDropped = 0;
+    for (const row of rows) {
+      if (row.removedFromBank) continue;
+      if (row.pending && !source.manual && check.targetActive) {
+        pendingDropped++;
+        continue;
+      }
+      let matched: Doc<"transactions"> | null = null;
+      if (row.simplefinTransactionId) {
+        const simplefinTxId = row.simplefinTransactionId;
+        const exactBridge = await ctx.db
+          .query("transactions")
+          .withIndex("by_accountId_and_simplefinTransactionId", (q) =>
+            q
+              .eq("accountId", targetId)
+              .eq("simplefinTransactionId", simplefinTxId),
+          )
+          .unique();
+        if (exactBridge && !claimedTargets.has(exactBridge._id))
+          matched = exactBridge;
+      }
+      if (!matched && !row.importMatchDisabled) {
+        const isCsv =
+          row.source === "csv" &&
+          !row.plaidTransactionId &&
+          !row.simplefinTransactionId;
+        matched = isCsv
+          ? await findMatchingTransaction(
+              ctx,
+              {
+                accountId: targetId,
+                date: row.date,
+                amountCents: row.amountCents,
+                originalName: row.originalName,
+              },
+              (candidate) =>
+                !claimedTargets.has(candidate._id) &&
+                candidate.source !== "csv" &&
+                !candidate.importKey &&
+                !candidate.removedFromBank,
+            )
+          : await findBankDuplicateTransaction(
+              ctx,
+              {
+                accountId: targetId,
+                date: row.date,
+                amountCents: row.amountCents,
+                originalName: row.originalName,
+              },
+              (candidate) =>
+                !claimedTargets.has(candidate._id) && !candidate.pending,
+            );
+      }
+      if (matched) {
+        claimedTargets.add(matched._id);
+        duplicateTransactions++;
+      } else transactionsToMove++;
+    }
+    return {
+      eligible: true,
+      transactionsToMove,
+      duplicateTransactions,
+      pendingDropped,
+      capped,
+      holdingsConflict: sourceHoldings.length > 0 && targetHoldings.length > 0,
+      netWorthImpactCents,
+      sameInstitutionAndMask,
+    };
+  },
+});
+
+/**
+ * Folds a manual, disconnected, or orphaned duplicate account into another
+ * open account of the same type, in bounded steps the client repeats until
+ * `done`. Matching spreadsheet or synced duplicates combine one-to-one while
+ * preserving user edits, notes, tags, and receipts; unique history moves over.
  */
 export const mergeAccounts = userMutation({
   args: { sourceId: v.id("accounts"), targetId: v.id("accounts") },
@@ -915,14 +1168,11 @@ export const mergeAccounts = userMutation({
   handler: async (ctx, { sourceId, targetId }) => {
     const source = await owned(ctx, sourceId),
       target = await owned(ctx, targetId);
-    if (sourceId === targetId)
-      throw new ConvexError("Choose a different account to merge into.");
-    if (!source.manual)
+    const check = await accountMergeEligibility(ctx, source, target);
+    if (!check.eligible)
       throw new ConvexError(
-        "Only manually tracked accounts can be merged into another account.",
+        check.blockReason ?? "These accounts cannot be merged.",
       );
-    if (target.closed)
-      throw new ConvexError("Choose an open account to merge into.");
     let moved = 0,
       matched = 0;
     const transactions = await ctx.db
@@ -930,27 +1180,79 @@ export const mergeAccounts = userMutation({
       .withIndex("by_userId_and_accountId_and_date", (q) =>
         q.eq("userId", ctx.userId).eq("accountId", sourceId),
       )
-      .take(50);
+      .take(40);
+    const claimedTargets = new Set<string>();
     for (const row of transactions) {
-      const spreadsheetRow =
-        row.source === "csv" &&
-        !row.plaidTransactionId &&
-        !row.simplefinTransactionId;
-      const synced = spreadsheetRow
-        ? await findMatchingTransaction(
-            ctx,
-            {
-              accountId: targetId,
-              date: row.date,
-              amountCents: row.amountCents,
-              originalName: row.originalName,
-            },
-            (candidate) =>
-              candidate.source !== "csv" &&
-              !candidate.importKey &&
-              !candidate.removedFromBank,
+      // Stale pending authorizations from a disconnected copy should not linger
+      // alongside a live connected account.
+      if (row.pending && !source.manual && check.targetActive) {
+        const attachments = await ctx.db
+          .query("attachments")
+          .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
+          .take(50);
+        for (const attachment of attachments) {
+          await ctx.storage.delete(attachment.storageId);
+          await ctx.db.delete(attachment._id);
+        }
+        const activity = await ctx.db
+          .query("activity")
+          .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
+          .take(100);
+        for (const entry of activity) await ctx.db.delete(entry._id);
+        if (!row.removedFromBank)
+          await changeMerchantCount(ctx, row.merchantId, null);
+        await ctx.db.delete(row._id);
+        matched++;
+        continue;
+      }
+      let synced: Doc<"transactions"> | null = null;
+      if (row.simplefinTransactionId) {
+        const simplefinTxId = row.simplefinTransactionId;
+        const exactBridge = await ctx.db
+          .query("transactions")
+          .withIndex("by_accountId_and_simplefinTransactionId", (q) =>
+            q
+              .eq("accountId", targetId)
+              .eq("simplefinTransactionId", simplefinTxId),
           )
-        : null;
+          .unique();
+        if (exactBridge && !claimedTargets.has(exactBridge._id))
+          synced = exactBridge;
+      }
+      if (!synced && !row.importMatchDisabled) {
+        const spreadsheetRow =
+          row.source === "csv" &&
+          !row.plaidTransactionId &&
+          !row.simplefinTransactionId;
+        synced = spreadsheetRow
+          ? await findMatchingTransaction(
+              ctx,
+              {
+                accountId: targetId,
+                date: row.date,
+                amountCents: row.amountCents,
+                originalName: row.originalName,
+              },
+              (candidate) =>
+                !claimedTargets.has(candidate._id) &&
+                candidate.source !== "csv" &&
+                !candidate.importKey &&
+                !candidate.removedFromBank,
+            )
+          : !row.removedFromBank
+            ? await findBankDuplicateTransaction(
+                ctx,
+                {
+                  accountId: targetId,
+                  date: row.date,
+                  amountCents: row.amountCents,
+                  originalName: row.originalName,
+                },
+                (candidate) =>
+                  !claimedTargets.has(candidate._id) && !candidate.pending,
+              )
+            : null;
+      }
       if (!synced) {
         await ctx.db.patch(row._id, {
           accountId: targetId,
@@ -959,42 +1261,84 @@ export const mergeAccounts = userMutation({
         moved++;
         continue;
       }
+      claimedTargets.add(synced._id);
       const editedFields = [...synced.editedFields];
       const patch: Partial<TransactionFields> = {
         tagIds: unionTags(synced.tagIds, row.tagIds),
         reviewed: synced.reviewed || row.reviewed,
       };
-      if (!synced.notes && row.notes) {
-        patch.notes = row.notes;
+      // Preserve distinct notes from both copies instead of losing either.
+      if (row.notes && row.notes !== synced.notes) {
+        patch.notes = synced.notes
+          ? `${synced.notes}\n\n${row.notes}`.slice(0, 5000)
+          : row.notes;
         if (!editedFields.includes("notes")) editedFields.push("notes");
       }
-      if (!editedFields.includes("categoryId")) {
+      // Preserve user edits from the removed copy when the kept copy is untouched.
+      if (
+        !editedFields.includes("categoryId") &&
+        (row.source === "csv" || row.editedFields.includes("categoryId"))
+      ) {
         patch.categoryId = row.categoryId;
         editedFields.push("categoryId");
       }
-      const attachments = await ctx.db
-        .query("attachments")
-        .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
-        .take(21);
-      for (const attachment of attachments)
-        await ctx.db.patch(attachment._id, { transactionId: synced._id });
+      if (
+        !editedFields.includes("merchantId") &&
+        row.editedFields.includes("merchantId")
+      ) {
+        patch.merchantId = row.merchantId;
+        editedFields.push("merchantId");
+      }
+      if (!editedFields.includes("hidden") && row.hidden) {
+        patch.hidden = true;
+        editedFields.push("hidden");
+      }
+      if (
+        !synced.splits.length &&
+        row.splits.length &&
+        row.splits.reduce((sum, s) => sum + s.amountCents, 0) ===
+          synced.amountCents
+      ) {
+        patch.splits = row.splits;
+        if (!editedFields.includes("splits")) editedFields.push("splits");
+      }
+      let movedAttachments = 0;
+      for (;;) {
+        const attachments = await ctx.db
+          .query("attachments")
+          .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
+          .take(50);
+        if (!attachments.length) break;
+        for (const attachment of attachments) {
+          await ctx.db.patch(attachment._id, { transactionId: synced._id });
+          movedAttachments++;
+        }
+      }
+      for (;;) {
+        const activity = await ctx.db
+          .query("activity")
+          .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
+          .take(100);
+        if (!activity.length) break;
+        for (const entry of activity)
+          await ctx.db.patch(entry._id, { transactionId: synced._id });
+      }
       const merged = { ...synced, ...patch };
       await ctx.db.patch(synced._id, {
         ...patch,
         editedFields,
-        ...(row.importKey ? { importKey: row.importKey } : {}),
+        ...(row.importKey && !synced.importKey
+          ? { importKey: row.importKey }
+          : {}),
         attachmentCount:
-          (synced.attachmentCount ?? 0) + attachments.length || undefined,
+          (synced.attachmentCount ?? 0) + movedAttachments || undefined,
         updatedAt: Date.now(),
         searchText: await refreshSearch(ctx, merged),
       });
-      const activity = await ctx.db
-        .query("activity")
-        .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
-        .take(50);
-      for (const entry of activity)
-        await ctx.db.patch(entry._id, { transactionId: synced._id });
-      await changeMerchantCount(ctx, row.merchantId, null);
+      if (patch.merchantId && patch.merchantId !== synced.merchantId)
+        await changeMerchantCount(ctx, synced.merchantId, patch.merchantId);
+      if (!row.removedFromBank)
+        await changeMerchantCount(ctx, row.merchantId, null);
       await ctx.db.delete(row._id);
       matched++;
     }
@@ -1025,24 +1369,87 @@ export const mergeAccounts = userMutation({
         if (row.accountId === sourceId)
           await ctx.db.patch(row._id, { accountId: targetId });
     }
+    // Rewrite account conditions in rules so automation follows the surviving account.
+    const rules = await ctx.db
+      .query("rules")
+      .withIndex("by_userId_and_order", (q) => q.eq("userId", ctx.userId))
+      .take(201);
+    for (const rule of rules) {
+      if (
+        rule.conditions.some(
+          (condition) =>
+            condition.field === "account" && condition.value === sourceId,
+        )
+      )
+        await ctx.db.patch(rule._id, {
+          conditions: rule.conditions.map((condition) =>
+            condition.field === "account" && condition.value === sourceId
+              ? { ...condition, value: targetId }
+              : condition,
+          ),
+        });
+    }
+    // Never combine two current holdings snapshots (that would double positions).
+    const targetHasHoldings =
+      (
+        await ctx.db
+          .query("investmentHoldings")
+          .withIndex("by_userId_and_accountId", (q) =>
+            q.eq("userId", ctx.userId).eq("accountId", targetId),
+          )
+          .take(1)
+      ).length > 0;
     const holdings = await ctx.db
       .query("investmentHoldings")
       .withIndex("by_userId_and_accountId", (q) =>
         q.eq("userId", ctx.userId).eq("accountId", sourceId),
       )
       .take(100);
-    for (const row of holdings)
-      await ctx.db.patch(row._id, { accountId: targetId });
+    for (const row of holdings) {
+      if (targetHasHoldings) await ctx.db.delete(row._id);
+      else await ctx.db.patch(row._id, { accountId: targetId });
+    }
     const events = await ctx.db
       .query("investmentTransactions")
       .withIndex("by_userId_and_accountId_and_date", (q) =>
         q.eq("userId", ctx.userId).eq("accountId", sourceId),
       )
       .take(100);
-    for (const row of events)
-      await ctx.db.patch(row._id, { accountId: targetId });
+    if (events.length) {
+      const targetEvents = await ctx.db
+        .query("investmentTransactions")
+        .withIndex("by_userId_and_accountId_and_date", (q) =>
+          q.eq("userId", ctx.userId).eq("accountId", targetId),
+        )
+        .take(2000);
+      const existingEventKeys = new Set(
+        targetEvents.map(
+          (e) =>
+            `${e.date}|${e.amountCents}|${e.type}|${e.subtype ?? ""}|${e.name}`,
+        ),
+      );
+      for (const row of events) {
+        const key = `${row.date}|${row.amountCents}|${row.type}|${row.subtype ?? ""}|${row.name}`;
+        if (existingEventKeys.has(key)) await ctx.db.delete(row._id);
+        else {
+          await ctx.db.patch(row._id, { accountId: targetId });
+          existingEventKeys.add(key);
+        }
+      }
+    }
     if (holdings.length || events.length)
       return { done: false, moved, matched };
+    // Remember the removed account's Plaid ID on the surviving account if they
+    // shared an Item, so a stale replay won't recreate the removed duplicate.
+    if (source.plaidAccountId && target.itemId === source.itemId) {
+      const previousIds = [
+        ...new Set([
+          ...(target.previousPlaidAccountIds ?? []),
+          source.plaidAccountId,
+        ]),
+      ].slice(-10);
+      await ctx.db.patch(targetId, { previousPlaidAccountIds: previousIds });
+    }
     await ctx.db.delete(sourceId);
     return { done: true, moved, matched };
   },

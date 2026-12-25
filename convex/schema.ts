@@ -20,7 +20,7 @@ import {
   avatarPreset,
 } from "./validators";
 import { chartDefaults } from "./lib/chartDefaults";
-import { bankProvider } from "./lib/bankProviders";
+import { bankProvider, connectionAttention } from "./lib/bankProviders";
 const owner = { userId: v.id("users") };
 const agentChange = v.object({
   target: v.string(),
@@ -235,6 +235,7 @@ export default defineSchema({
     syncLease: v.optional(v.number()),
     syncedAt: v.optional(v.number()),
     error: v.optional(v.string()),
+    attention: v.optional(connectionAttention),
     warning: v.optional(v.string()),
     providerErrors: v.optional(v.array(v.string())),
     fromDate: v.optional(v.string()),
@@ -261,6 +262,8 @@ export default defineSchema({
     updatedAt: v.number(),
     itemId: v.optional(v.id("plaidItems")),
     plaidAccountId: v.optional(v.string()),
+    previousPlaidAccountIds: v.optional(v.array(v.string())),
+    reconciledAt: v.optional(v.number()),
     simplefinConnectionId: v.optional(v.id("simplefinConnections")),
     simplefinAccountId: v.optional(v.string()),
     bankProvider: v.optional(bankProvider),
@@ -552,6 +555,7 @@ export default defineSchema({
     ),
     products: v.array(v.string()),
     error: v.optional(v.string()),
+    attention: v.optional(connectionAttention),
     syncedAt: v.optional(v.number()),
     syncLease: v.optional(v.number()),
     syncVersion: v.optional(v.number()),

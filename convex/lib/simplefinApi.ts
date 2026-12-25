@@ -1,6 +1,7 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { accountKind } from "../validators";
 import { resolveProviderMerchant } from "./merchantNames";
+import type { ConnectionAttention } from "./bankProviders";
 import { env } from "../_generated/server";
 
 /**
@@ -47,6 +48,14 @@ export class SimplefinFailure extends Error {
   constructor(readonly code: string) {
     super(code);
   }
+}
+export function simplefinAttention(error: unknown): ConnectionAttention {
+  if (error instanceof SimplefinFailure) {
+    if (["AUTH", "PAYMENT", "CLAIMED", "SETUP_TOKEN"].includes(error.code))
+      return "reconnect";
+    return "wait";
+  }
+  return "wait";
 }
 export function simplefinError(error: unknown): string {
   if (error instanceof ConvexError && typeof error.data === "string")

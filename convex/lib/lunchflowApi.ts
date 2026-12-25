@@ -1,4 +1,5 @@
 import { ConvexError } from "convex/values";
+import type { ConnectionAttention } from "./bankProviders";
 import { date } from "./access";
 import {
   decimalCents,
@@ -15,6 +16,13 @@ export class LunchflowFailure extends Error {
   constructor(readonly code: string) {
     super(code);
   }
+}
+export function lunchflowAttention(error: unknown): ConnectionAttention {
+  if (error instanceof LunchflowFailure) {
+    if (error.code === "AUTH" || error.code === "KEY") return "reconnect";
+    return "wait";
+  }
+  return "wait";
 }
 export function lunchflowError(error: unknown): string {
   if (error instanceof ConvexError && typeof error.data === "string")

@@ -10,7 +10,7 @@ Marten accepts a user's own [Lunch Flow Personal API](https://www.lunchflow.app/
 4. Review account types, balances, import start date, and destinations. Marten currently imports USD accounts only, even when Lunch Flow covers the bank internationally.
 5. Choose **Import accounts**. Marten checks daily; **Import latest** requests another read of Lunch Flow's cached data, not a guaranteed bank refresh.
 
-When switching from another service, stop and remove that connection first to free its account mappings. The accounts and transactions stay. Map the existing Marten account and start after its latest transaction. Creating a new account instead keeps both balances in net worth. Replacing a Lunch Flow key preserves the connection's mappings; rejected keys do not replace a working key.
+When switching from another service, stop and remove that connection first to free its account mappings. The accounts and transactions stay. Map the existing Marten account and start after its latest transaction. Creating a new account instead keeps both balances in net worth. Replacing a Lunch Flow key previews against existing workspace accounts (pre-selecting existing or suggested matching accounts, including rotated provider IDs) so reconnects do not default to duplicate accounts; rejected keys do not replace a working key, and revoked keys surface an actionable reconnect notice on Accounts and Dashboard.
 
 ## Provider choice and data quality
 

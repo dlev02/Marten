@@ -3,6 +3,7 @@ import {
   preferredAccountName,
   resolveProviderMerchant,
 } from "./merchantNames";
+import type { ConnectionAttention } from "./bankProviders";
 import { ConvexError, v, type Infer } from "convex/values";
 import { decodeProtectedHeader, importJWK, jwtVerify, type JWK } from "jose";
 import { openCredential } from "./credentialCrypto";
@@ -61,6 +62,24 @@ export const plaidRestrictedMessage =
 export class PlaidFailure extends Error {
   constructor(readonly code: string) {
     super(safeError(code));
+  }
+}
+export function errorAttention(code: string): ConnectionAttention {
+  switch (code) {
+    case "INVALID_API_KEYS":
+    case "INVALID_CLIENT_ID":
+    case "UNAUTHORIZED":
+      return "admin";
+    case "PRODUCT_NOT_READY":
+    case "INSTITUTION_DOWN":
+    case "INSTITUTION_NOT_RESPONDING":
+    case "INSTITUTION_NOT_AVAILABLE":
+    case "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION":
+    case "RATE_LIMIT_EXCEEDED":
+    case "NETWORK_ERROR":
+      return "wait";
+    default:
+      return "reconnect";
   }
 }
 export function safeError(code: string): string {

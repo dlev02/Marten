@@ -145,10 +145,15 @@ keeps them as a review draft. Bank-managed date, amount, and account edits stay
 disabled, as with Plaid.
 
 Every write is fenced by the connection's sync version and a two-minute lease.
-**Stop imports** ends future reads and keeps everything imported. **New token**
-replaces the access URL in place, so mapped accounts keep their identity.
-**Remove** deletes the connection row and turns its accounts into manual
-accounts.
+Pre-lease failures (such as an expired or revoked access URL during scheduled or
+manual imports) persist `status: "error"` and `attention: "reconnect" | "wait"`
+via version-fenced notes so broken connections surface immediately on Accounts
+and Dashboard. Overlapping 45-day windows resolve in favor of the newer window,
+and **New token** passes existing workspace accounts into the preview so already
+mapped or matching accounts pre-select their existing Marten account (even if
+the bridge rotated an account ID) instead of defaulting to new duplicates.
+**Stop imports** ends future reads and keeps everything imported. **Remove**
+deletes the connection row and turns its accounts into manual accounts.
 
 Limits: 25 accounts per import, 200 accounts per bridge response, 20,000
 transactions per account response, 100 rows per write batch.

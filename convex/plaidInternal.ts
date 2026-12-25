@@ -1,4 +1,5 @@
-import { importedAccountMatch } from "./lib/importedAccounts";
+import { reconcilePlaidAccount } from "./lib/importedAccounts";
+import { connectionAttention } from "./lib/bankProviders";
 import { ConvexError, v } from "convex/values";
 import {
   internalMutation,
@@ -15,6 +16,7 @@ import {
   bankAccount,
   bankTransaction,
   environment,
+  errorAttention,
   safeError,
   defaultBankCategory,
   plaidAllowedFor,
@@ -23,9 +25,11 @@ import {
 import {
   applyRules,
   changeMerchantCount,
+  findBankDuplicateTransaction,
   refreshSearch,
   type TransactionFields,
   findMatchingTransaction,
+  unionTags,
 } from "./lib/transactions";
 import { normalize } from "./lib/finance";
 import { findMerchantByName } from "./lib/merchantAliases";
@@ -118,12 +122,22 @@ export const saveItem = internalMutation({
     if (exact) {
       if (exact.userId !== args.userId)
         throw new ConvexError("This bank connection is already in use.");
-      // /item/remove would revoke this existing Item too. Keep the fresh token.
+      // /item/remove would revoke this existing Item too. Keep the fresh token,
+      // restore connected status if previously errored/disconnected, and re-sync.
       await ctx.db.patch(exact._id, {
         accessToken: await sealCredential(
           args.accessToken,
           env.CREDENTIALS_KEY,
         ),
+        status: "connected",
+        error: undefined,
+        attention: undefined,
+        products: args.products,
+        syncVersion: (exact.syncVersion ?? 0) + 1,
+        syncLease: undefined,
+      });
+      await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {
+        itemId: exact._id,
       });
       return { itemId: exact._id, duplicate: false, sameItem: true };
     }
@@ -142,6 +156,7 @@ export const saveItem = internalMutation({
         status: "error",
         error:
           "Another connection was attempted at this bank. Reconnect this existing connection to restore access.",
+        attention: "reconnect",
         syncVersion: (existing.syncVersion ?? 0) + 1,
         syncLease: undefined,
       });
@@ -155,6 +170,21 @@ export const saveItem = internalMutation({
     });
     await ctx.scheduler.runAfter(0, internal.plaid.syncItem, { itemId });
     return { itemId, duplicate: false, sameItem: false };
+  },
+});
+/** Fences any in-flight sync so a post-reconnect sync always starts cleanly. */
+export const prepareReconnectSync = internalMutation({
+  args: { itemId: v.id("plaidItems"), userId: v.id("users") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const item = await ctx.db.get(args.itemId);
+    if (!item || item.userId !== args.userId || item.status === "disconnected")
+      return null;
+    await ctx.db.patch(item._id, {
+      syncVersion: (item.syncVersion ?? 0) + 1,
+      syncLease: undefined,
+    });
+    return null;
   },
 });
 export const acquire = internalMutation({
@@ -171,6 +201,8 @@ export const acquire = internalMutation({
     await liveProfile(ctx, item.userId);
     const syncVersion = (item.syncVersion ?? 0) + 1;
     const syncLease = Date.now() + LEASE_MS;
+    // Leave `attention` intact until `finish` succeeds cleanly so an errored
+    // connection's reconnect banner never flickers during a retry.
     await ctx.db.patch(item._id, {
       syncVersion,
       syncLease,
@@ -200,20 +232,64 @@ export const updateAccounts = internalMutation({
     if (args.accounts.length > 100)
       throw new ConvexError("This connection has too many accounts.");
     const today = new Date().toISOString().slice(0, 10);
-    const ownedAccounts = await ctx.db
-      .query("accounts")
-      .withIndex("by_userId", (q) => q.eq("userId", item.userId))
-      .take(201);
+    const [ownedAccounts, userItems, userBridges] = await Promise.all([
+      ctx.db
+        .query("accounts")
+        .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+        .take(201),
+      ctx.db
+        .query("plaidItems")
+        .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+        .take(101),
+      ctx.db
+        .query("simplefinConnections")
+        .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+        .take(10),
+    ]);
     if (ownedAccounts.length > 200)
       throw new ConvexError("This workspace has too many accounts.");
+    const disconnectedItemIds = new Set<string>(
+      userItems
+        .filter((row) => row.status === "disconnected")
+        .map((row) => row._id),
+    );
+    const disconnectedItemInstitutionIds = new Map<string, string>(
+      userItems
+        .filter((row) => row.status === "disconnected")
+        .map((row) => [row._id, row.institutionId]),
+    );
+    const disconnectedBridgeIds = new Set<string>(
+      userBridges
+        .filter((row) => row.status === "disconnected")
+        .map((row) => row._id),
+    );
+    const claimedAccountIds = new Set<string>();
+    const incomingForMatch = args.accounts.map((a) => ({
+      ...a,
+      institution: item.institution,
+    }));
     for (const incoming of args.accounts) {
       const { accountId: plaidAccountId, ...data } = incoming;
-      const existing = await ctx.db
+      const exactRow = await ctx.db
         .query("accounts")
         .withIndex("by_userId_and_plaidAccountId", (q) =>
           q.eq("userId", item.userId).eq("plaidAccountId", plaidAccountId),
         )
         .unique();
+      // Never silently steal an account actively bound to a different Item.
+      const exactMatch =
+        exactRow &&
+        !claimedAccountIds.has(exactRow._id) &&
+        (!exactRow.itemId ||
+          exactRow.itemId === item._id ||
+          disconnectedItemIds.has(exactRow.itemId))
+          ? exactRow
+          : (ownedAccounts.find(
+              (a) =>
+                !claimedAccountIds.has(a._id) &&
+                a.itemId === item._id &&
+                a.previousPlaidAccountIds?.includes(plaidAccountId),
+            ) ?? null);
       const balances = {
         balanceCents: data.balanceCents,
         currency: data.currency,
@@ -226,33 +302,72 @@ export const updateAccounts = internalMutation({
         updatedAt: Date.now(),
       };
       let accountId: Id<"accounts">;
-      if (existing) {
-        accountId = existing._id;
+      if (exactMatch) {
+        accountId = exactMatch._id;
+        claimedAccountIds.add(accountId);
+        const reattachedFromDisconnected =
+          exactMatch.itemId && exactMatch.itemId !== item._id;
         // Name and visibility are user preferences. Cached bank data never replaces them.
-        await ctx.db.patch(existing._id, {
+        await ctx.db.patch(exactMatch._id, {
           ...balances,
           itemId: item._id,
+          plaidAccountId,
+          manual: false,
+          ...(reattachedFromDisconnected ? { reconciledAt: Date.now() } : {}),
           ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
         });
       } else {
-        const imported = importedAccountMatch(
+        const reconciled = reconcilePlaidAccount({
           ownedAccounts,
-          data,
-          args.accounts,
-        );
-        if (imported) {
-          accountId = imported._id;
+          incoming: { ...incoming, institution: item.institution },
+          incomingAccounts: incomingForMatch,
+          itemId: item._id,
+          institutionId: item.institutionId,
+          institution: item.institution,
+          disconnectedItemIds,
+          disconnectedItemInstitutionIds,
+          disconnectedBridgeIds,
+          claimedAccountIds,
+        });
+        if (reconciled) {
+          const target = reconciled.account;
+          accountId = target._id;
+          claimedAccountIds.add(accountId);
+          const previousIds = target.plaidAccountId
+            ? [
+                ...new Set([
+                  ...(target.previousPlaidAccountIds ?? []),
+                  target.plaidAccountId,
+                ]),
+              ].slice(-10)
+            : target.previousPlaidAccountIds;
+          const now = Date.now();
           await ctx.db.patch(accountId, {
             ...balances,
             itemId: item._id,
             plaidAccountId,
+            ...(previousIds?.length
+              ? { previousPlaidAccountIds: previousIds }
+              : {}),
+            ...(reconciled.reason !== "imported" ? { reconciledAt: now } : {}),
             manual: false,
             institution: item.institution,
             subtype: data.subtype,
+            // Clear stale disconnected bridge link only when adopting onto Plaid.
+            ...(target.simplefinConnectionId &&
+            disconnectedBridgeIds.has(target.simplefinConnectionId)
+              ? {
+                  simplefinConnectionId: undefined,
+                  simplefinAccountId: undefined,
+                  bankProvider: undefined,
+                }
+              : {}),
             ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
           });
-          // The original ID keeps transactions, annotations and balance history attached.
-          imported.manual = false;
+          // Keep in-memory list accurate for remaining accounts in this batch.
+          target.manual = false;
+          target.itemId = item._id;
+          target.plaidAccountId = plaidAccountId;
         } else {
           if (ownedAccounts.length >= 200)
             throw new ConvexError("This connection would exceed 200 accounts.");
@@ -269,6 +384,7 @@ export const updateAccounts = internalMutation({
             updatedAt: Date.now(),
             ...(args.logoUrl ? { logoUrl: args.logoUrl } : {}),
           });
+          claimedAccountIds.add(accountId);
           ownedAccounts.push((await ctx.db.get(accountId))!);
         }
       }
@@ -355,7 +471,7 @@ export const ingestTransactions = internalMutation({
       // Investment activity is opt-in; see profiles.investmentActivity.
       if (account.kind === "investment" && !profile?.investmentActivity)
         continue;
-      const posted = await ctx.db
+      const postedRow = await ctx.db
         .query("transactions")
         .withIndex("by_userId_and_plaidTransactionId", (q) =>
           q
@@ -363,7 +479,7 @@ export const ingestTransactions = internalMutation({
             .eq("plaidTransactionId", incoming.transactionId),
         )
         .unique();
-      const pending = incoming.pendingTransactionId
+      const pendingRow = incoming.pendingTransactionId
         ? await ctx.db
             .query("transactions")
             .withIndex("by_userId_and_plaidTransactionId", (q) =>
@@ -373,13 +489,31 @@ export const ingestTransactions = internalMutation({
             )
             .unique()
         : null;
+      const posted =
+        postedRow && postedRow.accountId === account._id ? postedRow : null;
+      const pending =
+        pendingRow && pendingRow.accountId === account._id ? pendingRow : null;
       const existing = posted ?? pending;
       if (existing) {
+        // If both posted and pending rows somehow exist separately on this account,
+        // fold any user annotations from the pending twin and retire it.
+        const strayPending =
+          posted && pending && posted._id !== pending._id && !pending.removedFromBank
+            ? pending
+            : null;
         // Carry the pending row (and therefore attachments/activity) into its posted identity.
         const fields: TransactionFields = {
           accountId: existing.accountId,
-          merchantId: existing.merchantId,
-          categoryId: existing.categoryId,
+          merchantId:
+            !existing.editedFields.includes("merchantId") &&
+            strayPending?.editedFields.includes("merchantId")
+              ? strayPending.merchantId
+              : existing.merchantId,
+          categoryId:
+            !existing.editedFields.includes("categoryId") &&
+            strayPending?.editedFields.includes("categoryId")
+              ? strayPending.categoryId
+              : existing.categoryId,
           date: existing.editedFields.includes("date")
             ? existing.date
             : incoming.date,
@@ -387,10 +521,12 @@ export const ingestTransactions = internalMutation({
             ? existing.amountCents
             : incoming.amountCents,
           originalName: incoming.name,
-          notes: existing.notes,
-          tagIds: existing.tagIds,
-          reviewed: existing.reviewed,
-          hidden: existing.hidden,
+          notes: existing.notes || strayPending?.notes || "",
+          tagIds: strayPending
+            ? unionTags(existing.tagIds, strayPending.tagIds)
+            : existing.tagIds,
+          reviewed: existing.reviewed || !!strayPending?.reviewed,
+          hidden: existing.hidden || !!strayPending?.hidden,
           pending: incoming.pending,
           splits: existing.splits,
         };
@@ -420,7 +556,16 @@ export const ingestTransactions = internalMutation({
           searchText: await refreshSearch(userCtx, fields),
         });
         if (existing.removedFromBank)
-          await changeMerchantCount(ctx, null, existing.merchantId);
+          await changeMerchantCount(ctx, null, fields.merchantId);
+        else if (fields.merchantId !== existing.merchantId)
+          await changeMerchantCount(ctx, existing.merchantId, fields.merchantId);
+        if (strayPending) {
+          await ctx.db.patch(strayPending._id, {
+            removedFromBank: true,
+            updatedAt: Date.now(),
+          });
+          await changeMerchantCount(ctx, strayPending.merchantId, null);
+        }
         continue;
       }
       // Apply the saved cutover on every sync. Existing provider records above
@@ -466,6 +611,57 @@ export const ingestTransactions = internalMutation({
           pendingTransactionId: incoming.pendingTransactionId,
           removedFromBank: false,
           updatedAt: Date.now(),
+          searchText: await refreshSearch(userCtx, fields),
+        });
+        continue;
+      }
+      // When an account was re-adopted (rotated Plaid ID or reconnected Item),
+      // adopt matching prior posted rows in place instead of duplicating history.
+      const reconnectedMatch =
+        account.reconciledAt && !incoming.pending
+          ? await findBankDuplicateTransaction(
+              userCtx,
+              {
+                accountId: account._id,
+                date: incoming.date,
+                amountCents: incoming.amountCents,
+                originalName: incoming.name,
+                merchantName: incoming.merchant,
+              },
+              (row) =>
+                !row.pending &&
+                row.plaidTransactionId !== incoming.transactionId &&
+                (row.source !== "plaid" ||
+                  row.updatedAt < account.reconciledAt!),
+            )
+          : null;
+      const writeTimestamp = account.reconciledAt
+        ? Math.max(Date.now(), account.reconciledAt + 1)
+        : Date.now();
+      if (reconnectedMatch) {
+        const fields: TransactionFields = {
+          accountId: reconnectedMatch.accountId,
+          merchantId: reconnectedMatch.merchantId,
+          categoryId: reconnectedMatch.categoryId,
+          date: reconnectedMatch.editedFields.includes("date")
+            ? reconnectedMatch.date
+            : incoming.date,
+          amountCents: reconnectedMatch.amountCents,
+          originalName: incoming.name,
+          notes: reconnectedMatch.notes,
+          tagIds: reconnectedMatch.tagIds,
+          reviewed: reconnectedMatch.reviewed,
+          hidden: reconnectedMatch.hidden,
+          pending: false,
+          splits: reconnectedMatch.splits,
+        };
+        await ctx.db.patch(reconnectedMatch._id, {
+          ...fields,
+          source: "plaid",
+          plaidTransactionId: incoming.transactionId,
+          pendingTransactionId: incoming.pendingTransactionId,
+          removedFromBank: false,
+          updatedAt: writeTimestamp,
           searchText: await refreshSearch(userCtx, fields),
         });
         continue;
@@ -516,7 +712,7 @@ export const ingestTransactions = internalMutation({
         ...(incoming.pendingTransactionId
           ? { pendingTransactionId: incoming.pendingTransactionId }
           : {}),
-        updatedAt: Date.now(),
+        updatedAt: writeTimestamp,
         editedFields: [],
         searchText: await refreshSearch(userCtx, fields),
       });
@@ -560,6 +756,7 @@ export const finish = internalMutation({
     cursor: v.optional(v.string()),
     products: v.array(v.string()),
     warning: v.optional(v.string()),
+    attention: v.optional(connectionAttention),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -571,12 +768,17 @@ export const finish = internalMutation({
       syncLease: undefined,
       status: args.warning ? "error" : "connected",
       error: args.warning,
+      attention: args.warning ? (args.attention ?? "wait") : undefined,
     });
     return null;
   },
 });
 export const fail = internalMutation({
-  args: { ...itemArgs, error: v.string() },
+  args: {
+    ...itemArgs,
+    error: v.string(),
+    attention: v.optional(connectionAttention),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const item = await ctx.db.get(args.itemId);
@@ -584,6 +786,7 @@ export const fail = internalMutation({
       await ctx.db.patch(item._id, {
         status: "error",
         error: args.error,
+        attention: args.attention ?? "reconnect",
         syncLease: undefined,
       });
     return null;
@@ -637,6 +840,7 @@ export const webhook = internalMutation({
         status: "error",
         error:
           "Bank access was revoked. Disconnect this connection or reconnect to grant access again.",
+        attention: "reconnect",
         syncVersion: (item.syncVersion ?? 0) + 1,
         syncLease: undefined,
       });
@@ -647,9 +851,13 @@ export const webhook = internalMutation({
       args.code === "PENDING_DISCONNECT" ||
       args.code === "PENDING_EXPIRATION"
     ) {
+      const code = args.errorCode ?? args.code;
       await ctx.db.patch(item._id, {
         status: "error",
-        error: safeError(args.errorCode ?? args.code),
+        error: safeError(code),
+        attention: errorAttention(code),
+        syncVersion: (item.syncVersion ?? 0) + 1,
+        syncLease: undefined,
       });
       return null;
     }

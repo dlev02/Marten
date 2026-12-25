@@ -15,7 +15,7 @@ import {
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { useData } from "../../lib/data";
-import { startPlaidFlow } from "../../lib/plaidLinkState";
+import { useReconnect } from "./useReconnect";
 import {
   Avatar,
   Button,
@@ -36,25 +36,11 @@ export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
     lunchflow = useQuery(api.simplefin.status, { provider: "lunchflow" }),
     sync = useAction(api.plaid.sync),
     disconnect = useAction(api.plaid.disconnect),
-    createToken = useAction(api.plaid.createLinkToken),
-    { busy, run } = useTask();
+    { busy: taskBusy, run } = useTask(),
+    { busy: reconnecting, reconnect: startReconnect } = useReconnect();
+  const busy = taskBusy || reconnecting;
   const [confirm, setConfirm] = useState<Id<"plaidItems"> | null>(null);
   const disconnecting = status?.items.find((item) => item._id === confirm);
-  async function reconnect(itemId: Id<"plaidItems">, investment: boolean) {
-    await run(async () => {
-      if (!data.profile) return;
-      const result = await createToken({
-        itemId,
-        mode: investment ? "investments" : "transactions",
-      });
-      startPlaidFlow({
-        ...result,
-        kind: "update",
-        itemId,
-        userId: data.profile.userId,
-      });
-    });
-  }
   async function revoke() {
     if (!confirm) return;
     const ok = await run(
@@ -123,7 +109,8 @@ export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
               disconnected = item.status === "disconnected",
               syncing = item.status === "syncing";
             return (
-              <Panel key={item._id} className="institution-card">
+              <div id={`item-${item._id}`} tabIndex={-1} key={item._id}>
+                <Panel className="institution-card">
                 <div className="institution-card-top">
                   <Avatar name={item.institution} logo={accounts[0]?.logoUrl} />
                   <div>
@@ -194,11 +181,7 @@ export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
                         disabled={busy}
                         icon={<Link2 size={14} />}
                         onClick={() =>
-                          void reconnect(
-                            item._id,
-                            !item.products.includes("transactions") &&
-                              item.products.includes("investments"),
-                          )
+                          void startReconnect(item._id, item.products)
                         }
                       >
                         Reconnect
@@ -221,6 +204,7 @@ export function Institutions({ onAddAccount }: { onAddAccount: () => void }) {
                   )}
                 </div>
               </Panel>
+              </div>
             );
           })}
         </div>

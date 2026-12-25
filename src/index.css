@@ -26,6 +26,7 @@
   --positive-ink: #fff;
   --negative: #c45846;
   --negative-ink: #fff;
+  --warning: #a67a1f;
   --blue: #039dbb;
   --avatar: #ece9e3;
   --glass-bg: color-mix(in srgb, var(--surface) 92%, var(--canvas));
@@ -75,6 +76,7 @@
   --positive-ink: #142e23;
   --negative: #e68c78;
   --negative-ink: #351b15;
+  --warning: #d7b465;
   --blue: #56becf;
   --avatar: #3a3a33;
   --glass-bg: rgba(255, 255, 255, 0.055);

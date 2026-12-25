@@ -66,9 +66,17 @@ These are fictional Sandbox values. The Chase OAuth popup could not be completed
 
 Official references: [Link product initialization](https://plaid.com/docs/link/initializing-products/), [duplicate Items](https://plaid.com/docs/link/duplicate-items/), [Transactions pagination](https://plaid.com/docs/errors/transactions/), [cached account balances](https://plaid.com/docs/api/accounts/), [Liabilities](https://plaid.com/docs/api/products/liabilities/), [webhook verification](https://plaid.com/docs/api/webhooks/webhook-verification/), [personal finance categories](https://plaid.com/docs/transactions/pfc-migration/).
 
-### Connecting imported history
+### Account reconciliation, reconnect, and duplicate recovery
 
-Account refresh may adopt an imported manual account in place when its source label, last four digits, type, and currency uniquely match the incoming account in both directions. It never automatically adopts closed accounts or guesses from a mask alone. The original account ID, name, transaction annotations, and older balance history remain; live balances and provider IDs are applied, then the ordinary spreadsheet/posted-transaction matcher handles overlapping history. Uncertain matches retain the existing explicit account-merge path.
+`plaidItems.attention` classifies connection errors as `"reconnect"` (expired login, broken MFA, revoked consent), `"wait"` (temporary institution outage), or `"admin"` (configuration issue), surfacing actionable **Reconnect** banners on Accounts, Account detail, and Dashboard in addition to Settings → Institutions. Completing Update Mode forces an immediate sync (`prepareReconnectSync`) and restores status even if Plaid re-exchanges the same Item.
+
+Account refresh runs bidirectional 1-to-1 reconciliation (`reconcilePlaidAccount`) before inserting a new account:
+
+1. **Same-Item rotated `account_id`** (common after Chase, Amex, or Schwab OAuth reconnects): matches an orphaned account on the same Item by `(mask, kind, currency)` or exact normalized name, updates `plaidAccountId`, appends the old ID to `previousPlaidAccountIds`, and sets `reconciledAt`.
+2. **Disconnect and re-add**: matches an open disconnected/unconnected account from the same institution by `(mask, kind, currency)` + compatible name.
+3. **Imported manual history**: adopts an open unconnected imported manual account matching source label, last four digits, type, and currency.
+
+When `reconciledAt` is set on an account, transaction ingestion matches replayed posted transactions against prior posted rows (`findBankDuplicateTransaction`: exact amount, 3-day window, matching normalized description/merchant, rejecting ambiguous ties) and folds stray pending twins before inserting new rows. Existing duplicate accounts created before this reconciliation can be combined in Account detail → **Merge a duplicate account** (`previewAccountMerge` + `mergeAccounts`), which supports manual, disconnected, and orphaned rotated copies without doubling transactions or investment holdings.
 
 ## Choosing a service
 

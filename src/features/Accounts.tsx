@@ -4,8 +4,9 @@ import {
 } from "../lib/amountVisibility";
 import { useMemo, useRef, useState } from "react";
 import { useConvex, useMutation, useQuery } from "../lib/convex";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
+  AlertCircle,
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
@@ -25,7 +26,7 @@ import {
 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
-import { accountNetWorth, useData } from "../lib/data";
+import { accountNetWorth, useData, type Metadata } from "../lib/data";
 import { matchAccount } from "../lib/transactionImport";
 import {
   csv,
@@ -51,6 +52,7 @@ import {
 } from "../components/folio/ui";
 import { NetWorthChart } from "../components/folio/charts";
 import { AccountForm } from "./accounts/AddAccount";
+import { ConnectionAttention } from "./accounts/ConnectionAttention";
 import { PageHeader } from "../components/folio/PageHeader";
 import { elapsedLabel, writtenByLabel } from "../lib/provenance";
 import "./accounts/accounts.css";
@@ -78,29 +80,93 @@ function rangeStart(period: string, today: string) {
   return localDate(end);
 }
 const periods = ["1M", "3M", "6M", "YTD", "1Y", "ALL"];
+function isSpendingOnlyCash(account: Doc<"accounts">) {
+  return (
+    account.manual &&
+    !account.closed &&
+    account.kind === "cash" &&
+    account.subtype === "cash" &&
+    account.excludeNetWorth &&
+    account.balanceCents === 0
+  );
+}
+function isAccountActiveConnection(account: Doc<"accounts">, data: Metadata) {
+  if (account.manual) return false;
+  if (account.itemId) {
+    const item = data.institutions.find((row) => row._id === account.itemId);
+    if (item && item.status !== "disconnected") return true;
+  }
+  if (account.simplefinConnectionId) {
+    const conn = data.bridgeConnections.find(
+      (row) => row._id === account.simplefinConnectionId,
+    );
+    if (conn && conn.status !== "disconnected") return true;
+  }
+  return false;
+}
+function isLikelyDuplicate(a: Doc<"accounts">, b: Doc<"accounts">) {
+  if (a._id === b._id || a.closed || b.closed) return false;
+  if (a.kind !== b.kind || a.currency !== b.currency) return false;
+  const sameInst =
+    a.institution.trim().toLowerCase() !== "manual" &&
+    a.institution.trim().toLowerCase() === b.institution.trim().toLowerCase();
+  if (!sameInst) return false;
+  if (/^\d{4}$/.test(a.mask) && a.mask === b.mask) return true;
+  return a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+}
 function accountConnection(
   account: Doc<"accounts">,
-  institutions: Pick<Doc<"plaidItems">, "_id" | "status">[],
-) {
-  if (account.manual) return { label: "Manual balance", color: "var(--muted)" };
-  if (account.simplefinConnectionId)
+  institutions: Metadata["institutions"],
+  bridgeConnections: Metadata["bridgeConnections"],
+): {
+  label: string;
+  color: string;
+  attention?: "reconnect" | "wait" | "admin";
+} {
+  if (account.manual)
     return {
       label:
-        account.bankProvider === "lunchflow"
-          ? "Lunch Flow import"
-          : "SimpleFIN import",
+        account.kind === "cash" && account.subtype === "cash"
+          ? "Manual · cash"
+          : "Manual balance",
       color: "var(--muted)",
     };
-  const status = institutions.find(
-    (item) => item._id === account.itemId,
-  )?.status;
-  switch (status) {
+  if (account.simplefinConnectionId) {
+    const conn = bridgeConnections.find(
+      (row) => row._id === account.simplefinConnectionId,
+    );
+    const providerLabel =
+      account.bankProvider === "lunchflow"
+        ? "Lunch Flow import"
+        : "SimpleFIN import";
+    if (conn?.status === "error") {
+      const attention = conn.attention ?? "reconnect";
+      return {
+        label: attention === "wait" ? "Update delayed" : "Reconnect needed",
+        color: "var(--warning)",
+        attention,
+      };
+    }
+    if (conn?.status === "disconnected")
+      return { label: "Imports stopped", color: "var(--muted)" };
+    if (conn?.status === "syncing")
+      return { label: "Updating", color: "var(--blue)" };
+    return { label: providerLabel, color: "var(--muted)" };
+  }
+  const item = institutions.find((row) => row._id === account.itemId);
+  switch (item?.status) {
     case "connected":
       return { label: "Connected", color: "var(--positive)" };
     case "syncing":
       return { label: "Updating", color: "var(--blue)" };
-    case "error":
-      return { label: "Needs attention", color: "var(--negative)" };
+    case "error": {
+      const attention = item.attention ?? "reconnect";
+      return {
+        label: attention === "wait" ? "Update delayed" : "Reconnect needed",
+        color: "var(--warning)",
+        attention,
+      };
+    }
     case "disconnected":
       return { label: "Disconnected", color: "var(--muted)" };
     default:
@@ -189,6 +255,7 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
           Add account
         </Button>
       </PageHeader>
+      <ConnectionAttention onAddAccount={onAddAccount} />
       {!data.accounts.length ? (
         <Panel>
           <Empty
@@ -387,15 +454,32 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
                                 )}
                               </div>
                               <span className="account-row-value">
-                                <strong>{money(account.balanceCents)}</strong>
-                                <small>
-                                  {account.manual && account.writtenBy
-                                    ? writtenByLabel(account.writtenBy, now)
-                                    : accountConnection(
-                                        account,
-                                        data.institutions,
-                                      ).label}
-                                </small>
+                                <strong>
+                                  {isSpendingOnlyCash(account)
+                                    ? "Spending only"
+                                    : money(account.balanceCents)}
+                                </strong>
+                                {(() => {
+                                  if (account.manual && account.writtenBy)
+                                    return (
+                                      <small>
+                                        {writtenByLabel(account.writtenBy, now)}
+                                      </small>
+                                    );
+                                  const status = accountConnection(
+                                    account,
+                                    data.institutions,
+                                    data.bridgeConnections,
+                                  );
+                                  return status.attention ? (
+                                    <small className="account-row-warning">
+                                      <AlertCircle size={12} />
+                                      {status.label}
+                                    </small>
+                                  ) : (
+                                    <small>{status.label}</small>
+                                  );
+                                })()}
                               </span>
                               <ChevronRight size={16} />
                             </button>
@@ -478,6 +562,7 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
           account={selected}
           today={today}
           onClose={() => setParams({})}
+          onAddAccount={onAddAccount}
         />
       )}
     </>
@@ -488,20 +573,43 @@ function AccountDetail({
   account,
   today,
   onClose,
+  onAddAccount,
 }: {
   account: Doc<"accounts">;
   today: string;
   onClose: () => void;
+  onAddAccount: () => void;
 }) {
   useAmountsHidden();
   const data = useData();
-  const connection = accountConnection(account, data.institutions);
+  const connection = accountConnection(
+    account,
+    data.institutions,
+    data.bridgeConnections,
+  );
   const navigate = useNavigate(),
     [tab, setTab] = useState("overview"),
     [editing, setEditing] = useState(false),
     [importing, setImporting] = useState(false),
     [merging, setMerging] = useState(false),
+    [mergeInitialId, setMergeInitialId] = useState<string | undefined>(),
     [now] = useState(Date.now);
+  const likelyDuplicate = data.accounts.find((other) =>
+    isLikelyDuplicate(account, other),
+  );
+  const accountActive = isAccountActiveConnection(account, data);
+  const duplicateActive = likelyDuplicate
+    ? isAccountActiveConnection(likelyDuplicate, data)
+    : false;
+  const bothActiveDuplicate =
+    !!likelyDuplicate &&
+    accountActive &&
+    duplicateActive &&
+    !(
+      account.itemId &&
+      account.itemId === likelyDuplicate.itemId &&
+      account.plaidAccountId !== likelyDuplicate.plaidAccountId
+    );
   const history = useQuery(api.workspace.balanceHistory, {
     accountId: account._id,
     from: rangeStart("1Y", today),
@@ -534,7 +642,11 @@ function AccountDetail({
             <span className="eyebrow">
               {debt ? "CURRENT AMOUNT OWED" : "CURRENT BALANCE"}
             </span>
-            <h2>{money(account.balanceCents)}</h2>
+            <h2>
+              {isSpendingOnlyCash(account)
+                ? "Spending only"
+                : money(account.balanceCents)}
+            </h2>
           </div>
           <Button icon={<Pencil size={15} />} onClick={() => setEditing(true)}>
             Edit
@@ -571,20 +683,67 @@ function AccountDetail({
                 })}`}
           </span>
         </div>
-        {account.simplefinConnectionId && (
+        <ConnectionAttention
+          account={account}
+          onBeforeReconnect={onClose}
+          onAddAccount={() => {
+            onClose();
+            onAddAccount();
+          }}
+        />
+        {account.simplefinConnectionId && !connection.attention && (
           <div className="account-notice">
             Bank imports run daily and on request from{" "}
-            <a
-              href={`/settings/institutions#${account.bankProvider ?? "simplefin"}`}
+            <Link
+              to={`/settings/institutions#connection-${account.bankProvider ?? "simplefin"}`}
+              onClick={onClose}
             >
               Bank connections
-            </a>
+            </Link>
             . Available history depends on your bank. Posted transactions and
             supported holdings are imported; statement minimums and due dates
             are unavailable.
             {account.simplefinUpdatedAt
               ? ` The provider last updated this balance ${new Date(account.simplefinUpdatedAt).toLocaleString()}.`
               : " The provider did not supply a balance update time."}
+          </div>
+        )}
+        {likelyDuplicate && !account.closed && (
+          <div className="account-notice account-duplicate-notice">
+            {bothActiveDuplicate ? (
+              <>
+                <span>
+                  This looks like the same account as {likelyDuplicate.name}
+                  {likelyDuplicate.mask ? ` · ••${likelyDuplicate.mask}` : ""},
+                  and both connections are active. Disconnect the older
+                  connection in{" "}
+                  <Link
+                    className="text-link"
+                    to="/settings/institutions"
+                    onClick={onClose}
+                  >
+                    Institutions
+                  </Link>
+                  , then merge them.
+                </span>
+              </>
+            ) : (
+              <>
+                <span>
+                  This looks like the same account as {likelyDuplicate.name}
+                  {likelyDuplicate.mask ? ` · ••${likelyDuplicate.mask}` : ""}
+                  {!duplicateActive ? ", which is no longer connected" : ""}.
+                </span>
+                <Button
+                  onClick={() => {
+                    setMergeInitialId(likelyDuplicate._id);
+                    setMerging(true);
+                  }}
+                >
+                  Review
+                </Button>
+              </>
+            )}
           </div>
         )}
         <Tabs
@@ -683,13 +842,16 @@ function AccountDetail({
             >
               View transactions
             </Button>
-            {account.manual && !account.closed && (
+            {!account.closed && (
               <Button
                 className="account-transactions-link"
                 icon={<Merge size={16} />}
-                onClick={() => setMerging(true)}
+                onClick={() => {
+                  setMergeInitialId(likelyDuplicate?._id);
+                  setMerging(true);
+                }}
               >
-                Merge into another account
+                Merge a duplicate account
               </Button>
             )}
           </div>
@@ -743,13 +905,10 @@ function AccountDetail({
         )}
       </Modal>
       {editing && (
-        <Modal open onClose={() => setEditing(false)} title="Edit account">
-          <AccountForm
-            key={account._id}
-            account={account}
-            onSaved={() => setEditing(false)}
-          />
-        </Modal>
+        <EditAccountModal
+          account={account}
+          onClose={() => setEditing(false)}
+        />
       )}
       {importing && (
         <BalanceImport account={account} onClose={() => setImporting(false)} />
@@ -757,6 +916,7 @@ function AccountDetail({
       {merging && (
         <MergeAccount
           account={account}
+          initialOtherId={mergeInitialId}
           onClose={() => setMerging(false)}
           onMerged={() => {
             setMerging(false);
@@ -767,78 +927,268 @@ function AccountDetail({
     </>
   );
 }
+function EditAccountModal({
+  account,
+  onClose,
+}: {
+  account: Doc<"accounts">;
+  onClose: () => void;
+}) {
+  const [dirty, setDirty] = useState(false);
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Edit account"
+      dirty={dirty}
+      dirtyLabel="this account"
+    >
+      <AccountForm
+        key={account._id}
+        account={account}
+        onSaved={onClose}
+        onDirtyChange={setDirty}
+      />
+    </Modal>
+  );
+}
 /**
- * Folds a manually tracked account into another one. Typical use: history was
- * imported from a spreadsheet into a manual account, then the same bank
- * connected and created its own account. Spreadsheet rows that duplicate a
- * synced purchase enrich it instead of surviving as a second copy.
+ * Combines a duplicate or manual account into another open account of the
+ * same type. When one side is actively connected, the connected account is
+ * automatically kept so future bank syncs keep updating it.
  */
 function MergeAccount({
   account,
+  initialOtherId,
   onClose,
   onMerged,
 }: {
   account: Doc<"accounts">;
+  initialOtherId?: string;
   onClose: () => void;
   onMerged: () => void;
 }) {
   useAmountsHidden();
   const data = useData(),
     merge = useMutation(api.workspace.mergeAccounts),
-    [targetId, setTargetId] = useState(""),
+    [otherId, setOtherId] = useState(initialOtherId ?? ""),
+    [confirmedSame, setConfirmedSame] = useState(false),
     [progress, setProgress] = useState(""),
     { busy, run } = useTask();
-  const targets = data.accounts
-    .filter((a) => a._id !== account._id && !a.closed)
-    .map((a) => ({ value: a._id, label: a.name, group: a.institution }));
-  const target = data.accounts.find((a) => a._id === targetId);
+  const accountActive = isAccountActiveConnection(account, data);
+  const candidates = data.accounts.filter(
+    (a) =>
+      a._id !== account._id &&
+      !a.closed &&
+      a.kind === account.kind &&
+      a.currency === account.currency,
+  );
+  const optionFor = (other: Doc<"accounts">) => {
+    const otherActive = isAccountActiveConnection(other, data);
+    const sameItemOrphan =
+      accountActive &&
+      otherActive &&
+      account.itemId &&
+      account.itemId === other.itemId &&
+      account.plaidAccountId !== other.plaidAccountId;
+    const disabled = accountActive && otherActive && !sameItemOrphan;
+    return {
+      value: other._id,
+      label: `${other.name}${other.mask ? ` · ••${other.mask}` : ""}`,
+      group: isLikelyDuplicate(account, other)
+        ? "Likely duplicate"
+        : "Other accounts",
+      disabled,
+      detail: disabled
+        ? "Still connected"
+        : other.institution !== "Manual"
+          ? other.institution
+          : "Manual account",
+    };
+  };
+  const likely = candidates.filter((a) => isLikelyDuplicate(account, a));
+  const rest = candidates.filter((a) => !isLikelyDuplicate(account, a));
+  const options = [...likely.map(optionFor), ...rest.map(optionFor)];
+  const other = candidates.find((a) => a._id === otherId);
+  const otherActive = other ? isAccountActiveConnection(other, data) : false;
+  // The connected account always survives. When both are on the same Item, the
+  // more recently synced account survives. When neither is connected, the
+  // opened account folds into the chosen destination.
+  const keep =
+    !other
+      ? null
+      : accountActive && !otherActive
+        ? account
+        : !accountActive && otherActive
+          ? other
+          : accountActive && otherActive
+            ? account.updatedAt >= other.updatedAt
+              ? account
+              : other
+            : other;
+  const remove = !other || !keep ? null : keep._id === account._id ? other : account;
+  const preview = useQuery(
+    api.workspace.previewAccountMerge,
+    keep && remove ? { sourceId: remove._id, targetId: keep._id } : "skip",
+  );
+  const needsAcknowledge =
+    !!preview && preview.eligible && !preview.sameInstitutionAndMask;
+  const canSubmit =
+    !!keep &&
+    !!remove &&
+    !!preview?.eligible &&
+    (!needsAcknowledge || confirmedSame) &&
+    !busy;
   async function submit() {
-    if (!target) return;
+    if (!keep || !remove) return;
     const done = await run(async () => {
       let moved = 0,
         matched = 0;
       for (;;) {
         const step = await merge({
-          sourceId: account._id,
-          targetId: target._id,
+          sourceId: remove._id,
+          targetId: keep._id,
         });
         moved += step.moved;
         matched += step.matched;
         setProgress(`Moved ${moved} records, combined ${matched} duplicates…`);
         if (step.done) break;
       }
-    }, `Merged into ${target.name}`);
+    }, `Merged into ${keep.name}`);
     if (done) onMerged();
   }
+  const statusTag = (row: Doc<"accounts">) => {
+    const info = accountConnection(row, data.institutions, data.bridgeConnections);
+    return info.label;
+  };
   return (
     <Modal
       open
-      onClose={busy ? () => {} : onClose}
-      title="Merge into another account"
-      description={`Move everything from ${account.name} into one account, then remove ${account.name}.`}
+      busy={busy}
+      onClose={onClose}
+      title="Merge duplicate accounts"
+      description="Combine history from two copies of the same account into one."
     >
       <div className="balance-import">
-        <p>
-          Transactions, balance history, recurring schedules, and saved reports
-          move to the account you choose. A transaction imported from a
-          spreadsheet that matches one already synced there (same amount, within
-          three days) adds its notes, tags, category, and receipts to the synced
-          transaction instead of staying as a duplicate.
-        </p>
-        <div className="account-notice">
-          The chosen account keeps its own current balance and any balance it
-          already has for a given day. This cannot be undone.
-        </div>
-        <Field label="Merge into">
+        <Field label="Other account">
           <Picker
-            label="Account to merge into"
-            value={targetId}
-            onChange={setTargetId}
-            options={targets}
+            label="Account to merge with"
+            value={otherId}
+            onChange={(value) => {
+              setOtherId(value);
+              setConfirmedSame(false);
+            }}
+            options={options}
             placeholder="Choose an account…"
             disabled={busy}
           />
         </Field>
+        {!candidates.length && (
+          <div className="account-notice">
+            No other open {account.kind} accounts are available to merge with.
+          </div>
+        )}
+        {keep && remove && (
+          <div className="merge-cards">
+            <div className="merge-card keep">
+              <span className="merge-card-tag">Keep</span>
+              <div>
+                <strong>
+                  {keep.name}
+                  {keep.mask ? ` · ••${keep.mask}` : ""}
+                </strong>
+                <small>
+                  {keep.institution} · {statusTag(keep)}
+                </small>
+              </div>
+              <strong className="amount">{money(keep.balanceCents)}</strong>
+            </div>
+            <div className="merge-card remove">
+              <span className="merge-card-tag">Remove</span>
+              <div>
+                <strong>
+                  {remove.name}
+                  {remove.mask ? ` · ••${remove.mask}` : ""}
+                </strong>
+                <small>
+                  {remove.institution} · {statusTag(remove)}
+                </small>
+              </div>
+              <strong className="amount">{money(remove.balanceCents)}</strong>
+            </div>
+          </div>
+        )}
+        {keep && remove && preview === undefined && (
+          <Loading text="Checking transactions and duplicates…" />
+        )}
+        {preview && !preview.eligible && (
+          <div className="institution-error" role="alert">
+            <AlertCircle size={16} />
+            <span>
+              {preview.blockReason}{" "}
+              <Link className="text-link" to="/settings/institutions" onClick={onClose}>
+                Open Institutions
+              </Link>
+            </span>
+          </div>
+        )}
+        {preview && preview.eligible && (
+          <>
+            <div className="account-notice merge-preview">
+              <strong>What will happen</strong>
+              <p>
+                {preview.transactionsToMove.toLocaleString()}
+                {preview.capped ? "+" : ""}{" "}
+                {preview.transactionsToMove === 1
+                  ? "transaction moves"
+                  : "transactions move"}
+                . {preview.duplicateTransactions.toLocaleString()}{" "}
+                {preview.duplicateTransactions === 1
+                  ? "duplicate is"
+                  : "duplicates are"}{" "}
+                combined.
+                {preview.pendingDropped > 0
+                  ? ` ${preview.pendingDropped} stale pending ${preview.pendingDropped === 1 ? "row is" : "rows are"} removed.`
+                  : ""}
+                {preview.netWorthImpactCents !== 0 && (
+                  <>
+                    {" "}
+                    Net worth changes by{" "}
+                    <span
+                      className="amount"
+                      style={{ whiteSpace: "nowrap" }}
+                    >
+                      {preview.netWorthImpactCents > 0 ? "+" : "−"}
+                      {money(Math.abs(preview.netWorthImpactCents))}
+                    </span>
+                    , removing the duplicate balance.
+                  </>
+                )}
+              </p>
+              {preview.holdingsConflict && (
+                <p>
+                  The kept account’s current investment positions stay; stale
+                  positions on the removed copy are discarded instead of doubled.
+                </p>
+              )}
+              <p>
+                This can’t be undone. Notes, tags, categories, and receipts are
+                kept.
+              </p>
+            </div>
+            {needsAcknowledge && (
+              <label className="settings-acknowledge">
+                <input
+                  type="checkbox"
+                  checked={confirmedSame}
+                  disabled={busy}
+                  onChange={(e) => setConfirmedSame(e.target.checked)}
+                />
+                These are the same account.
+              </label>
+            )}
+          </>
+        )}
         {progress && (
           <p role="status" className="muted">
             {progress}
@@ -850,11 +1200,11 @@ function MergeAccount({
           </Button>
           <Button
             tone="danger"
-            disabled={!target || busy}
+            disabled={!canSubmit}
             onClick={() => void submit()}
             icon={busy ? <Loader2 size={16} className="spin" /> : undefined}
           >
-            {busy ? "Merging…" : `Merge and remove ${account.name}`}
+            {busy ? "Merging…" : "Merge accounts"}
           </Button>
         </div>
       </div>
@@ -969,29 +1319,36 @@ function BalanceImport({
           {filename || "Choose CSV"}
         </Button>
         {rows.length > 0 && (
-          <>
-            <Field label={`${rows.length} balances ready to import`}>
-              <div className="balance-preview">
-                {rows.slice(0, 5).map((row, index) => (
-                  <div key={index}>
-                    <span>{row.date}</span>
-                    <strong>{money(row.balanceCents)}</strong>
-                  </div>
-                ))}
-              </div>
-            </Field>
-            <Button
-              tone="primary"
-              onClick={() => void submit()}
-              disabled={busy}
-              icon={
-                busy ? <Loader2 size={16} className="spin" /> : <CheckIcon />
-              }
-            >
-              {busy ? "Importing…" : `Import ${rows.length} balances`}
-            </Button>
-          </>
+          <Field label={`${rows.length} balances ready to import`}>
+            <div className="balance-preview">
+              {rows.slice(0, 5).map((row, index) => (
+                <div key={index}>
+                  <span>{row.date}</span>
+                  <strong>{money(row.balanceCents)}</strong>
+                </div>
+              ))}
+            </div>
+          </Field>
         )}
+        <div className="modal-actions">
+          <Button onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            tone="primary"
+            onClick={() => void submit()}
+            disabled={busy || !rows.length}
+            icon={
+              busy ? <Loader2 size={16} className="spin" /> : <CheckIcon />
+            }
+          >
+            {busy
+              ? "Importing…"
+              : rows.length
+                ? `Import ${rows.length} balances`
+                : "Import balances"}
+          </Button>
+        </div>
       </div>
     </Modal>
   );

@@ -26,6 +26,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const profile = useQuery(api.workspace.profileSlice, {}),
     accounts = useQuery(api.workspace.accountsSlice, {}),
     institutions = useQuery(api.workspace.institutionsSlice, {}),
+    bridgeConnections = useQuery(api.workspace.bridgeConnectionsSlice, {}),
     taxonomy = useQuery(api.workspace.taxonomySlice, {}),
     merchants = useQuery(api.workspace.merchantsSlice, {}),
     planning = useQuery(api.workspace.planningSlice, {});
@@ -34,6 +35,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       profile === undefined ||
       accounts === undefined ||
       institutions === undefined ||
+      bridgeConnections === undefined ||
       taxonomy === undefined ||
       merchants === undefined ||
       planning === undefined
@@ -45,8 +47,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
             merchants,
             ...planning,
             institutions,
+            bridgeConnections,
           },
-    [profile, accounts, institutions, taxonomy, merchants, planning],
+    [
+      profile,
+      accounts,
+      institutions,
+      bridgeConnections,
+      taxonomy,
+      merchants,
+      planning,
+    ],
   );
   // A whole-screen wait, so it sits centered like the auth check before it.
   if (data === undefined)

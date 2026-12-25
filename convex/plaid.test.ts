@@ -1357,4 +1357,122 @@ describe("connecting an imported manual account", () => {
         manual: true,
       });
   });
+  test("rotated Plaid account IDs and disconnect-then-reconnect keep the original account and deduplicate replayed transactions", async () => {
+    const { t, userId, itemId, sync, asUser } = await fixture();
+    const originalAccount = (
+      await t.run((ctx) => ctx.db.query("accounts").collect())
+    )[0];
+    // Seed a posted transaction with user notes on the original account.
+    await t.mutation(internal.plaidInternal.ingestTransactions, {
+      ...sync,
+      transactions: [
+        {
+          ...incoming,
+          transactionId: "tx-original",
+          pending: false,
+          date: "2026-09-09",
+        },
+      ],
+    });
+    const originalTx = (
+      await t.run((ctx) => ctx.db.query("transactions").collect())
+    )[0];
+    await asUser.mutation(api.transactions.update, {
+      id: originalTx._id,
+      patch: { notes: "Edited before reconnect", reviewed: true },
+    });
+    // Backdate updatedAt slightly so it precedes reconciledAt deterministically.
+    await t.run((ctx) =>
+      ctx.db.patch(originalTx._id, { updatedAt: Date.now() - 1000 }),
+    );
+    // 1. Update mode rotates the Plaid account_id on the SAME Item.
+    await t.mutation(internal.plaidInternal.updateAccounts, {
+      ...sync,
+      accounts: [
+        {
+          accountId: "sample-account-rotated",
+          name: "Sample checking",
+          mask: "0000",
+          kind: "cash",
+          subtype: "checking",
+          balanceCents: 510000,
+          currency: "USD",
+        },
+      ],
+    });
+    const afterRotate = await t.run((ctx) => ctx.db.query("accounts").collect());
+    expect(afterRotate).toHaveLength(1);
+    expect(afterRotate[0]).toMatchObject({
+      _id: originalAccount._id,
+      plaidAccountId: "sample-account-rotated",
+      balanceCents: 510000,
+    });
+    // Replayed transaction under a new Plaid transaction_id adopts the original row.
+    await t.mutation(internal.plaidInternal.ingestTransactions, {
+      ...sync,
+      transactions: [
+        {
+          ...incoming,
+          accountId: "sample-account-rotated",
+          transactionId: "tx-replayed-after-rotate",
+          pending: false,
+          date: "2026-09-09",
+        },
+      ],
+    });
+    const txsAfterRotate = await t.run((ctx) =>
+      ctx.db.query("transactions").collect(),
+    );
+    expect(txsAfterRotate).toHaveLength(1);
+    expect(txsAfterRotate[0]).toMatchObject({
+      _id: originalTx._id,
+      plaidTransactionId: "tx-replayed-after-rotate",
+      notes: "Edited before reconnect",
+      reviewed: true,
+    });
+    // 2. Disconnecting the old Item and adding a new Item at the same bank adopts the account too.
+    await t.mutation(internal.plaidInternal.disconnectStart, {
+      itemId,
+      userId,
+    });
+    const newItemId = await t.run((ctx) =>
+      ctx.db.insert("plaidItems", {
+        userId,
+        plaidItemId: "sample-item-2",
+        accessToken: "fictional-private-token-2",
+        institutionId: "sample-institution",
+        institution: "Sample Bank",
+        products: ["transactions"],
+        environment: "sandbox",
+        status: "connected",
+        syncVersion: 0,
+      }),
+    );
+    const lease2 = await t.mutation(internal.plaidInternal.acquire, {
+      itemId: newItemId,
+    });
+    await t.mutation(internal.plaidInternal.updateAccounts, {
+      itemId: newItemId,
+      version: lease2!.syncVersion,
+      accounts: [
+        {
+          accountId: "sample-account-new-item",
+          name: "Sample checking",
+          mask: "0000",
+          kind: "cash",
+          subtype: "checking",
+          balanceCents: 520000,
+          currency: "USD",
+        },
+      ],
+    });
+    const afterReadd = await t.run((ctx) => ctx.db.query("accounts").collect());
+    expect(afterReadd).toHaveLength(1);
+    expect(afterReadd[0]).toMatchObject({
+      _id: originalAccount._id,
+      itemId: newItemId,
+      plaidAccountId: "sample-account-new-item",
+      balanceCents: 520000,
+    });
+  });
 });

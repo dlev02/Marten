@@ -13,6 +13,7 @@ const merchantId = "sample-merchant" as Id<"merchants">;
 const data: Metadata = {
   profile: null,
   accounts: [],
+  bridgeConnections: [],
   groups: [
     { ...owner, _id: incomeGroup, name: "Income", kind: "income", order: 0 },
     {

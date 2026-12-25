@@ -49,6 +49,7 @@ import {
 import { PageHeader, AddAccountButton } from "../components/folio/PageHeader";
 import { Select } from "../components/folio/Select";
 import { CreditScoreWidget, InvestmentsWidget } from "./dashboard/widgets";
+import { ConnectionAttention } from "./accounts/ConnectionAttention";
 const widgetNames: Record<string, string> = {
   netWorth: "Net worth",
   transactions: "Recent transactions",
@@ -471,6 +472,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
         </Button>
         <AddAccountButton onClick={onAddAccount} />
       </PageHeader>
+      <ConnectionAttention compact />
       {!data.accounts.length && (
         <div className="welcome-banner">
           <div className="welcome-icon">

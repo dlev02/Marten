@@ -1056,3 +1056,56 @@ test("SimpleFIN keeps brokerage activity out of Transactions until the owner opt
     null,
   );
 });
+
+test("SimpleFIN credential replacement preserves existing account mappings, suggests rotated accounts, and records pre-lease auth failures", async () => {
+  const f = await fixture({ connected: true });
+  await f.asUser.action(api.simplefin.importAccounts, f.importArgs);
+  const original = (await f.t.run((ctx) => ctx.db.query("accounts").first()))!;
+  // Simulate a new setup token where checking kept its ID and card rotated.
+  f.remote.claims = 0;
+  const reconnected = await f.asUser.action(api.simplefin.connect, {
+    setupToken,
+  });
+  expect(
+    reconnected.preview?.accounts.find((a) => a.externalId === "acct-checking"),
+  ).toMatchObject({
+    alreadyImported: true,
+    martenAccountId: original._id,
+  });
+  // Now rotate checking's externalId and verify preview suggests the existing account.
+  f.remote.accounts[0].id = "acct-checking-v2";
+  const rotatedPreview = await f.asUser.action(api.simplefin.preview, {});
+  expect(
+    rotatedPreview.accounts.find((a) => a.externalId === "acct-checking-v2"),
+  ).toMatchObject({
+    alreadyImported: false,
+    suggestedAccountId: original._id,
+  });
+  // Mapping the rotated externalId onto the original account keeps one account and no duplicate txs.
+  await f.asUser.action(api.simplefin.importAccounts, {
+    fromDate: "2026-09-01",
+    accounts: [
+      {
+        externalAccountId: "acct-checking-v2",
+        targetAccountId: original._id,
+        kind: "cash",
+      },
+    ],
+  });
+  expect(await f.t.run((ctx) => ctx.db.query("accounts").collect())).toHaveLength(
+    1,
+  );
+  expect(
+    await f.t.run((ctx) => ctx.db.query("transactions").collect()),
+  ).toHaveLength(2);
+  // Pre-lease auth error persists status="error" and attention="reconnect".
+  f.fetcher.mockImplementationOnce(
+    async () => new Response("unauthorized", { status: 403 }),
+  );
+  await expect(f.asUser.action(api.simplefin.sync, {})).rejects.toThrow();
+  const status = await f.asUser.query(api.simplefin.status, {});
+  expect(status.connection).toMatchObject({
+    status: "error",
+    attention: "reconnect",
+  });
+});

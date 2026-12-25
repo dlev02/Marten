@@ -248,3 +248,99 @@ export async function findMatchingTransaction(
 export function unionTags(current: Id<"tags">[], added: Id<"tags">[]) {
   return [...current, ...added.filter((id) => !current.includes(id))];
 }
+
+function descriptorTokens(value: string) {
+  return normalize(value)
+    .split(" ")
+    .filter((token) => token.length >= 2);
+}
+
+/**
+ * Returns true when two bank/statement descriptions strongly refer to the same
+ * merchant/purchase (exact normalized match, containment of a 4+ char core,
+ * or shared leading/distinctive tokens). Used only for reconnect/merge
+ * deduplication so two unrelated same-price purchases never collapse together.
+ */
+export function descriptionsMatch(a: string, b: string): boolean {
+  const na = normalize(a);
+  const nb = normalize(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na)))
+    return true;
+  const ta = descriptorTokens(a);
+  const tb = new Set(descriptorTokens(b));
+  if (!ta.length || !tb.size) return false;
+  const shared = ta.filter((token) => tb.has(token));
+  if (!shared.length) return false;
+  // Require strong overlap: either the first meaningful word matches or at least
+  // half of the shorter description's tokens match.
+  return (
+    shared[0] === ta[0] &&
+    shared.length >= Math.min(2, Math.min(ta.length, tb.size))
+  );
+}
+
+/**
+ * Stricter 1-to-1 bank-duplicate matcher used ONLY during account reconnect
+ * overlap and duplicate-account merges. Requires exact signed amount, date
+ * within MATCH_WINDOW_DAYS, AND matching description or merchant name.
+ * Rejects ambiguous ties so two identical same-day coffees both survive.
+ */
+export async function findBankDuplicateTransaction(
+  ctx: UserRead,
+  target: {
+    accountId: Id<"accounts">;
+    date: string;
+    amountCents: number;
+    originalName: string;
+    merchantName?: string;
+  },
+  accept: (transaction: Doc<"transactions">) => boolean,
+) {
+  const from = shiftDate(target.date, -MATCH_WINDOW_DAYS),
+    to = shiftDate(target.date, MATCH_WINDOW_DAYS);
+  const nearby = await ctx.db
+    .query("transactions")
+    .withIndex("by_userId_and_accountId_and_date", (q) =>
+      q
+        .eq("userId", ctx.userId)
+        .eq("accountId", target.accountId)
+        .gte("date", from)
+        .lte("date", to),
+    )
+    .take(500);
+  if (nearby.length === 500) return null;
+  const wantedDesc = normalize(target.originalName);
+  const wantedMerchant = normalize(target.merchantName ?? "");
+  let best: { row: Doc<"transactions">; score: number } | null = null;
+  let tied = false;
+  for (const row of nearby) {
+    if (
+      row.importMatchDisabled ||
+      row.removedFromBank ||
+      row.amountCents !== target.amountCents ||
+      !accept(row)
+    )
+      continue;
+    const rowDesc = normalize(row.originalName);
+    const exactDesc = !!wantedDesc && rowDesc === wantedDesc;
+    const strongDesc =
+      exactDesc ||
+      descriptionsMatch(target.originalName, row.originalName) ||
+      (!!wantedMerchant &&
+        (descriptionsMatch(wantedMerchant, row.originalName) ||
+          row.searchText.includes(wantedMerchant)));
+    if (!strongDesc) continue;
+    const distance = Math.abs(
+      (Date.parse(row.date) - Date.parse(target.date)) / 86400000,
+    );
+    // Exact description + exact date wins cleanly; exact date ties remain ambiguous.
+    const score = distance * 4 + (exactDesc ? 0 : 1);
+    if (!best || score < best.score) {
+      best = { row, score };
+      tied = false;
+    } else if (score === best.score) tied = true;
+  }
+  return tied ? null : (best?.row ?? null);
+}

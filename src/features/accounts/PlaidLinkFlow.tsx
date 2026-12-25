@@ -121,7 +121,7 @@ export function PlaidLinkFlow() {
       clear(flow.returnTo);
       try {
         if (flow.kind === "update" && flow.itemId) {
-          await sync({ itemId: flow.itemId as Id<"plaidItems"> });
+          await sync({ itemId: flow.itemId as Id<"plaidItems">, force: true });
           toast("Connection updated. Your accounts are syncing.");
         } else {
           if (!publicToken)

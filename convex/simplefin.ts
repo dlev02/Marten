@@ -1,14 +1,17 @@
 import {
   bankProvider,
+  connectionAttention,
   providerName,
   type BankProvider,
 } from "./lib/bankProviders";
 import {
   lunchflowAccounts,
+  lunchflowAttention,
   lunchflowError,
   lunchflowKey,
   LUNCHFLOW_NOTICE,
 } from "./lib/lunchflowApi";
+import { suggestExistingAccount } from "./lib/importedAccounts";
 import { ConvexError, v, type Infer } from "convex/values";
 import { env, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -33,6 +36,7 @@ import {
   previewSimplefinAccount,
   shiftDate,
   simplefinAccounts,
+  simplefinAttention,
   simplefinError,
   simplefinSelection,
   type ParsedAccount,
@@ -55,6 +59,7 @@ const safeConnection = v.object({
   ),
   syncedAt: v.optional(v.number()),
   error: v.optional(v.string()),
+  attention: v.optional(connectionAttention),
   warning: v.optional(v.string()),
   providerErrors: v.array(v.string()),
   fromDate: v.optional(v.string()),
@@ -106,6 +111,7 @@ export const status = userQuery({
             status: connection.status,
             syncedAt: connection.syncedAt,
             error: connection.error,
+            attention: connection.attention,
             warning: connection.warning,
             providerErrors: connection.providerErrors ?? [],
             fromDate: connection.fromDate,
@@ -131,6 +137,7 @@ const previewAccount = v.object({
   unsupportedReason: v.optional(v.string()),
   alreadyImported: v.boolean(),
   martenAccountId: v.optional(v.id("accounts")),
+  suggestedAccountId: v.optional(v.id("accounts")),
 });
 
 const previewResult = v.object({
@@ -162,9 +169,16 @@ async function importContext(
     ),
   };
 }
+type PreviewContext = {
+  connectionId: Id<"simplefinConnections"> | null;
+  connectionAccounts: Doc<"accounts">[];
+  ownedAccounts: Doc<"accounts">[];
+  disconnectedItemIds: string[];
+  disconnectedBridgeIds: string[];
+};
 async function fetchPreview(
   accessUrl: string,
-  existing: Doc<"accounts">[],
+  previewCtx: PreviewContext,
   provider: BankProvider = "simplefin",
 ): Promise<PreviewResult> {
   const set =
@@ -173,18 +187,38 @@ async function fetchPreview(
       : parseAccountSet(
           await simplefinAccounts(accessUrl, { balancesOnly: true }),
         );
+  const incomingList = set.accounts.map((row) => {
+    const incoming = previewSimplefinAccount(row);
+    return {
+      ...incoming,
+      accountId: incoming.externalId,
+    };
+  });
+  const disconnectedItemIds = new Set(previewCtx.disconnectedItemIds);
+  const disconnectedBridgeIds = new Set(previewCtx.disconnectedBridgeIds);
   return {
-    accounts: set.accounts.map((row) => {
-      const incoming = previewSimplefinAccount(row);
-      const mapped = existing.find(
+    accounts: incomingList.map((incoming) => {
+      const mapped = previewCtx.connectionAccounts.find(
         (account) => account.simplefinAccountId === incoming.externalId,
       );
+      const suggested = mapped
+        ? null
+        : suggestExistingAccount({
+            ownedAccounts: previewCtx.ownedAccounts,
+            incoming,
+            incomingAccounts: incomingList,
+            connectionId: previewCtx.connectionId ?? undefined,
+            disconnectedItemIds,
+            disconnectedBridgeIds,
+          });
+      const { accountId: _ignored, ...rest } = incoming;
       return {
-        ...incoming,
-        // Keep the kind the user already chose for an imported account.
-        kind: mapped?.kind ?? incoming.kind,
+        ...rest,
+        // Keep the kind the user already chose for an imported or matched account.
+        kind: mapped?.kind ?? suggested?.kind ?? incoming.kind,
         alreadyImported: !!mapped,
         ...(mapped ? { martenAccountId: mapped._id } : {}),
+        ...(suggested ? { suggestedAccountId: suggested._id } : {}),
       };
     }),
     providerErrors: set.errors,
@@ -211,6 +245,10 @@ export const connect = userAction({
     await ctx.runMutation(internal.simplefinInternal.reserveConnect, {
       userId: ctx.userId,
     });
+    const previewCtx: PreviewContext = await ctx.runQuery(
+      internal.simplefinInternal.previewContext,
+      { userId: ctx.userId, provider },
+    );
     let accessUrl: string;
     let validatedPreview: PreviewResult | undefined;
     try {
@@ -220,7 +258,7 @@ export const connect = userAction({
           : await claimAccessUrl(decodeSetupToken(setupToken));
       // Validate reusable Lunch Flow keys before replacing a working credential.
       if (provider === "lunchflow")
-        validatedPreview = await fetchPreview(accessUrl, [], provider);
+        validatedPreview = await fetchPreview(accessUrl, previewCtx, provider);
     } catch (error) {
       throw new ConvexError(
         provider === "lunchflow"
@@ -243,7 +281,12 @@ export const connect = userAction({
     );
     try {
       const preview =
-        validatedPreview ?? (await fetchPreview(accessUrl, [], provider));
+        validatedPreview ??
+        (await fetchPreview(
+          accessUrl,
+          { ...previewCtx, connectionId },
+          provider,
+        ));
       if (preview.providerErrors.length)
         await ctx.runMutation(internal.simplefinInternal.note, {
           connectionId,
@@ -255,9 +298,14 @@ export const connect = userAction({
         provider === "lunchflow"
           ? lunchflowError(error)
           : simplefinError(error);
+      const attention =
+        provider === "lunchflow"
+          ? lunchflowAttention(error)
+          : simplefinAttention(error);
       await ctx.runMutation(internal.simplefinInternal.note, {
         connectionId,
         error: warning,
+        attention,
       });
       return { host, preview: null, warning };
     }
@@ -271,9 +319,15 @@ export const preview = userAction({
       userId: ctx.userId,
       operation: "bankPreview",
     });
-    const { accessUrl, accounts } = await importContext(ctx, provider);
+    const [{ accessUrl }, previewCtx] = await Promise.all([
+      importContext(ctx, provider),
+      ctx.runQuery(internal.simplefinInternal.previewContext, {
+        userId: ctx.userId,
+        provider,
+      }),
+    ]);
     try {
-      return await fetchPreview(accessUrl, accounts, provider);
+      return await fetchPreview(accessUrl, previewCtx, provider);
     } catch (error) {
       throw new ConvexError(
         provider === "lunchflow"
@@ -324,13 +378,12 @@ async function fetchRange(
         merged.set(account.id, account);
         continue;
       }
-      const seen = new Set(previous.transactions.map((row) => row.id));
+      const byId = new Map(previous.transactions.map((row) => [row.id, row]));
+      // Prefer the later window's copy when an overlapping window returns an updated row.
+      for (const row of account.transactions) byId.set(row.id, row);
       merged.set(account.id, {
         ...account,
-        transactions: [
-          ...previous.transactions,
-          ...account.transactions.filter((row) => !seen.has(row.id)),
-        ],
+        transactions: [...byId.values()],
       });
     }
   }
@@ -381,23 +434,23 @@ async function runImport(
     throw new ConvexError(
       "Choose an import start date between January 1, 2000 and today.",
     );
-  // Repeat imports re-read a short overlap; the user's start date is the floor.
+  // Repeat imports re-read a short overlap; use the earliest eligible floor
+  // so adding a newer account never silences corrections on older accounts.
   const accountFrom = (selection: SimplefinSelection) =>
     requestedFrom ??
     existing.find(
       (account) => account.simplefinAccountId === selection.externalAccountId,
     )?.simplefinImportFromDate ??
     toDate;
-  const windowFrom = args
-    ? requestedFrom!
-    : [
-        shiftDate(connection.toDate ?? toDate, -OVERLAP_DAYS),
-        ...selections.map(accountFrom),
-      ].reduce((max, value) => (value > max ? value : max));
-  const floor = selections
+  const earliestFloor = selections
     .map(accountFrom)
     .reduce((min, value) => (value < min ? value : min));
-  const fetchFrom = windowFrom < floor ? floor : windowFrom;
+  const overlapStart = shiftDate(connection.toDate ?? toDate, -OVERLAP_DAYS);
+  const fetchFrom = args
+    ? requestedFrom!
+    : overlapStart < earliestFloor
+      ? earliestFloor
+      : overlapStart;
   let lease:
     | { connectionId: Id<"simplefinConnections">; version: number }
     | undefined;
@@ -552,10 +605,22 @@ async function runImport(
   } catch (error) {
     const message =
       provider === "lunchflow" ? lunchflowError(error) : simplefinError(error);
+    const attention =
+      provider === "lunchflow"
+        ? lunchflowAttention(error)
+        : simplefinAttention(error);
     if (lease)
       await ctx.runMutation(internal.simplefinInternal.fail, {
         ...lease,
         error: message,
+        attention,
+      });
+    else
+      await ctx.runMutation(internal.simplefinInternal.note, {
+        connectionId: connection._id,
+        expectedVersion: connection.syncVersion,
+        error: message,
+        attention,
       });
     throw new ConvexError(message);
   }

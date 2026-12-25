@@ -7,12 +7,17 @@ import { date as validateDate } from "./lib/access";
 import { syncInvestments } from "./lib/investmentSync";
 import { credentialKeyBytes } from "./lib/credentialCrypto";
 import {
+  connectionAttention,
+  type ConnectionAttention,
+} from "./lib/bankProviders";
+import {
   configuration,
   environment,
   linkMode,
   plaidRequest,
   publicRequest,
   PlaidFailure,
+  errorAttention,
   safeError,
   normalizeAccount,
   normalizeTransaction,
@@ -35,6 +40,7 @@ const safeItem = v.object({
     v.literal("disconnected"),
   ),
   error: v.optional(v.string()),
+  attention: v.optional(connectionAttention),
   syncedAt: v.optional(v.number()),
   products: v.array(v.string()),
 });
@@ -80,11 +86,20 @@ export const status = userQuery({
       verificationPending,
       restricted,
       items: items.map(
-        ({ _id, institution, status, error, syncedAt, products }) => ({
+        ({
           _id,
           institution,
           status,
           error,
+          attention,
+          syncedAt,
+          products,
+        }) => ({
+          _id,
+          institution,
+          status,
+          error,
+          attention,
           syncedAt,
           products,
         }),
@@ -258,7 +273,7 @@ export const exchangePublicToken = userAction({
   },
 });
 export const sync = userAction({
-  args: { itemId: v.id("plaidItems") },
+  args: { itemId: v.id("plaidItems"), force: v.optional(v.boolean()) },
   returns: v.null(),
   handler: async (ctx, args) => {
     await ctx.runMutation(internal.providerSecurity.reserve, {
@@ -271,6 +286,11 @@ export const sync = userAction({
     );
     if (!item || item.status === "disconnected")
       throw new ConvexError("Reconnect this bank before syncing.");
+    if (args.force)
+      await ctx.runMutation(internal.plaidInternal.prepareReconnectSync, {
+        itemId: item._id,
+        userId: ctx.userId,
+      });
     await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {
       itemId: item._id,
     });
@@ -399,6 +419,7 @@ async function runSync(
     }>("/accounts/get", { access_token: item.accessToken }, item.environment);
     const products = productSet(result.item);
     let warning: string | undefined;
+    let warningAttention: ConnectionAttention | undefined;
     // USD-only is explicit: reject an unsupported connection instead of adding unlike currencies.
     const accounts: BankAccount[] = result.accounts.map(normalizeAccount);
     const hasDebt = accounts.some(
@@ -437,6 +458,8 @@ async function runSync(
         }
       } catch (error) {
         warning = `Balances are available. Statement details could not update. ${error instanceof PlaidFailure ? error.message : safeError("UNKNOWN")}`;
+        warningAttention =
+          error instanceof PlaidFailure ? errorAttention(error.code) : "wait";
       }
     }
     await ctx.runMutation(internal.plaidInternal.updateAccounts, {
@@ -486,6 +509,14 @@ async function runSync(
           error: message,
         });
         warning = [warning, message].filter(Boolean).join(" ");
+        const nextAttention: ConnectionAttention =
+          error instanceof PlaidFailure
+            ? errorAttention(error.code)
+            : message.includes("Reconnect")
+              ? "reconnect"
+              : "wait";
+        if (nextAttention === "reconnect" || !warningAttention)
+          warningAttention = nextAttention;
       }
     }
     // Only publish the new cursor after all account and transaction writes have succeeded.
@@ -494,7 +525,7 @@ async function runSync(
       version,
       products,
       ...(updates ? { cursor: updates.cursor } : {}),
-      ...(warning ? { warning } : {}),
+      ...(warning ? { warning, attention: warningAttention ?? "wait" } : {}),
     });
   } catch (error) {
     await ctx.runMutation(internal.plaidInternal.fail, {
@@ -506,6 +537,8 @@ async function runSync(
           : error instanceof ConvexError && typeof error.data === "string"
             ? error.data
             : safeError("UNKNOWN"),
+      attention:
+        error instanceof PlaidFailure ? errorAttention(error.code) : "wait",
     });
   }
   return null;

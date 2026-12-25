@@ -1,5 +1,6 @@
 import {
   bankProvider,
+  connectionAttention,
   providerName,
   type BankProvider,
 } from "./lib/bankProviders";
@@ -22,6 +23,7 @@ import { providerRateLimiter } from "./lib/providerLimits";
 import {
   applyRules,
   changeMerchantCount,
+  findBankDuplicateTransaction,
   refreshSearch,
   type TransactionFields,
   findMatchingTransaction,
@@ -137,6 +139,50 @@ export const context = internalQuery({
     };
   },
 });
+/** Context for previewing incoming bridge accounts against existing Marten accounts. */
+export const previewContext = internalQuery({
+  args: { userId: v.id("users"), provider: v.optional(bankProvider) },
+  returns: v.object({
+    connectionId: v.union(v.id("simplefinConnections"), v.null()),
+    connectionAccounts: v.array(schema.doc("accounts")),
+    ownedAccounts: v.array(schema.doc("accounts")),
+    disconnectedItemIds: v.array(v.string()),
+    disconnectedBridgeIds: v.array(v.string()),
+  }),
+  handler: async (ctx, { userId, provider }) => {
+    await requirePersonalWorkspace(ctx, userId);
+    const [connection, ownedAccounts, plaidItems, bridges] = await Promise.all([
+      savedConnection(ctx, userId, provider),
+      ctx.db
+        .query("accounts")
+        .withIndex("by_userId", (q) => q.eq("userId", userId))
+        .take(201),
+      ctx.db
+        .query("plaidItems")
+        .withIndex("by_userId", (q) => q.eq("userId", userId))
+        .take(101),
+      ctx.db
+        .query("simplefinConnections")
+        .withIndex("by_userId", (q) => q.eq("userId", userId))
+        .take(10),
+    ]);
+    return {
+      connectionId: connection?._id ?? null,
+      connectionAccounts: connection
+        ? ownedAccounts.filter(
+            (row) => row.simplefinConnectionId === connection._id,
+          )
+        : [],
+      ownedAccounts,
+      disconnectedItemIds: plaidItems
+        .filter((row) => row.status === "disconnected")
+        .map((row) => row._id),
+      disconnectedBridgeIds: bridges
+        .filter((row) => row.status === "disconnected")
+        .map((row) => row._id),
+    };
+  },
+});
 /** Reserves one connect attempt before a token is claimed. */
 export const reserveConnect = internalMutation({
   args: { userId: v.id("users"), provider: v.optional(bankProvider) },
@@ -175,6 +221,7 @@ export const store = internalMutation({
         syncVersion: existing.syncVersion + 1,
         syncLease: undefined,
         error: undefined,
+        attention: undefined,
         updatedAt: now,
       });
       return existing._id;
@@ -195,15 +242,31 @@ export const store = internalMutation({
 export const note = internalMutation({
   args: {
     connectionId: v.id("simplefinConnections"),
+    expectedVersion: v.optional(v.number()),
     error: v.optional(v.string()),
+    attention: v.optional(connectionAttention),
     providerErrors: v.optional(v.array(v.string())),
   },
   returns: v.null(),
-  handler: async (ctx, { connectionId, error, providerErrors }) => {
+  handler: async (
+    ctx,
+    { connectionId, expectedVersion, error, attention, providerErrors },
+  ) => {
     const connection = await ctx.db.get(connectionId);
     if (!connection || connection.status === "disconnected") return null;
+    if (
+      expectedVersion !== undefined &&
+      connection.syncVersion !== expectedVersion
+    )
+      return null;
     await ctx.db.patch(connectionId, {
-      ...(error !== undefined ? { error, status: "error" as const } : {}),
+      ...(error !== undefined
+        ? {
+            error,
+            status: "error" as const,
+            attention: attention ?? "wait",
+          }
+        : {}),
       ...(providerErrors ? { providerErrors } : {}),
       updatedAt: Date.now(),
     });
@@ -292,6 +355,7 @@ export const begin = internalMutation({
         .take(201)
     ).length;
     const today = new Date().toISOString().slice(0, 10);
+    const incomingIds = new Set(args.accounts.map((row) => row.account.externalId));
     for (const { selection, account: incoming, fromDate } of args.accounts) {
       if (
         selection.externalAccountId !== incoming.externalId ||
@@ -326,15 +390,20 @@ export const begin = internalMutation({
         throw new ConvexError(
           "Map each bank account to a different Marten account.",
         );
+      let remapped = false;
       if (target) {
         selectedTargets.add(target._id);
         if (
           target.simplefinConnectionId &&
           target.simplefinConnectionId !== connectionId
-        )
-          throw new ConvexError(
-            "Remove the previous bank connection before mapping this account to another provider. Your saved history will stay.",
-          );
+        ) {
+          const otherBridge = await ctx.db.get(target.simplefinConnectionId);
+          if (otherBridge && otherBridge.status !== "disconnected")
+            throw new ConvexError(
+              "Remove the previous bank connection before mapping this account to another provider. Your saved history will stay.",
+            );
+          remapped = true;
+        }
         if (target.closed)
           throw new ConvexError(
             "Reopen this Marten account before importing into it.",
@@ -351,23 +420,33 @@ export const begin = internalMutation({
         if (
           target.simplefinAccountId &&
           target.simplefinAccountId !== incoming.externalId
-        )
-          throw new ConvexError(
-            "This Marten account is mapped to a different bank account.",
-          );
-        if (!target.simplefinAccountId) {
-          // Existing history from another source must end before the new import begins.
-          const latest = await ctx.db
-            .query("transactions")
-            .withIndex("by_userId_and_accountId_and_date", (q) =>
-              q.eq("userId", args.userId).eq("accountId", target._id),
-            )
-            .order("desc")
-            .first();
-          if (latest && latest.date >= fromDate)
+        ) {
+          // Allow remapping a rotated externalId onto its existing account as
+          // long as the old ID isn't also being imported in this same batch.
+          if (incomingIds.has(target.simplefinAccountId))
             throw new ConvexError(
-              `Start the bank import after ${latest.date} for ${target.name}. This keeps its existing history from being counted twice.`,
+              "This Marten account is mapped to a different bank account.",
             );
+          remapped = true;
+        }
+        if (!target.simplefinAccountId && !remapped) {
+          // Existing manual/Plaid history: allow adopting disconnected Plaid or
+          // previously-synced accounts with duplicate-transaction reconciliation.
+          if (plaid?.status === "disconnected") {
+            remapped = true;
+          } else {
+            const latest = await ctx.db
+              .query("transactions")
+              .withIndex("by_userId_and_accountId_and_date", (q) =>
+                q.eq("userId", args.userId).eq("accountId", target._id),
+              )
+              .order("desc")
+              .first();
+            if (latest && latest.date >= fromDate)
+              throw new ConvexError(
+                `Start the bank import after ${latest.date} for ${target.name}. This keeps its existing history from being counted twice.`,
+              );
+          }
         }
       }
       const data = {
@@ -385,6 +464,7 @@ export const begin = internalMutation({
             ? target.simplefinImportFromDate
             : fromDate,
         simplefinUpdatedAt: incoming.lastUpdated,
+        ...(remapped ? { reconciledAt: Date.now() } : {}),
         itemId: undefined,
         plaidAccountId: undefined,
         manual: false,
@@ -676,6 +756,56 @@ export const ingest = internalMutation({
         updated++;
         continue;
       }
+      // After remapping a rotated account ID or switching providers, adopt
+      // matching prior posted transactions instead of duplicating them.
+      const reconnectedRow = account.reconciledAt
+        ? await findBankDuplicateTransaction(
+            userCtx,
+            {
+              accountId: account._id,
+              date: incoming.date,
+              amountCents: incoming.amountCents,
+              originalName: incoming.name,
+              merchantName: incoming.merchant,
+            },
+            (row) =>
+              !row.pending &&
+              row.simplefinTransactionId !== incoming.externalId &&
+              (row.source !== (connection.provider ?? "simplefin") ||
+                row.updatedAt < account.reconciledAt!),
+          )
+        : null;
+      const writeTimestamp = account.reconciledAt
+        ? Math.max(Date.now(), account.reconciledAt + 1)
+        : Date.now();
+      if (reconnectedRow) {
+        const fields: TransactionFields = {
+          accountId: reconnectedRow.accountId,
+          merchantId: reconnectedRow.merchantId,
+          categoryId: reconnectedRow.categoryId,
+          date: reconnectedRow.editedFields.includes("date")
+            ? reconnectedRow.date
+            : incoming.date,
+          amountCents: reconnectedRow.amountCents,
+          originalName: incoming.name,
+          notes: reconnectedRow.notes,
+          tagIds: reconnectedRow.tagIds,
+          reviewed: reconnectedRow.reviewed,
+          hidden: reconnectedRow.hidden,
+          pending: false,
+          splits: reconnectedRow.splits,
+        };
+        await ctx.db.patch(reconnectedRow._id, {
+          ...fields,
+          source: connection.provider ?? "simplefin",
+          simplefinTransactionId: incoming.externalId,
+          removedFromBank: false,
+          updatedAt: writeTimestamp,
+          searchText: await refreshSearch(userCtx, fields),
+        });
+        updated++;
+        continue;
+      }
       const normalizedName = normalize(incoming.merchant);
       // Resolves renamed and merged merchants through their old names too.
       let merchant = await findMerchantByName(
@@ -718,7 +848,7 @@ export const ingest = internalMutation({
         source: connection.provider ?? "simplefin",
         simplefinTransactionId: incoming.externalId,
         editedFields: [],
-        updatedAt: Date.now(),
+        updatedAt: writeTimestamp,
         searchText: await refreshSearch(userCtx, fields),
       });
       await changeMerchantCount(ctx, null, fields.merchantId);
@@ -854,13 +984,18 @@ export const finish = internalMutation({
       warning: args.warning,
       providerErrors: args.providerErrors,
       error: undefined,
+      attention: undefined,
       updatedAt: Date.now(),
     });
     return null;
   },
 });
 export const fail = internalMutation({
-  args: { ...fenceArgs, error: v.string() },
+  args: {
+    ...fenceArgs,
+    error: v.string(),
+    attention: v.optional(connectionAttention),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const connection = await ctx.db.get(args.connectionId);
@@ -873,6 +1008,7 @@ export const fail = internalMutation({
         status: "error",
         syncLease: undefined,
         error: args.error,
+        attention: args.attention ?? "wait",
         updatedAt: Date.now(),
       });
     return null;

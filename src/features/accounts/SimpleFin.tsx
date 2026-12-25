@@ -280,7 +280,7 @@ export function SimpleFinImport({
         account.externalId,
         {
           selected: false,
-          target: account.martenAccountId ?? "new",
+          target: account.martenAccountId ?? account.suggestedAccountId ?? "new",
           kind: account.kind,
         },
       ]),
@@ -439,6 +439,9 @@ export function SimpleFinImport({
                 <div className="simplefin-account-list">
                   {loaded.accounts.map((account) => {
                     const choice = choices[account.externalId];
+                    const incomingIds = new Set(
+                      loaded.accounts.map((row) => row.externalId),
+                    );
                     const eligible = data.accounts.filter(
                       (row) =>
                         !row.closed &&
@@ -451,7 +454,8 @@ export function SimpleFinImport({
                         (!row.simplefinAccountId ||
                           (row.simplefinConnectionId ===
                             status.connection?._id &&
-                            row.simplefinAccountId === account.externalId)),
+                            (row.simplefinAccountId === account.externalId ||
+                              !incomingIds.has(row.simplefinAccountId)))),
                     );
                     const debt =
                       choice.kind === "credit" || choice.kind === "loan";
@@ -480,7 +484,12 @@ export function SimpleFinImport({
                           <span>
                             <strong>
                               {account.name}
-                              {account.alreadyImported && " · imported"}
+                              {account.alreadyImported
+                                ? " · imported"
+                                : account.suggestedAccountId &&
+                                    choice.target === account.suggestedAccountId
+                                  ? " · matched existing"
+                                  : ""}
                             </strong>
                             <small>
                               {account.institution}
@@ -680,6 +689,7 @@ export function SimpleFinConnection({
     : [];
   return (
     <div id={provider} tabIndex={-1} className="simplefin-section">
+      <div id={`connection-${provider}`} tabIndex={-1} />
       {connection && (
         <Panel className="institution-card">
           <div className="institution-card-top">
