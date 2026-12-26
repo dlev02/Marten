@@ -214,6 +214,7 @@ export async function seedSample(
                 : 3
         ];
       await ctx.db.insert("transactions", {
+        referenceCommit: ctx.db.vars.commitTs,
         userId: ctx.userId,
         accountId,
         merchantId,
@@ -235,6 +236,7 @@ export async function seedSample(
       counts.set(merchantId, (counts.get(merchantId) ?? 0) + 1);
       if (mi === 19 || mi === 20) {
         await ctx.db.insert("transactions", {
+          referenceCommit: ctx.db.vars.commitTs,
           userId: ctx.userId,
           accountId: accountIds[mi === 19 ? 1 : 2],
           merchantId,

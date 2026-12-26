@@ -255,14 +255,40 @@ describe("audited agent bugs", () => {
     expect(first.done).toBe(false);
     expect(first.next).toContain("cursor");
     expect(await f.t.run((ctx) => ctx.db.get(sourceId))).not.toBeNull();
-    const second = await f.call("merge_categories", {
-      sourceId,
-      targetId: alice.groceriesId,
-      cursor: first.cursor,
-    });
-    expect(second).toMatchObject({ done: true, cursor: null });
-    // Every source row plus the split draft, across both calls.
-    expect(first.updatedTransactions + second.updatedTransactions).toBe(2301);
+    // A late bank import with an invalidated split falls behind the date cursor.
+    const late = await f.t.run((ctx) =>
+      ctx.db.insert("transactions", {
+        ...alice.base,
+        date: daysAgo(4000),
+        splitDraft: [
+          { categoryId: sourceId, amountCents: 600 },
+          { categoryId: alice.groceriesId, amountCents: 400 },
+        ],
+      }),
+    );
+    const resume = (cursor: string) =>
+      f.call("merge_categories", {
+        sourceId,
+        targetId: alice.groceriesId,
+        cursor,
+      });
+    const second = await resume(first.cursor);
+    expect(second).toMatchObject({ done: false, cursor: "" });
+    expect(await f.t.run((ctx) => ctx.db.get(sourceId))).not.toBeNull();
+    expect(
+      (await f.t.run((ctx) => ctx.db.get(late)))?.splitDraft?.[0].categoryId,
+    ).toBe(sourceId);
+    let updated = first.updatedTransactions + second.updatedTransactions;
+    let step = second;
+    for (let i = 0; i < 4 && !step.done; i++) {
+      step = await resume(step.cursor);
+      updated += step.updatedTransactions;
+    }
+    expect(step).toMatchObject({ done: true, cursor: null });
+    expect(updated).toBe(2302);
+    expect(
+      (await f.t.run((ctx) => ctx.db.get(late)))?.splitDraft?.[0].categoryId,
+    ).toBe(alice.groceriesId);
     expect(await f.t.run((ctx) => ctx.db.get(sourceId))).toBeNull();
     const draft = (await f.t.run((ctx) => ctx.db.get(drafted)))!.splitDraft!;
     expect(draft.map((line) => line.categoryId)).toEqual([

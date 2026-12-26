@@ -476,6 +476,98 @@ test("transaction creation caches verified reads without skipping input or rule 
   await expect(f.create()).rejects.toThrow("unavailable");
 });
 
+test("tag deletion catches backdated inserts and edits during verification", async () => {
+  const f = await fixture();
+  const first = await f.create();
+  await f.t.run(async (ctx) => {
+    for (let i = 0; i < 100; i++)
+      await ctx.db.insert("transactions", {
+        ...f.fields,
+        userId: f.userId,
+        source: "manual",
+        editedFields: [],
+        searchText: "",
+        updatedAt: 0,
+        referenceCommit: ctx.db.vars.commitTs,
+      });
+  });
+  const rule = await f.alice.mutation(api.settings.saveRule, {
+    name: "Apply tags",
+    enabled: true,
+    order: 0,
+    match: "all",
+    conditions: [
+      { field: "statement", operator: "contains", value: "FICTIONAL" },
+    ],
+    actions: { tagIds: [f.tagA, f.tagB] },
+  });
+  const remove = (cursor: string | null) =>
+    f.alice.mutation(api.settings.deleteTag, { id: f.tagA, cursor });
+  const page = await remove(null);
+  expect(page.done).toBe(false);
+  const late = await f.create({ date: "2025-01-01" });
+  const restart = await remove(page.cursor);
+  expect(restart).toEqual({ done: false, cursor: "" });
+  expect(await f.t.run((ctx) => ctx.db.get(f.tagA))).not.toBeNull();
+  expect((await f.t.run((ctx) => ctx.db.get(late)))?.tagIds).toEqual([
+    f.tagA,
+    f.tagB,
+  ]);
+  expect((await f.t.run((ctx) => ctx.db.get(rule)))?.actions.tagIds).toEqual([
+    f.tagB,
+  ]);
+
+  const verify = await remove(restart.cursor);
+  expect(verify.done).toBe(false);
+  await f.alice.mutation(api.transactions.update, {
+    id: first,
+    patch: { tagIds: [f.tagA, f.tagB] },
+  });
+  expect((await remove(verify.cursor)).done).toBe(true);
+  expect(await f.t.run((ctx) => ctx.db.get(f.tagA))).toBeNull();
+  for (const id of [first, late])
+    expect((await f.t.run((ctx) => ctx.db.get(id)))?.tagIds).toEqual([f.tagB]);
+});
+
+test("investment cleanup keeps a merchant used only by withdrawn bank history", async () => {
+  const f = await fixture();
+  const empty = await f.alice.mutation(api.settings.saveMerchant, {
+    name: "Only trades",
+    color: "#123456",
+  });
+  const trade = await f.create();
+  const otherTrade = await f.create({ merchantId: empty });
+  const withdrawn = await f.t.run(async (ctx) => {
+    const account = (await ctx.db.get(f.accountId))!;
+    const { _id, _creationTime, ...fields } = account;
+    const accountId = await ctx.db.insert("accounts", {
+      ...fields,
+      kind: "investment",
+    });
+    for (const id of [trade, otherTrade])
+      await ctx.db.patch(id, { accountId, source: "plaid" });
+    return ctx.db.insert("transactions", {
+      ...f.fields,
+      userId: f.userId,
+      source: "plaid",
+      removedFromBank: true,
+      editedFields: [],
+      updatedAt: 0,
+      searchText: "",
+    });
+  });
+  expect(
+    await f.alice.mutation(api.transactions.removeInvestmentActivity, {}),
+  ).toMatchObject({ removed: 2 });
+  expect(await f.t.run((ctx) => ctx.db.get(withdrawn))).toMatchObject({
+    merchantId: f.merchantId,
+  });
+  expect(await f.t.run((ctx) => ctx.db.get(f.merchantId))).toMatchObject({
+    transactionCount: 0,
+  });
+  expect(await f.t.run((ctx) => ctx.db.get(empty))).toBeNull();
+});
+
 test("batch merchant counts settle before investment cleanup prunes empty merchants", async () => {
   const f = await fixture();
   const a = f.merchantId;

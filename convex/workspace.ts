@@ -1246,6 +1246,7 @@ export const mergeAccounts = userMutation({
       }
       const merged = { ...synced, ...patch };
       await ctx.db.patch(synced._id, {
+        referenceCommit: ctx.db.vars.commitTs,
         ...patch,
         editedFields,
         mergeSourceId: sourceId,

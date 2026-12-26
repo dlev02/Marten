@@ -98,6 +98,8 @@ export function agentData(value: unknown): unknown {
       "detachedItemId",
       "mergeState",
       "mergeSourceId",
+      "referenceCommit",
+      "verificationCursor",
       "plaidTransactionId",
       "pendingTransactionId",
       "_creationTime",

@@ -833,6 +833,7 @@ export async function updateOwnedTransaction(
   await validateTransaction(ctx, next, verified);
   await ctx.db.patch(id, {
     ...patch,
+    referenceCommit: ctx.db.vars.commitTs,
     ...(patch.splits !== undefined ? { splitDraft: undefined } : {}),
     editedFields: [...new Set([...tx.editedFields, ...Object.keys(patch)])],
     searchText: await refreshSearch(ctx, next, verified),
@@ -1104,6 +1105,14 @@ async function pruneEmptiedMerchants(
   for (const merchantId of merchantIds) {
     const merchant = await ctx.db.get(merchantId);
     if (!merchant || merchant.transactionCount > 0) continue;
+    // Active counts exclude removed bank rows, which can be restored later.
+    const anyRow = await ctx.db
+      .query("transactions")
+      .withIndex("by_userId_and_merchantId_and_date", (q) =>
+        q.eq("userId", ctx.userId).eq("merchantId", merchantId),
+      )
+      .first();
+    if (anyRow) continue;
     if (!referenced) {
       referenced = new Set();
       const [rules, recurring, reports] = await Promise.all([
@@ -1464,6 +1473,7 @@ export async function importMappedRows(
         }
         const merged = { ...synced, ...patch };
         await ctx.db.patch(synced._id, {
+          referenceCommit: ctx.db.vars.commitTs,
           ...patch,
           editedFields,
           importKey,
