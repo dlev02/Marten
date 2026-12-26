@@ -1,5 +1,12 @@
 # Verification record
 
+## December 26 — Smaller Marten mark and brand icon caching
+
+- **Automated checks**: `npm test` (61 files, 457 tests), `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), and `npm run build` passed, with `dist/marten-mark.png` at 13,972 bytes (down from 643,662 bytes, 420×420 with full 256-level alpha and uniform `#346484`).
+- **Local visual QA (Chromium `agent-browser` against local `vite preview`)**: Inspected the resized `public/marten-mark.png` beside the original on light and dark backgrounds, then rendered `/` (header mark and 132×140 `.night-brand`), `/support` (96×100 `.support-mark`), and `/demo` (sidebar and mobile header mark) at `1440×900` (2×) and `390×844` (2×) in both light and dark themes with zero console errors.
+- **Deployed Netlify header check (`deploy-preview-12--marten-money.netlify.app`)**: Verified via `curl -sI` that `/brands/chase.svg` and `/brands/catalog/airbnb.svg` both return `cache-control: public,max-age=86400` while retaining all `/*` security headers (`content-security-policy`, `strict-transport-security`, `x-frame-options: DENY`, `x-content-type-options: nosniff`, `referrer-policy`, `permissions-policy`), and `/marten-mark.png` returns `HTTP/2 200`, `content-type: image/png`, and `content-length: 13972`.
+- **Remaining limits**: Real Safari (macOS/iOS) and native browser notification icon rendering were not separately exercised beyond headless Chromium.
+
 ## December 26 — Browser reminder checks
 
 - All 449 tests, lint and production build passed. With simulated tabs opened
