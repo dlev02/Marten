@@ -190,6 +190,25 @@ export function shiftDate(date: string, days: number) {
     .toISOString()
     .slice(0, 10);
 }
+
+// Share the window within one incoming row. Later rows must see earlier writes.
+export async function loadNearbyTransactions(
+  ctx: UserRead,
+  accountId: Id<"accounts">,
+  date: string,
+) {
+  return ctx.db
+    .query("transactions")
+    .withIndex("by_userId_and_accountId_and_date", (q) =>
+      q
+        .eq("userId", ctx.userId)
+        .eq("accountId", accountId)
+        .gte("date", shiftDate(date, -MATCH_WINDOW_DAYS))
+        .lte("date", shiftDate(date, MATCH_WINDOW_DAYS)),
+    )
+    .take(500);
+}
+
 /**
  * Finds the transaction on one account that most plausibly is the same
  * purchase as an incoming row: identical amount, dated within the match
@@ -207,19 +226,9 @@ export async function findMatchingTransaction(
     originalName?: string;
   },
   accept: (transaction: Doc<"transactions">) => boolean,
+  nearby?: Doc<"transactions">[],
 ) {
-  const from = shiftDate(target.date, -MATCH_WINDOW_DAYS),
-    to = shiftDate(target.date, MATCH_WINDOW_DAYS);
-  const nearby = await ctx.db
-    .query("transactions")
-    .withIndex("by_userId_and_accountId_and_date", (q) =>
-      q
-        .eq("userId", ctx.userId)
-        .eq("accountId", target.accountId)
-        .gte("date", from)
-        .lte("date", to),
-    )
-    .take(500);
+  nearby ??= await loadNearbyTransactions(ctx, target.accountId, target.date);
   const wanted = normalize(target.originalName ?? "");
   let best: { row: Doc<"transactions">; score: number } | null = null;
   let tied = false;
@@ -352,19 +361,9 @@ export async function findBankDuplicateTransaction(
     merchantName?: string;
   },
   accept: (transaction: Doc<"transactions">) => boolean,
+  nearby?: Doc<"transactions">[],
 ) {
-  const from = shiftDate(target.date, -MATCH_WINDOW_DAYS),
-    to = shiftDate(target.date, MATCH_WINDOW_DAYS);
-  const nearby = await ctx.db
-    .query("transactions")
-    .withIndex("by_userId_and_accountId_and_date", (q) =>
-      q
-        .eq("userId", ctx.userId)
-        .eq("accountId", target.accountId)
-        .gte("date", from)
-        .lte("date", to),
-    )
-    .take(500);
+  nearby ??= await loadNearbyTransactions(ctx, target.accountId, target.date);
   if (nearby.length === 500) return null;
   const wantedDesc = normalize(target.originalName);
   const wantedMerchant = normalize(target.merchantName ?? "");
