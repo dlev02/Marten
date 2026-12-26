@@ -11,6 +11,8 @@ import { kind, ruleFields } from "./validators";
 import { normalize, matchesRule } from "./lib/finance";
 import {
   changeMerchantCount,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
   createVerifiedRefs,
   rememberOwnedMerchant,
   refreshSearch,
@@ -616,6 +618,7 @@ export async function applyRuleForUser(
       .withIndex("by_userId_and_date", (q) => q.eq("userId", ctx.userId))
       .order("desc")
       .paginate(args.paginationOpts);
+    const merchantDeltas: MerchantCountDeltas = new Map();
     let updated = 0;
     const verified = createVerifiedRefs();
     const merchantName = merchantNameLookup(ctx, verified);
@@ -637,7 +640,12 @@ export async function applyRuleForUser(
           ...new Set([...tx.editedFields, ...Object.keys(rule.actions)]),
         ],
       });
-      await changeMerchantCount(ctx, tx.merchantId, next.merchantId);
+      await changeMerchantCount(
+        ctx,
+        tx.merchantId,
+        next.merchantId,
+        merchantDeltas,
+      );
       await ctx.db.insert("activity", {
         userId: ctx.userId,
         transactionId: tx._id,
@@ -651,6 +659,7 @@ export async function applyRuleForUser(
       });
       updated++;
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return {
       updated,
       isDone: rows.isDone,
