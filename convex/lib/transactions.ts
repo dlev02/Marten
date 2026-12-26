@@ -56,6 +56,18 @@ export type RuleContext = {
   rules: Doc<"rules">[];
   merchantNames: Map<Id<"merchants">, string>;
 };
+/**
+ * Call-local cache of owned references and merchant names verified during one
+ * transaction save so validation, rule evaluation, and search indexing do not
+ * re-read the same account, merchant, category, or tags.
+ */
+export type VerifiedRefs = {
+  verifiedIds: Set<string>;
+  merchantNames: Map<Id<"merchants">, string>;
+};
+export function createVerifiedRefs(): VerifiedRefs {
+  return { verifiedIds: new Set(), merchantNames: new Map() };
+}
 export async function loadRuleContext(ctx: UserRead): Promise<RuleContext> {
   const rules = await ctx.db
     .query("rules")
@@ -78,6 +90,7 @@ export function ruleSplitsFit(
 export async function validateTransaction(
   ctx: UserRead,
   fields: TransactionFields,
+  verified?: VerifiedRefs,
 ) {
   cents(fields.amountCents);
   date(fields.date);
@@ -91,17 +104,43 @@ export async function validateTransaction(
       `A transaction can have at most ${TRANSACTION_LIMITS.tags} tags.`,
     );
   validateSplits(fields.amountCents, fields.splits);
-  await Promise.all([
-    owned(ctx, fields.accountId),
-    owned(ctx, fields.merchantId),
-    owned(ctx, fields.categoryId),
-    ...fields.tagIds.map((id) => owned(ctx, id)),
-    ...fields.splits.map((s) => owned(ctx, s.categoryId)),
+  const checks: Promise<unknown>[] = [];
+  if (!verified?.verifiedIds.has(fields.merchantId)) {
+    checks.push(
+      owned(ctx, fields.merchantId).then((merchant) => {
+        verified?.verifiedIds.add(fields.merchantId);
+        verified?.merchantNames.set(fields.merchantId, merchant.name);
+      }),
+    );
+  }
+  const refIds = new Set<Id<"accounts"> | Id<"categories"> | Id<"tags">>([
+    fields.accountId,
+    fields.categoryId,
+    ...fields.tagIds,
+    ...fields.splits.map((s) => s.categoryId),
   ]);
+  for (const id of refIds) {
+    if (verified?.verifiedIds.has(id)) continue;
+    checks.push(
+      owned(ctx, id).then(() => {
+        verified?.verifiedIds.add(id);
+      }),
+    );
+  }
+  await Promise.all(checks);
 }
-export async function refreshSearch(ctx: UserRead, tx: TransactionFields) {
-  const merchant = await owned(ctx, tx.merchantId);
-  return normalize(`${merchant.name} ${tx.originalName} ${tx.notes}`).slice(
+export async function refreshSearch(
+  ctx: UserRead,
+  tx: TransactionFields,
+  verified?: VerifiedRefs,
+) {
+  let merchantName = verified?.merchantNames.get(tx.merchantId);
+  if (merchantName === undefined) {
+    merchantName = (await owned(ctx, tx.merchantId)).name;
+    verified?.verifiedIds.add(tx.merchantId);
+    verified?.merchantNames.set(tx.merchantId, merchantName);
+  }
+  return normalize(`${merchantName} ${tx.originalName} ${tx.notes}`).slice(
     0,
     12000,
   );
@@ -129,14 +168,22 @@ export async function applyRules(
   fields: TransactionFields,
   editedFields: string[] = [],
   ruleContext?: RuleContext,
+  verified?: VerifiedRefs,
 ): Promise<TransactionFields> {
   const context = ruleContext ?? (await loadRuleContext(ctx));
+  const refs = verified ?? createVerifiedRefs();
   let result = { ...fields };
   for (const rule of context.rules) {
     if (!rule.enabled) continue;
-    let merchantName = context.merchantNames.get(result.merchantId);
+    let merchantName =
+      refs.merchantNames.get(result.merchantId) ??
+      context.merchantNames.get(result.merchantId);
     if (merchantName === undefined) {
       merchantName = (await owned(ctx, result.merchantId)).name;
+      refs.verifiedIds.add(result.merchantId);
+      refs.merchantNames.set(result.merchantId, merchantName);
+      context.merchantNames.set(result.merchantId, merchantName);
+    } else if (!context.merchantNames.has(result.merchantId)) {
       context.merchantNames.set(result.merchantId, merchantName);
     }
     if (
@@ -158,7 +205,7 @@ export async function applyRules(
     )
       result.splits = fields.splits;
   }
-  await validateTransaction(ctx, result);
+  await validateTransaction(ctx, result, refs);
   return result;
 }
 export async function insertTransaction(
@@ -169,15 +216,22 @@ export async function insertTransaction(
   ruleContext?: RuleContext,
   editedFields: string[] = [],
 ) {
-  await validateTransaction(ctx, fields);
-  const applied = await applyRules(ctx, fields, editedFields, ruleContext);
+  const verified = createVerifiedRefs();
+  await validateTransaction(ctx, fields, verified);
+  const applied = await applyRules(
+    ctx,
+    fields,
+    editedFields,
+    ruleContext,
+    verified,
+  );
   const id = await ctx.db.insert("transactions", {
     ...applied,
     userId: ctx.userId,
     source,
     updatedAt: Date.now(),
     editedFields,
-    searchText: await refreshSearch(ctx, applied),
+    searchText: await refreshSearch(ctx, applied, verified),
     ...(importKey ? { importKey } : {}),
   });
   await changeMerchantCount(ctx, null, applied.merchantId);
