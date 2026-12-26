@@ -145,23 +145,34 @@ export async function refreshSearch(
     12000,
   );
 }
+export type MerchantCountDeltas = Map<Id<"merchants">, number>;
+
 export async function changeMerchantCount(
   ctx: MutationCtx,
   oldId: Id<"merchants"> | null,
   newId: Id<"merchants"> | null,
+  deltas?: MerchantCountDeltas,
 ) {
   if (oldId === newId) return;
-  for (const [id, delta] of [
-    [oldId, -1],
-    [newId, 1],
-  ] as const) {
-    if (!id) continue;
+  const counts = deltas ?? new Map<Id<"merchants">, number>();
+  if (oldId) counts.set(oldId, (counts.get(oldId) ?? 0) - 1);
+  if (newId) counts.set(newId, (counts.get(newId) ?? 0) + 1);
+  if (!deltas) await flushMerchantCountDeltas(ctx, counts);
+}
+
+export async function flushMerchantCountDeltas(
+  ctx: MutationCtx,
+  deltas: MerchantCountDeltas,
+) {
+  for (const [id, delta] of deltas) {
+    if (delta === 0) continue;
     const merchant = await ctx.db.get(id);
     if (merchant)
       await ctx.db.patch(id, {
         transactionCount: Math.max(0, merchant.transactionCount + delta),
       });
   }
+  deltas.clear();
 }
 export async function applyRules(
   ctx: UserRead,
@@ -215,6 +226,7 @@ export async function insertTransaction(
   importKey?: string,
   ruleContext?: RuleContext,
   editedFields: string[] = [],
+  merchantDeltas?: MerchantCountDeltas,
 ) {
   const verified = createVerifiedRefs();
   await validateTransaction(ctx, fields, verified);
@@ -234,7 +246,7 @@ export async function insertTransaction(
     searchText: await refreshSearch(ctx, applied, verified),
     ...(importKey ? { importKey } : {}),
   });
-  await changeMerchantCount(ctx, null, applied.merchantId);
+  await changeMerchantCount(ctx, null, applied.merchantId, merchantDeltas);
   return id;
 }
 /** How far apart a bank's posted date and a spreadsheet's date may be for the same purchase. */

@@ -27,6 +27,8 @@ import {
 } from "./lib/transactionFilters";
 import {
   changeMerchantCount,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
   findMatchingTransaction,
   insertTransaction,
   loadRuleContext,
@@ -782,6 +784,7 @@ async function updateOwnedTransaction(
   ctx: UserWrite,
   tx: Doc<"transactions">,
   patch: Partial<TransactionFields>,
+  merchantDeltas?: MerchantCountDeltas,
 ) {
   const id = tx._id;
   if (
@@ -807,7 +810,12 @@ async function updateOwnedTransaction(
     updatedAt: Date.now(),
   });
   if (!tx.removedFromBank)
-    await changeMerchantCount(ctx, tx.merchantId, next.merchantId);
+    await changeMerchantCount(
+      ctx,
+      tx.merchantId,
+      next.merchantId,
+      merchantDeltas,
+    );
   // History names only fields whose value changed, so a bulk "mark reviewed"
   // on an already-reviewed row does not claim it changed the review status.
   const changed = (Object.keys(patch) as (keyof TransactionFields)[]).filter(
@@ -927,6 +935,7 @@ export const bulkUpdate = userMutation({
     const schedules: RecurringInput[] = recurringFrequency
       ? await schedulesForUser(ctx)
       : [];
+    const merchantDeltas: MerchantCountDeltas = new Map();
     for (const id of new Set(ids)) {
       const tx = await owned(ctx, id);
       const changes = { ...patch };
@@ -937,7 +946,7 @@ export const bulkUpdate = userMutation({
             : tagChange.mode === "remove"
               ? tx.tagIds.filter((id) => !tagChange.ids.includes(id))
               : [...new Set(tagChange.ids)];
-      await updateOwnedTransaction(ctx, tx, changes);
+      await updateOwnedTransaction(ctx, tx, changes, merchantDeltas);
       if (recurringFrequency) {
         const next = { ...tx, ...changes };
         if (next.pending || next.hidden || next.removedFromBank)
@@ -969,6 +978,7 @@ export const bulkUpdate = userMutation({
         }
       }
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return new Set(ids).size;
   },
 });
@@ -976,6 +986,7 @@ export const bulkUpdate = userMutation({
 export async function deleteTransactionRow(
   ctx: MutationCtx,
   tx: Doc<"transactions">,
+  merchantDeltas?: MerchantCountDeltas,
 ) {
   const attachments = await ctx.db
     .query("attachments")
@@ -986,13 +997,18 @@ export async function deleteTransactionRow(
     await ctx.db.delete(a._id);
   }
   // Rows the bank withdrew were already taken out of the merchant's count.
-  if (!tx.removedFromBank) await changeMerchantCount(ctx, tx.merchantId, null);
+  if (!tx.removedFromBank)
+    await changeMerchantCount(ctx, tx.merchantId, null, merchantDeltas);
   await ctx.db.delete(tx._id);
   await ctx.scheduler.runAfter(0, internal.transactions.clearActivity, {
     transactionId: tx._id,
   });
 }
-async function removeOne(ctx: UserWrite, id: Id<"transactions">) {
+async function removeOne(
+  ctx: UserWrite,
+  id: Id<"transactions">,
+  merchantDeltas?: MerchantCountDeltas,
+) {
   const tx = await owned(ctx, id);
   if (
     tx.source === "plaid" ||
@@ -1002,7 +1018,7 @@ async function removeOne(ctx: UserWrite, id: Id<"transactions">) {
     throw new ConvexError(
       "Hide a bank transaction to exclude it from reports.",
     );
-  await deleteTransactionRow(ctx, tx);
+  await deleteTransactionRow(ctx, tx, merchantDeltas);
 }
 async function investmentAccounts(ctx: UserRead) {
   const accounts = await ctx.db
@@ -1103,11 +1119,13 @@ export const removeInvestmentActivity = userMutation({
         .filter(providerRows)
         .take(100);
       if (!rows.length) continue;
+      const merchantDeltas: MerchantCountDeltas = new Map();
       const touched = new Set<Id<"merchants">>();
       for (const tx of rows) {
-        await deleteTransactionRow(ctx, tx);
+        await deleteTransactionRow(ctx, tx, merchantDeltas);
         touched.add(tx.merchantId);
       }
+      await flushMerchantCountDeltas(ctx, merchantDeltas);
       await pruneEmptiedMerchants(ctx, touched);
       return { done: false, removed: rows.length };
     }
@@ -1120,7 +1138,9 @@ export const bulkRemove = userMutation({
   handler: async (ctx, { ids }) => {
     if (!ids.length || ids.length > 100)
       throw new ConvexError("Select 1 to 100 transactions.");
-    for (const id of new Set(ids)) await removeOne(ctx, id);
+    const merchantDeltas: MerchantCountDeltas = new Map();
+    for (const id of new Set(ids)) await removeOne(ctx, id, merchantDeltas);
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return new Set(ids).size;
   },
 });
@@ -1162,6 +1182,7 @@ export const importCsv = userMutation({
       throw new ConvexError("Import at most 100 rows per batch.");
     let inserted = 0,
       skipped = 0;
+    const merchantDeltas: MerchantCountDeltas = new Map();
     const ruleContext = await loadRuleContext(ctx);
     for (const { key, ...fields } of rows) {
       text(key, 200);
@@ -1176,9 +1197,18 @@ export const importCsv = userMutation({
         skipped++;
         continue;
       }
-      await insertTransaction(ctx, fields, "csv", importKey, ruleContext);
+      await insertTransaction(
+        ctx,
+        fields,
+        "csv",
+        importKey,
+        ruleContext,
+        [],
+        merchantDeltas,
+      );
       inserted++;
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return { inserted, skipped };
   },
 });
@@ -1253,6 +1283,7 @@ export async function importMappedRows(
   {
     if (rows.length > 100)
       throw new ConvexError("Import at most 100 rows per batch.");
+    const merchantDeltas: MerchantCountDeltas = new Map();
     const ruleContext = await loadRuleContext(ctx);
     const tagIdsFor = await ensureTags(
       ctx,
@@ -1369,6 +1400,7 @@ export async function importMappedRows(
         ruleContext,
         // A category the file named is the person's choice; rules keep it.
         categoryMatched ? ["categoryId"] : [],
+        merchantDeltas,
       );
       if (descriptionInferred || importJobId)
         await ctx.db.patch(importedId, {
@@ -1377,6 +1409,7 @@ export async function importMappedRows(
         });
       inserted++;
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return { inserted, skipped, matched };
   }
 }

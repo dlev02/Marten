@@ -4,6 +4,11 @@ import { expect, test } from "vitest";
 import type { Id } from "./_generated/dataModel";
 import { api } from "./_generated/api";
 import schema from "./schema";
+import {
+  changeMerchantCount,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
+} from "./lib/transactions";
 import { mergePaymentStatus } from "./lib/recurringPayments";
 const modules = import.meta.glob("./**/*.ts");
 async function fixture() {
@@ -123,7 +128,7 @@ async function fixture() {
       from: "2026-09-01",
       to: "2026-09-30",
     });
-  return { t, alice, bob, ...ids, create, schedule, matches };
+  return { t, alice, bob, ...ids, fields, create, schedule, matches };
 }
 test("posted matches update automatically, manual unpaid wins, and edits reverse matches", async () => {
   const f = await fixture();
@@ -468,4 +473,70 @@ test("transaction creation caches verified reads without skipping input or rule 
     ctx.db.patch(ruleId, { actions: { merchantId: extra.foreignMerchantId } }),
   );
   await expect(f.create()).rejects.toThrow("unavailable");
+});
+
+test("batch merchant counts settle before investment cleanup prunes empty merchants", async () => {
+  const f = await fixture();
+  const a = f.merchantId;
+  const b = await f.t.run((ctx) =>
+    ctx.db.insert("merchants", {
+      userId: f.userId,
+      name: "Market",
+      normalizedName: "market",
+      color: "#123456",
+      transactionCount: 0,
+    }),
+  );
+  const counts = () =>
+    f.t.run(async (ctx) => [
+      (await ctx.db.get(a))?.transactionCount ?? null,
+      (await ctx.db.get(b))?.transactionCount ?? null,
+    ]);
+  await f.alice.mutation(api.transactions.importCsv, {
+    batchId: "qa",
+    rows: [a, a, a, b, b, b].map((merchantId, i) => ({
+      ...f.fields,
+      key: String(i),
+      merchantId,
+      amountCents: 500 + i,
+    })),
+  });
+  expect(await counts()).toEqual([3, 3]);
+  const ids = await f.t.run(async (ctx) =>
+    (await ctx.db.query("transactions").collect())
+      .sort((x, y) => x.amountCents - y.amountCents)
+      .map((tx) => tx._id),
+  );
+  await f.alice.mutation(api.transactions.bulkUpdate, {
+    ids: [ids[0], ids[3]],
+    patch: { merchantId: b },
+  });
+  expect(await counts()).toEqual([2, 4]);
+  await f.alice.mutation(api.transactions.bulkRemove, {
+    ids: [ids[0], ids[1], ids[3]],
+  });
+  expect(await counts()).toEqual([1, 2]);
+
+  await f.t.run(async (ctx) => {
+    // A bulk patch has one destination, so exercise opposing moves directly.
+    const deltas: MerchantCountDeltas = new Map();
+    await changeMerchantCount(ctx, a, b, deltas);
+    await changeMerchantCount(ctx, b, a, deltas);
+    const before = await ctx.meta.getTransactionMetrics();
+    await flushMerchantCountDeltas(ctx, deltas);
+    expect((await ctx.meta.getTransactionMetrics()).documentsWritten.used).toBe(
+      before.documentsWritten.used,
+    );
+    await ctx.db.patch(f.accountId, { kind: "investment" });
+    for (const id of [ids[2], ids[4]])
+      await ctx.db.patch(id, { source: "plaid" });
+  });
+  expect(await counts()).toEqual([1, 2]);
+  await f.alice.mutation(api.transactions.removeInvestmentActivity, {});
+  expect(await counts()).toEqual([null, 1]);
+
+  // A stale low count must never become negative.
+  await f.t.run((ctx) => ctx.db.patch(b, { transactionCount: 0 }));
+  await f.alice.mutation(api.transactions.bulkRemove, { ids: [ids[5]] });
+  expect(await counts()).toEqual([null, 0]);
 });
