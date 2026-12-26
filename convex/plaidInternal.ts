@@ -4,7 +4,10 @@ import {
   redundantAliases,
   rotatedPlaidIds,
 } from "./lib/accountSync";
-import { connectionAttention } from "./lib/bankProviders";
+import {
+  connectionAttention,
+  type ConnectionAttention,
+} from "./lib/bankProviders";
 import { ConvexError, v } from "convex/values";
 import {
   internalMutation,
@@ -22,6 +25,7 @@ import {
   bankTransaction,
   environment,
   errorAttention,
+  pendingReconnectMessage,
   safeError,
   defaultBankCategory,
   plaidAllowedFor,
@@ -142,12 +146,8 @@ export const saveItem = internalMutation({
           args.accessToken,
           env.CREDENTIALS_KEY,
         ),
-        status: "connected",
-        error: undefined,
-        attention: undefined,
         products: args.products,
-        syncVersion: (exact.syncVersion ?? 0) + 1,
-        syncLease: undefined,
+        ...repairedItem(exact),
       });
       await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {
         itemId: exact._id,
@@ -185,7 +185,34 @@ export const saveItem = internalMutation({
     return { itemId, duplicate: false, sameItem: false };
   },
 });
-/** Fences any in-flight sync so a post-reconnect sync always starts cleanly. */
+// A working token doesn't establish that the owner renewed access. Keep the
+// advance notice actionable alongside any problem with this particular sync.
+function syncIssue(
+  pendingReconnect: boolean | undefined,
+  error?: string,
+  attention?: ConnectionAttention,
+) {
+  if (!pendingReconnect) return { error, attention };
+  return {
+    error: error
+      ? `${pendingReconnectMessage} ${error}`
+      : pendingReconnectMessage,
+    attention: "reconnect" as const,
+  };
+}
+
+/** Fence any in-flight sync so it can't restore a notice after repair. */
+function repairedItem(item: Doc<"plaidItems">) {
+  return {
+    syncVersion: (item.syncVersion ?? 0) + 1,
+    syncLease: undefined,
+    pendingReconnect: undefined,
+    status: "connected" as const,
+    error: undefined,
+    attention: undefined,
+  };
+}
+
 export const prepareReconnectSync = internalMutation({
   args: { itemId: v.id("plaidItems"), userId: v.id("users") },
   returns: v.null(),
@@ -193,10 +220,7 @@ export const prepareReconnectSync = internalMutation({
     const item = await ctx.db.get(args.itemId);
     if (!item || item.userId !== args.userId || item.status === "disconnected")
       return null;
-    await ctx.db.patch(item._id, {
-      syncVersion: (item.syncVersion ?? 0) + 1,
-      syncLease: undefined,
-    });
+    await ctx.db.patch("plaidItems", item._id, repairedItem(item));
     return null;
   },
 });
@@ -214,15 +238,14 @@ export const acquire = internalMutation({
     await liveProfile(ctx, item.userId);
     const syncVersion = (item.syncVersion ?? 0) + 1;
     const syncLease = Date.now() + LEASE_MS;
-    // Leave `attention` intact until `finish` succeeds cleanly so an errored
-    // connection's reconnect banner never flickers during a retry.
-    await ctx.db.patch(item._id, {
+    const update = {
       syncVersion,
       syncLease,
-      status: "syncing",
-      error: undefined,
-    });
-    return { ...item, syncVersion, syncLease, status: "syncing" as const };
+      status: "syncing" as const,
+      ...syncIssue(item.pendingReconnect, undefined, item.attention),
+    };
+    await ctx.db.patch(item._id, update);
+    return { ...item, ...update };
   },
 });
 export const heartbeat = internalMutation({
@@ -922,14 +945,18 @@ export const finish = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const item = await fenced(ctx, args);
+    const issue = syncIssue(
+      item.pendingReconnect,
+      args.warning,
+      args.warning ? (args.attention ?? "wait") : undefined,
+    );
     await ctx.db.patch(item._id, {
       cursor: args.cursor ?? item.cursor,
       products: args.products,
       syncedAt: Date.now(),
       syncLease: undefined,
-      status: args.warning ? "error" : "connected",
-      error: args.warning,
-      attention: args.warning ? (args.attention ?? "wait") : undefined,
+      status: issue.error ? "error" : "connected",
+      ...issue,
     });
     return null;
   },
@@ -946,8 +973,11 @@ export const fail = internalMutation({
     if (item?.syncVersion === args.version && item.status !== "disconnected")
       await ctx.db.patch(item._id, {
         status: "error",
-        error: args.error,
-        attention: args.attention ?? "reconnect",
+        ...syncIssue(
+          item.pendingReconnect,
+          args.error,
+          args.attention ?? "reconnect",
+        ),
         syncLease: undefined,
       });
     return null;
@@ -962,6 +992,9 @@ export const disconnectStart = internalMutation({
       throw new ConvexError("This bank connection is unavailable.");
     await ctx.db.patch(item._id, {
       status: "disconnected",
+      pendingReconnect: undefined,
+      attention: undefined,
+      error: item.status === "disconnected" ? item.error : undefined,
       syncVersion: (item.syncVersion ?? 0) + 1,
       syncLease: undefined,
     });
@@ -1007,21 +1040,26 @@ export const webhook = internalMutation({
       });
       return null;
     }
-    if (
-      args.errorCode ||
-      args.code === "PENDING_DISCONNECT" ||
-      args.code === "PENDING_EXPIRATION"
-    ) {
-      const code = args.errorCode ?? args.code;
+    const code = args.errorCode ?? args.code;
+    const pending =
+      code === "PENDING_DISCONNECT" || code === "PENDING_EXPIRATION";
+    if (args.errorCode || pending) {
+      const pendingReconnect = pending || item.pendingReconnect;
       await ctx.db.patch(item._id, {
         status: "error",
-        error: safeError(code),
-        attention: errorAttention(code),
+        pendingReconnect,
+        ...syncIssue(
+          pendingReconnect,
+          pending ? undefined : safeError(code),
+          errorAttention(code),
+        ),
         syncVersion: (item.syncVersion ?? 0) + 1,
         syncLease: undefined,
       });
       return null;
     }
+    if (args.code === "LOGIN_REPAIRED" && item.attention === "reconnect")
+      await ctx.db.patch("plaidItems", item._id, repairedItem(item));
     // DEFAULT_UPDATE also covers HOLDINGS and INVESTMENTS_TRANSACTIONS;
     // their signed webhooks refresh the same complete cached snapshot.
     await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {

@@ -1,5 +1,11 @@
 # Verification record
 
+## December 26 — Plaid reconnect notices
+
+- I reproduced both advance notices disappearing after a successful catch-up sync. With fictional Plaid responses, I verified that scheduled and manual syncs kept the notice visible while updating the balance, transaction, cursor, and sync time. Link update completion, same-Item exchange, and `LOGIN_REPAIRED` cleared it. An ordinary outage cleared on retry.
+- I checked Accounts in Chromium at laptop, tablet, and phone widths in both themes using local Vite with fictional query and action results. I checked the notice in Institutions during **Sync now**, opened the account detail, and exercised Reconnect with a simulated repair. I did not test Safari, live Link, or a real bank.
+- `npm test` passed all 488 tests in 62 files. `npm run lint`, `npm run build`, and `npx tsc -p convex/tsconfig.json --noEmit` passed.
+
 ## December 26 — Transaction amount filters
 
 - I ran `npm test` (480 tests across 62 files), `npm run lint`, and `npm run build`. All passed.

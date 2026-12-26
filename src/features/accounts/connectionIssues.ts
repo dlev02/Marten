@@ -39,7 +39,7 @@ export function getConnectionIssues(data: Metadata): ConnectionIssue[] {
   const issues: ConnectionIssue[] = [];
 
   for (const item of data.institutions) {
-    if (item.status !== "error") continue;
+    if (item.status !== "error" && !item.pendingReconnect) continue;
     const attention: AttentionKind = item.attention ?? "reconnect";
     const linkedAccounts = data.accounts.filter((a) => a.itemId === item._id);
     const title =
@@ -54,7 +54,7 @@ export function getConnectionIssues(data: Metadata): ConnectionIssue[] {
         : attention === "admin"
           ? (item.error ??
             "Bank connections need an administrator to finish Plaid setup.")
-          : item.syncedAt
+          : item.syncedAt && !item.pendingReconnect
             ? formatStoppedDate(item.syncedAt)
             : (item.error ?? "Reconnect this bank to restore access.");
     issues.push({

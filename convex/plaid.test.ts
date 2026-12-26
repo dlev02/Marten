@@ -755,6 +755,7 @@ describe("Plaid ingestion", () => {
 
 describe("Plaid sync orchestration", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
@@ -792,6 +793,145 @@ describe("Plaid sync orchestration", () => {
     vi.stubEnv("PLAID_SECRET", "fictional-secret");
     vi.stubEnv("PLAID_ENV", "sandbox");
   }
+  test.each(["PENDING_EXPIRATION", "PENDING_DISCONNECT"])(
+    "%s survives catch-up and manual syncs until Link update succeeds",
+    async (code) => {
+      vi.useFakeTimers();
+      configure();
+      const { t, asUser, itemId } = await fixture();
+      await t.mutation(internal.plaidInternal.webhook, {
+        plaidItemId: "sample-item",
+        code,
+      });
+      const readItem = () => t.run((ctx) => ctx.db.get(itemId));
+      const notice = {
+        attention: "reconnect",
+        error: expect.stringMatching(/Reconnect/),
+      };
+      const duringSync: { error?: string; attention?: string }[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        if (url.endsWith("/accounts/get")) {
+          duringSync.push(
+            (await asUser.query(api.workspace.institutionsSlice))[0],
+          );
+          return Response.json({
+            accounts: [account],
+            item: { products: ["transactions"] },
+          });
+        }
+        if (!url.endsWith("/transactions/sync"))
+          throw new Error("Unexpected endpoint");
+        return Response.json({
+          added: [posted],
+          modified: [],
+          removed: [],
+          has_more: false,
+          next_cursor: "fresh-cursor",
+        });
+      });
+
+      await t.mutation(internal.plaidInternal.sweep, { cursor: null });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await readItem()).toMatchObject({
+        cursor: "fresh-cursor",
+        syncedAt: Date.now(),
+        status: "error",
+        ...notice,
+      });
+      expect(
+        await t.run((ctx) => ctx.db.query("accounts").unique()),
+      ).toMatchObject({ balanceCents: 550000 });
+      expect(
+        await t.run((ctx) => ctx.db.query("transactions").unique()),
+      ).toMatchObject({ plaidTransactionId: posted.transaction_id });
+
+      await asUser.action(api.plaid.sync, { itemId });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(duringSync).toEqual([
+        expect.objectContaining(notice),
+        expect.objectContaining(notice),
+      ]);
+      expect((await asUser.query(api.plaid.status)).items[0]).toMatchObject({
+        status: "error",
+        ...notice,
+      });
+
+      await asUser.action(api.plaid.sync, { itemId, force: true });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(duringSync).toHaveLength(3);
+      const repaired = await readItem();
+      expect(repaired?.status).toBe("connected");
+      expect(repaired?.attention).toBeUndefined();
+      expect(repaired?.error).toBeUndefined();
+      expect(repaired?.pendingReconnect).toBeUndefined();
+    },
+  );
+
+  test.each(["LOGIN_REPAIRED", "same Item exchange"])(
+    "%s clears the notice and fences the previous sync",
+    async (repair) => {
+      vi.useFakeTimers();
+      configure();
+      const { t, itemId, userId } = await fixture();
+      const plaidItemId = "sample-item";
+      await t.mutation(internal.plaidInternal.webhook, {
+        plaidItemId,
+        code: "PENDING_DISCONNECT",
+      });
+      const lease = await t.mutation(internal.plaidInternal.acquire, {
+        itemId,
+      });
+      if (!lease?.syncVersion) throw new Error("Expected sync lease");
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ accounts: [], item: { products: [] } }),
+      );
+      if (repair === "LOGIN_REPAIRED") {
+        await t.mutation(internal.plaidInternal.webhook, {
+          plaidItemId,
+          code: repair,
+        });
+      } else {
+        await t.mutation(internal.plaidInternal.saveItem, {
+          userId,
+          plaidItemId,
+          accessToken: "replacement",
+          institutionId: "sample-institution",
+          institution: "Sample Bank",
+          products: ["transactions"],
+          environment: "sandbox",
+        });
+      }
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      const item = await t.run((ctx) => ctx.db.get(itemId));
+      expect(item?.syncVersion).toBeGreaterThan(lease.syncVersion);
+      expect(item?.syncedAt).toBeDefined();
+      expect(item?.status).toBe("connected");
+      expect(item?.attention).toBeUndefined();
+      expect(item?.error).toBeUndefined();
+      expect(item?.pendingReconnect).toBeUndefined();
+    },
+  );
+
+  test("a clean sync clears a temporary outage", async () => {
+    const { t, itemId, sync } = await fixture();
+    await t.mutation(internal.plaidInternal.fail, {
+      ...sync,
+      error: "Temporarily unavailable",
+      attention: "wait",
+    });
+    const lease = await t.mutation(internal.plaidInternal.acquire, { itemId });
+    if (!lease?.syncVersion) throw new Error("Expected sync lease");
+    await t.mutation(internal.plaidInternal.finish, {
+      itemId,
+      version: lease.syncVersion,
+      products: ["transactions"],
+    });
+    const item = await t.run((ctx) => ctx.db.get(itemId));
+    expect(item?.status).toBe("connected");
+    expect(item?.error).toBeUndefined();
+    expect(item?.attention).toBeUndefined();
+  });
+
   test("requests 730 days for a new Transactions Link without adding initialization parameters to update mode", async () => {
     configure();
     const { asUser, itemId } = await fixture();

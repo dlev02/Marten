@@ -82,14 +82,17 @@ export function errorAttention(code: string): ConnectionAttention {
       return "reconnect";
   }
 }
+export const pendingReconnectMessage =
+  "Reconnect this bank soon to keep balances and transactions updating.";
 export function safeError(code: string): string {
   switch (code) {
     case "ITEM_LOGIN_REQUIRED":
     case "INVALID_ACCESS_TOKEN":
     case "ITEM_NOT_FOUND":
+      return "Reconnect this bank to restore access.";
     case "PENDING_DISCONNECT":
     case "PENDING_EXPIRATION":
-      return "Reconnect this bank to restore access.";
+      return pendingReconnectMessage;
     case "USER_SETUP_REQUIRED":
       return "Sign in at your bank and complete its required account update, then reconnect here.";
     case "PRODUCTS_NOT_SUPPORTED":

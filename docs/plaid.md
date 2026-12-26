@@ -70,6 +70,8 @@ Official references: [Link product initialization](https://plaid.com/docs/link/i
 
 `plaidItems.attention` classifies connection errors as `"reconnect"` (expired login, broken MFA, revoked consent), `"wait"` (temporary institution outage), or `"admin"` (configuration issue), surfacing actionable **Reconnect** banners on Accounts, Account detail, and Dashboard in addition to Settings → Institutions. Completing Update Mode forces an immediate sync (`prepareReconnectSync`) and restores status even if Plaid re-exchanges the same Item.
 
+Plaid sends [`PENDING_EXPIRATION` and `PENDING_DISCONNECT`](https://plaid.com/docs/api/items/#pending_disconnect) before access ends. Marten sets the optional `plaidItems.pendingReconnect` flag so **Sync now** and the six-hour catch-up can keep importing balances and transactions without dismissing **Reconnect**. A successful refresh clears temporary sync errors. The advance notice stays until the owner completes Link update mode, Plaid re-exchanges the same Item or sends `LOGIN_REPAIRED`, or the owner disconnects the bank.
+
 Account refresh runs bidirectional 1-to-1 reconciliation (`reconcilePlaidAccount`) before inserting a new account:
 
 1. **Same-Item rotated `account_id`** (common after Chase, Amex, or Schwab OAuth reconnects): matches an orphaned account on the same Item by `(mask, kind, currency)` or exact normalized name, updates `plaidAccountId`, appends the old ID to `previousPlaidAccountIds`, and sets `reconciledAt`.
