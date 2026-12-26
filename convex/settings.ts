@@ -21,7 +21,7 @@ import {
   type UserRead,
   type UserWrite,
 } from "./lib/transactions";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { RULE_LIMITS } from "./lib/limits";
 import {
   moveMerchantAliases,
@@ -570,6 +570,9 @@ export const deleteRule = userMutation({
     return null;
   },
 });
+const PREVIEW_RULE_MAX_ITEMS = 500;
+const PREVIEW_RULE_MAX_BYTES = 8_000_000;
+
 function merchantNameLookup(ctx: UserRead, verified = createVerifiedRefs()) {
   return async (id: Id<"merchants">) => {
     const cached = verified.merchantNames.get(id);
@@ -580,29 +583,72 @@ function merchantNameLookup(ctx: UserRead, verified = createVerifiedRefs()) {
   };
 }
 
+/**
+ * Evaluates a rule against one transaction while avoiding merchant document
+ * reads whenever non-merchant conditions already decide the outcome.
+ */
+async function matchesTransaction(
+  rule: Pick<Doc<"rules">, "conditions" | "match" | "enabled">,
+  tx: Pick<
+    Doc<"transactions">,
+    "originalName" | "amountCents" | "accountId" | "categoryId" | "merchantId"
+  >,
+  getMerchantName: (id: Id<"merchants">) => Promise<string>,
+) {
+  if (!rule.enabled || !rule.conditions.length) return false;
+  const hasMerchantCondition = rule.conditions.some(
+    (c) => c.field === "merchant",
+  );
+  if (!hasMerchantCondition) return matchesRule(rule, tx, "");
+  const nonMerchantConditions = rule.conditions.filter(
+    (c) => c.field !== "merchant",
+  );
+  // Never pass an empty condition subset to matchesRule, which returns false.
+  if (nonMerchantConditions.length > 0) {
+    const nonMerchantMatched = matchesRule(
+      { ...rule, conditions: nonMerchantConditions },
+      tx,
+      "",
+    );
+    if (rule.match === "all" && !nonMerchantMatched) return false;
+    if (rule.match === "any" && nonMerchantMatched) return true;
+  }
+  const name = await getMerchantName(tx.merchantId);
+  return matchesRule(rule, tx, name);
+}
+
 export const previewRule = userQuery({
   args: { ...ruleFields, paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(schema.doc("transactions")),
   handler: async (ctx, args) => {
     await validateRule(ctx, args);
-    if (args.paginationOpts.numItems > 100)
-      throw new ConvexError("Preview at most 100 transactions at a time.");
+    if (args.paginationOpts.numItems > PREVIEW_RULE_MAX_ITEMS)
+      throw new ConvexError(
+        `Preview at most ${PREVIEW_RULE_MAX_ITEMS} transactions at a time.`,
+      );
     const rows = await ctx.db
       .query("transactions")
       .withIndex("by_userId_and_date", (q) => q.eq("userId", ctx.userId))
       .order("desc")
-      .paginate(args.paginationOpts);
+      .paginate({
+        ...args.paginationOpts,
+        numItems: Math.min(
+          args.paginationOpts.numItems,
+          PREVIEW_RULE_MAX_ITEMS,
+        ),
+        maximumBytesRead: Math.min(
+          args.paginationOpts.maximumBytesRead ?? PREVIEW_RULE_MAX_BYTES,
+          PREVIEW_RULE_MAX_BYTES,
+        ),
+      });
+    const previewTarget = { ...args, enabled: true };
     const matching = [];
     const merchantName = merchantNameLookup(ctx);
     for (const tx of rows.page)
       if (
         !tx.removedFromBank &&
         ruleSplitsFit(tx.amountCents, args.actions.splits) &&
-        matchesRule(
-          { ...args, enabled: true },
-          tx,
-          await merchantName(tx.merchantId),
-        )
+        (await matchesTransaction(previewTarget, tx, merchantName))
       )
         matching.push(tx);
     return { ...rows, page: matching };
@@ -634,7 +680,7 @@ export async function applyRuleForUser(
       if (
         tx.removedFromBank ||
         !ruleSplitsFit(tx.amountCents, rule.actions.splits) ||
-        !matchesRule(rule, tx, await merchantName(tx.merchantId))
+        !(await matchesTransaction(rule, tx, merchantName))
       )
         continue;
       const next = { ...tx, ...rule.actions };

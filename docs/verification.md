@@ -1,5 +1,17 @@
 # Verification record
 
+## December 26 — Skip unneeded merchant lookups and widen rule preview pages
+
+- **Transaction metrics (`convex-test`, `ctx.meta.getTransactionMetrics()`)**:
+  - Non-merchant rule (`statement contains`, 4 matches across 200 transactions / 50 distinct merchants): `previewRule` dropped from 2 calls / 300 docs / 107,996 bytes to 1 call / 200 docs / 89,336 bytes (0 merchant reads); `applyRule` dropped from 2 calls / 308 docs / 110,746 bytes to 2 calls / 212 docs / 92,826 bytes (0 merchant reads for the 196 non-matching rows). Across 500 transactions / 50 merchants, `previewRule` dropped from 5 calls / 750 docs / 270,326 bytes to 1 call / 500 docs / 223,676 bytes (5× fewer calls).
+  - Combined `match: "all"` rule (`statement contains` + `merchant equals`, 1 match across 200 transactions / 50 distinct merchants): `previewRule` dropped from 2 calls / 300 docs / 107,996 bytes to 1 call / 204 docs / 90,076 bytes (only the 4 rows passing the statement check read their merchant); `applyRule` dropped from 2 calls / 305 docs / 109,502 bytes to 2 calls / 209 docs / 91,582 bytes.
+  - Merchant-only rule across 500 transactions with 500 distinct merchants: `previewRule` dropped from 5 calls (21 ms) to 1 call (10 ms) at 1,000 docs / 318,446 bytes, staying well within Convex's 1 s query limit.
+- **Browser QA (Chromium `agent-browser` against local `vite preview` + dev backend `stoic-narwhal-224`)**:
+  - Deployed `convex/settings.ts` to `stoic-narwhal-224` (`npx convex dev --once`, 3.16 s) and verified `/demo` → Settings → Rules at `1440×900` and `390×844` in both light and dark themes.
+  - Exercised creating a rule, previewing both merchant-name and original-statement conditions over the live development Convex WebSocket (`11 matching transactions` returned for `"coffee"` using 500-row pages), saving the rule, and reopening it to preview again with zero console or page errors and no horizontal overflow at `390×844`.
+- **Automated checks**: `npm test` (62 files, 475 tests, including the new regression in `convex/transactionRefinements.test.ts` covering non-merchant short-circuiting, merchant-only `match: "all"`, mixed `match: "all"`/`"any"`, and 500-row preview / 100-row apply bounds), `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), and `npm run build` all passed.
+- **Remaining limits**: Real Safari (macOS/iOS) and production deployment were not separately exercised in this pass.
+
 ## December 26 — Dashboard spending without Cash Flow
 
 - I measured `transactions.reportSummary` with `ctx.meta.getTransactionMetrics()` in `convex-test` using 50 fictional purchases per month from April through September. Dropping the timeline reduced reads from 303 documents / 131,935 bytes to 53 documents / 22,435 bytes. Both queries returned 50 September purchases, $2,100 in spending and identical category breakdowns.
