@@ -78,11 +78,11 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const widgets = data.profile?.widgets?.length
     ? data.profile.widgets.filter((w) => w in widgetNames)
     : defaultWidgets;
-  // One server aggregation supplies both monthly spending and the 6-month cash
-  // flow chart (and warms the exact cache entry used by Cash Flow).
+  // Only the Cash Flow widget needs the six-month timeline. Keep its query
+  // arguments identical to /cash-flow so both views share a cache entry.
   const report = useQuery(
     api.transactions.reportSummary,
-    widgets.includes("spending") || widgets.includes("cashFlow")
+    widgets.includes("cashFlow")
       ? {
           from,
           to,
@@ -90,7 +90,9 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           timelineTo: to,
           groupBy: "category",
         }
-      : "skip",
+      : widgets.includes("spending")
+        ? { from, to }
+        : "skip",
   );
   const recent = usePaginatedQuery(
     api.transactions.list,
