@@ -5,6 +5,7 @@ import {
   paginationOptsValidator,
   paginationResultValidator,
   type FilterBuilder,
+  type IndexRangeBuilder,
 } from "convex/server";
 import type { DataModel } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
@@ -83,33 +84,55 @@ async function checkRange(ctx: UserRead, args: TransactionRange) {
   if (args.categoryId) await owned(ctx, args.categoryId);
   if (args.tagId) await owned(ctx, args.tagId);
 }
+function dateBounds(
+  q: Pick<IndexRangeBuilder<Doc<"transactions">, ["date"]>, "gte">,
+  from?: string,
+  to?: string,
+) {
+  return q.gte("date", from ?? "0000").lte("date", to ?? "9999");
+}
 /** Date-ordered index range for the list; search is handled separately. */
 function rangeQuery(ctx: UserRead, args: TransactionRange) {
   const transactions = ctx.db.query("transactions");
-  return (
-    args.accountId
-      ? transactions.withIndex("by_userId_and_accountId_and_date", (q) =>
-          q
-            .eq("userId", ctx.userId)
-            .eq("accountId", args.accountId!)
-            .gte("date", args.from ?? "0000")
-            .lte("date", args.to ?? "9999"),
-        )
-      : args.merchantId
-        ? transactions.withIndex("by_userId_and_merchantId_and_date", (q) =>
+  const { accountId, source, merchantId, from, to } = args;
+  const range = () => {
+    if (accountId && source) {
+      return transactions.withIndex(
+        "by_userId_and_source_and_accountId_and_date",
+        (q) =>
+          dateBounds(
             q
               .eq("userId", ctx.userId)
-              .eq("merchantId", args.merchantId!)
-              .gte("date", args.from ?? "0000")
-              .lte("date", args.to ?? "9999"),
-          )
-        : transactions.withIndex("by_userId_and_date", (q) =>
-            q
-              .eq("userId", ctx.userId)
-              .gte("date", args.from ?? "0000")
-              .lte("date", args.to ?? "9999"),
-          )
-  ).order(args.sort === "oldest" ? "asc" : "desc");
+              .eq("source", source as Doc<"transactions">["source"])
+              .eq("accountId", accountId),
+            from,
+            to,
+          ),
+      );
+    }
+    if (accountId) {
+      return transactions.withIndex("by_userId_and_accountId_and_date", (q) =>
+        dateBounds(
+          q.eq("userId", ctx.userId).eq("accountId", accountId),
+          from,
+          to,
+        ),
+      );
+    }
+    if (merchantId) {
+      return transactions.withIndex("by_userId_and_merchantId_and_date", (q) =>
+        dateBounds(
+          q.eq("userId", ctx.userId).eq("merchantId", merchantId),
+          from,
+          to,
+        ),
+      );
+    }
+    return transactions.withIndex("by_userId_and_date", (q) =>
+      dateBounds(q.eq("userId", ctx.userId), from, to),
+    );
+  };
+  return range().order(args.sort === "oldest" ? "asc" : "desc");
 }
 function searchQuery(ctx: UserRead, search: string) {
   return ctx.db
