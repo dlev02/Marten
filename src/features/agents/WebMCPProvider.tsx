@@ -16,12 +16,16 @@ import {
 } from "../../lib/siteToolStatus";
 
 export function WebMCPProvider({ children }: { children: ReactNode }) {
-  const preferences = useQuery(api.agentAccess.browserStatus, {});
+  const hasModelContext = Boolean(browserModelContext());
+  const preferences = useQuery(
+    api.agentAccess.browserStatus,
+    hasModelContext ? {} : "skip",
+  );
   const execute = useAction(api.agentAccess.execute);
   const navigate = useNavigate();
   const [registration, setRegistration] = useState<SiteToolRegistration>(
     () => ({
-      supported: Boolean(browserModelContext()),
+      supported: hasModelContext,
       count: 0,
       error: null,
     }),

@@ -75,24 +75,37 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
     from = monthStart(),
     to = monthEnd(),
     sixMonths = monthOffset(from, -5);
+  const widgets = data.profile?.widgets?.length
+    ? data.profile.widgets.filter((w) => w in widgetNames)
+    : defaultWidgets;
   // One server aggregation supplies both monthly spending and the 6-month cash
   // flow chart (and warms the exact cache entry used by Cash Flow).
-  const report = useQuery(api.transactions.reportSummary, {
-    from,
-    to,
-    timelineFrom: sixMonths,
-    timelineTo: to,
-    groupBy: "category",
-  });
+  const report = useQuery(
+    api.transactions.reportSummary,
+    widgets.includes("spending") || widgets.includes("cashFlow")
+      ? {
+          from,
+          to,
+          timelineFrom: sixMonths,
+          timelineTo: to,
+          groupBy: "category",
+        }
+      : "skip",
+  );
   const recent = usePaginatedQuery(
     api.transactions.list,
-    { from, to },
+    widgets.includes("transactions") ? { from, to } : "skip",
     { initialNumItems: 10 },
   );
-  const history = useQuery(api.workspace.netWorthHistory, {
-    from: sixMonths,
-    to: today,
-  });
+  const history = useQuery(
+    api.workspace.netWorthHistory,
+    widgets.includes("netWorth")
+      ? {
+          from: sixMonths,
+          to: today,
+        }
+      : "skip",
+  );
   const [customize, setCustomize] = useState(false),
     [range, setRange] = useState("6M"),
     [activeSpending, setActiveSpending] = useState<string | null>(null);
@@ -173,9 +186,6 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const dueThisMonthCents = allUpcoming
     .filter((r) => r.kind === "statement" || r.amountCents > 0)
     .reduce((sum, r) => sum + r.amountCents, 0);
-  const widgets = data.profile?.widgets?.length
-    ? data.profile.widgets.filter((w) => w in widgetNames)
-    : defaultWidgets;
   const complete = report !== undefined;
   const panels: Record<string, React.ReactNode> = {
     netWorth: (
