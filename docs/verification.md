@@ -1,5 +1,13 @@
 # Verification record
 
+## December 26 — Reminder delivery early exit and mutation-first email sweep
+
+- **Automated checks**: `npm test` (62 files, 474 tests, including 18 tests in `convex/reminders.test.ts`), `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), and `npm run build` all passed after merging `origin/main` (combining with merchant-scoped `automaticPaymentsForUser`).
+- **Transaction metrics & scheduling (`convex-test`, 500 transactions in window)**:
+  - Repeat `claimEmail` after reminders were already claimed dropped from 507 docs / 217,637 B to 7 docs / 1,857 B; repeat `claimBrowser` dropped from 507 docs / 217,641 B to 7 docs / 1,861 B.
+  - Verified `sweep` schedules `reminders:dispatchEmail` mutations instead of `reminderDelivery:sendDue` actions, `dispatchEmail` schedules zero actions when nothing is due or already claimed, scheduled `reminderDelivery:deliverBatch` arguments contain no email address, opt-out or missing Brevo config cancels claimed rows without sending, and unclaimed recurring bills still evaluate automatic and manual paid status with exact per-merchant deduplication.
+- **Remaining limits**: Email sending was verified against a mocked Brevo endpoint in `convex-test`; live Brevo delivery was not exercised.
+
 ## December 26 — Smaller Marten mark and brand icon caching
 
 - **Automated checks**: `npm test` (61 files, 457 tests), `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), and `npm run build` passed, with `dist/marten-mark.png` at 13,972 bytes (down from 643,662 bytes, 420×420 with full 256-level alpha and uniform `#346484`).

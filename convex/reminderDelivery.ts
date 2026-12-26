@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { internalAction, type ActionCtx } from "./_generated/server";
 import { userAction } from "./lib/access";
 import { resetCode } from "./lib/passwordReset";
 import {
@@ -68,6 +69,75 @@ export const verifyEmail = userAction({
   },
 });
 
+async function sendClaimedBatch(
+  ctx: Pick<ActionCtx, "runMutation">,
+  batch: {
+    email: string;
+    ids: Id<"reminderDeliveries">[];
+    batchId: string;
+    count: number;
+    firstDue: string;
+  },
+) {
+  let status: "sent" | "failed" = "sent";
+  try {
+    await sendReminderEmail(
+      batch.email,
+      reminderEmailContent(batch.count, batch.firstDue, process.env.SITE_URL),
+      batch.batchId,
+    );
+  } catch {
+    // Do not automatically retry an ambiguous HTTP result and risk duplicate
+    // financial mail. Settings exposes this failed attempt to the account owner.
+    status = "failed";
+  }
+  await ctx.runMutation(internal.reminders.finishEmail, {
+    ids: batch.ids,
+    batchId: batch.batchId,
+    status,
+  });
+}
+
+export const deliverBatch = internalAction({
+  args: {
+    userId: v.id("users"),
+    batchId: v.string(),
+    deliveryIds: v.array(v.id("reminderDeliveries")),
+    count: v.number(),
+    firstDue: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { userId, batchId, deliveryIds, count, firstDue }) => {
+    if (!process.env.AUTH_BREVO_KEY || !process.env.AUTH_EMAIL_FROM) {
+      await ctx.runMutation(internal.reminders.finishEmail, {
+        ids: deliveryIds,
+        batchId,
+        status: "canceled",
+      });
+      return null;
+    }
+    const email = await ctx.runQuery(internal.reminders.emailRecipient, {
+      userId,
+    });
+    if (!email) {
+      await ctx.runMutation(internal.reminders.finishEmail, {
+        ids: deliveryIds,
+        batchId,
+        status: "canceled",
+      });
+      return null;
+    }
+    await sendClaimedBatch(ctx, {
+      email,
+      ids: deliveryIds,
+      batchId,
+      count,
+      firstDue,
+    });
+    return null;
+  },
+});
+
 export const sendDue = internalAction({
   args: { userId: v.id("users") },
   returns: v.null(),
@@ -79,22 +149,12 @@ export const sendDue = internalAction({
       batchId: crypto.randomUUID(),
     });
     if (!batch?.email) return null;
-    let status: "sent" | "failed" = "sent";
-    try {
-      await sendReminderEmail(
-        batch.email,
-        reminderEmailContent(batch.count, batch.firstDue, process.env.SITE_URL),
-        batch.batchId,
-      );
-    } catch {
-      // Do not automatically retry an ambiguous HTTP result and risk duplicate
-      // financial mail. Settings exposes this failed attempt to the account owner.
-      status = "failed";
-    }
-    await ctx.runMutation(internal.reminders.finishEmail, {
+    await sendClaimedBatch(ctx, {
+      email: batch.email,
       ids: batch.ids,
       batchId: batch.batchId,
-      status,
+      count: batch.count,
+      firstDue: batch.firstDue,
     });
     return null;
   },

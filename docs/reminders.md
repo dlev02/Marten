@@ -66,8 +66,20 @@ click; it does not cache financial data or subscribe to Web Push. There is no
 closed-tab browser delivery in this version. Email is the available channel
 for reminders when Marten is closed.
 
-A Convex cron checks opted-in email preferences about every 15 minutes. It
-paginates users in groups of 50 and schedules independent internal actions.
+A Convex cron (`sweep`) checks opted-in email preferences about every 15 minutes
+when Brevo email configuration is present. It paginates users in groups of 50
+and schedules a per-user `dispatchEmail` internal mutation once the user's local
+reminder time has been reached. `dispatchEmail` re-checks Brevo configuration,
+looks up existing `reminderDeliveries` rows before running paid-status scans
+(`recurringPayments` and automatic transaction matching run only when an
+unclaimed recurring occurrence remains), claims unclaimed due reminders
+atomically, and schedules a `deliverBatch` internal action only when a non-empty
+batch is claimed. Scheduled action arguments carry only non-PII batch metadata
+(user ID, batch ID, delivery IDs, count, and earliest due date) and never an
+email address. At delivery time, `deliverBatch` re-checks Brevo configuration
+and the recipient's verified opt-in via `emailRecipient`; if either changed
+after the claim, it marks the claimed rows `canceled` without sending email. The
+legacy `sendDue` action remains temporarily for in-flight rollout safety.
 Current metadata limits remain 200 accounts and 500 recurring schedules;
 incomplete data fails closed rather than assuming a missing paid record means
 unpaid.

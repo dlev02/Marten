@@ -581,13 +581,14 @@ describe("local calendar boundaries", () => {
       expect(browserBefore.result).toBeNull();
       expect(browserBefore.documentsRead).toBe(3);
 
-      // Once local delivery time arrives (09:00 Chicago), sweep schedules sendDue.
+      // Once local delivery time arrives (09:00 Chicago), sweep schedules dispatchEmail.
       now = Date.parse("2026-09-11T14:00:00Z");
       const atDeliverySweep = await f.t.run(async (ctx) => {
         await ctx.runMutation(internal.reminders.sweep, { cursor: null });
         return ctx.db.system.query("_scheduled_functions").collect();
       });
       expect(atDeliverySweep).toHaveLength(1);
+      expect(atDeliverySweep[0].name).toBe("reminders:dispatchEmail");
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
@@ -611,6 +612,278 @@ describe("local calendar boundaries", () => {
       firstDue: "2026-09-13",
     });
     expect(statementOnly.documentsRead).toBeLessThan(25);
+  });
+  test("repeat claims skip paid-status transaction scans after reminders are already claimed", async () => {
+    const f = await fixture();
+    await verify(f);
+    await f.t.run(async (ctx) => {
+      for (let i = 0; i < 500; i++) {
+        await ctx.db.insert("transactions", {
+          userId: f.userId,
+          accountId: f.accountId,
+          merchantId: f.merchantId,
+          categoryId: f.categoryId,
+          originalName: `Sample Tx ${i}`,
+          amountCents: 2000 + i,
+          date: "2026-09-10",
+          pending: false,
+          reviewed: true,
+          hidden: false,
+          splits: [],
+          tagIds: [],
+          notes: "",
+          source: "manual",
+          searchText: `sample tx ${i}`,
+          updatedAt: now,
+          editedFields: [],
+        });
+      }
+    });
+
+    const firstEmail = await f.t.mutation(internal.reminders.claimEmail, {
+      userId: f.userId,
+      batchId: uuid("20"),
+    });
+    expect(firstEmail).toMatchObject({ count: 2, firstDue: "2026-09-13" });
+    await f.t.mutation(internal.reminders.finishEmail, {
+      ids: firstEmail!.ids,
+      batchId: firstEmail!.batchId,
+      status: "sent",
+    });
+
+    const firstBrowser = await f.alice.mutation(api.reminders.claimBrowser, {
+      batchId: uuid("21"),
+    });
+    expect(firstBrowser).toMatchObject({ count: 2, firstDue: "2026-09-13" });
+    await f.alice.mutation(api.reminders.finishBrowser, {
+      ids: firstBrowser!.ids,
+      batchId: firstBrowser!.batchId,
+      status: "sent",
+    });
+
+    const repeatEmail = await f.t.run(async (ctx) => {
+      const result = await ctx.runMutation(internal.reminders.claimEmail, {
+        userId: f.userId,
+        batchId: uuid("22"),
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      return {
+        result,
+        documentsRead: metrics.documentsRead.used,
+        bytesRead: metrics.bytesRead.used,
+      };
+    });
+    expect(repeatEmail.result).toBeNull();
+    expect(repeatEmail.documentsRead).toBeLessThan(20);
+    expect(repeatEmail.bytesRead).toBeLessThan(10_000);
+
+    const repeatBrowser = await f.alice.run(async (ctx) => {
+      const result = await ctx.runMutation(api.reminders.claimBrowser, {
+        batchId: uuid("23"),
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      return {
+        result,
+        documentsRead: metrics.documentsRead.used,
+        bytesRead: metrics.bytesRead.used,
+      };
+    });
+    expect(repeatBrowser.result).toBeNull();
+    expect(repeatBrowser.documentsRead).toBeLessThan(20);
+    expect(repeatBrowser.bytesRead).toBeLessThan(10_000);
+
+    // A new unclaimed statement reminder still fires without scanning transactions
+    // while the recurring bill remains already claimed.
+    await f.alice.mutation(api.recurring.saveStatementReminder, {
+      accountId: f.accountId,
+      dueDate: "2026-09-14",
+      statementCents: 5000,
+    });
+    const statementAfterClaimedRecurring = await f.t.run(async (ctx) => {
+      const result = await ctx.runMutation(internal.reminders.claimEmail, {
+        userId: f.userId,
+        batchId: uuid("24"),
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      return {
+        result,
+        documentsRead: metrics.documentsRead.used,
+        bytesRead: metrics.bytesRead.used,
+      };
+    });
+    expect(statementAfterClaimedRecurring.result).toMatchObject({
+      count: 1,
+      firstDue: "2026-09-14",
+    });
+    expect(statementAfterClaimedRecurring.documentsRead).toBeLessThan(20);
+    expect(statementAfterClaimedRecurring.bytesRead).toBeLessThan(10_000);
+  });
+  test("dispatchEmail claims atomically, schedules deliverBatch without email PII, and skips actions when nothing is due", async () => {
+    const f = await fixture();
+    await verify(f);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const scheduled = await f.t.run(async (ctx) => {
+        await ctx.runMutation(internal.reminders.dispatchEmail, {
+          userId: f.userId,
+        });
+        return ctx.db.system.query("_scheduled_functions").collect();
+      });
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0].name).toBe("reminderDelivery:deliverBatch");
+      expect(JSON.stringify(scheduled[0].args)).not.toContain("@");
+      expect(JSON.stringify(scheduled[0].args)).not.toContain(
+        "reminder-alice@example.test",
+      );
+
+      const batchArgs = scheduled[0].args[0] as {
+        userId: typeof f.userId;
+        batchId: string;
+        deliveryIds: Doc<"reminderDeliveries">["_id"][];
+        count: number;
+        firstDue: string;
+      };
+      expect(batchArgs).toMatchObject({
+        userId: f.userId,
+        count: 2,
+        firstDue: "2026-09-13",
+      });
+      expect(batchArgs.deliveryIds).toHaveLength(2);
+
+      // Running deliverBatch sends via Brevo with batchId idempotency and marks sent.
+      await f.t.action(internal.reminderDelivery.deliverBatch, batchArgs);
+      expect(mail).toHaveLength(2);
+      expect(mail[1].to).toEqual([{ email: "reminder-alice@example.test" }]);
+      expect(mail[1].headers.idempotencyKey).toBe(batchArgs.batchId);
+      for (const id of batchArgs.deliveryIds) {
+        expect((await f.t.run((ctx) => ctx.db.get(id)))?.status).toBe("sent");
+      }
+
+      // A repeat dispatchEmail when everything is already claimed schedules 0 new actions.
+      const afterRepeat = await f.t.run(async (ctx) => {
+        await ctx.runMutation(internal.reminders.dispatchEmail, {
+          userId: f.userId,
+        });
+        return ctx.db.system.query("_scheduled_functions").collect();
+      });
+      expect(afterRepeat).toHaveLength(1);
+
+      // Removing Brevo env between sweep and dispatchEmail prevents claiming or scheduling.
+      await f.t.run((ctx) =>
+        ctx.db.patch(f.recurringId, { nextDate: "2026-09-12" }),
+      );
+      vi.stubEnv("AUTH_BREVO_KEY", "");
+      const withMissingEnv = await f.t.run(async (ctx) => {
+        await ctx.runMutation(internal.reminders.dispatchEmail, {
+          userId: f.userId,
+        });
+        return ctx.db.system.query("_scheduled_functions").collect();
+      });
+      expect(withMissingEnv).toHaveLength(1);
+
+      // Re-enable env, dispatch a new batch, then opt out before deliverBatch runs:
+      // deliverBatch cancels the claimed delivery instead of emailing.
+      vi.stubEnv("AUTH_BREVO_KEY", "fictional-provider-key");
+      const secondDispatch = await f.t.run(async (ctx) => {
+        await ctx.runMutation(internal.reminders.dispatchEmail, {
+          userId: f.userId,
+        });
+        return ctx.db.system.query("_scheduled_functions").collect();
+      });
+      expect(secondDispatch).toHaveLength(2);
+      const secondArgs = secondDispatch[1].args[0] as typeof batchArgs;
+      await f.alice.mutation(api.reminders.saveSettings, {
+        ...defaultReminderPreferences,
+        emailEnabled: false,
+      });
+      await f.t.action(internal.reminderDelivery.deliverBatch, secondArgs);
+      expect(mail).toHaveLength(2);
+      expect(
+        (await f.t.run((ctx) => ctx.db.get(secondArgs.deliveryIds[0])))?.status,
+      ).toBe("canceled");
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+  test("unclaimed recurring bills still check automatic and manual paid status with exact merchant deduplication", async () => {
+    const f = await fixture();
+    await verify(f);
+    await f.alice.mutation(api.recurring.clearStatementReminder, {
+      accountId: f.accountId,
+    });
+
+    // Matching posted transaction marks the unclaimed bill automatically paid.
+    await f.t.run((ctx) =>
+      ctx.db.insert("transactions", {
+        userId: f.userId,
+        accountId: f.accountId,
+        merchantId: f.merchantId,
+        categoryId: f.categoryId,
+        originalName: "Fictional subscription",
+        amountCents: 1607,
+        date: "2026-09-13",
+        pending: false,
+        reviewed: true,
+        hidden: false,
+        splits: [],
+        tagIds: [],
+        notes: "",
+        source: "manual",
+        searchText: "fictional subscription",
+        updatedAt: now,
+        editedFields: [],
+      }),
+    );
+    expect(
+      await f.t.mutation(internal.reminders.claimEmail, {
+        userId: f.userId,
+        batchId: uuid("30"),
+      }),
+    ).toBeNull();
+    expect(
+      await f.alice.mutation(api.reminders.claimBrowser, {
+        batchId: uuid("31"),
+      }),
+    ).toBeNull();
+
+    // Explicitly marking the occurrence unpaid overrides the automatic match.
+    await f.alice.mutation(api.recurring.setPaid, {
+      recurringId: f.recurringId,
+      date: "2026-09-14",
+      paid: false,
+    });
+    expect(
+      await f.t.mutation(internal.reminders.claimEmail, {
+        userId: f.userId,
+        batchId: uuid("32"),
+      }),
+    ).toMatchObject({ count: 1, firstDue: "2026-09-14" });
+
+    // A second unclaimed active schedule on the same account + merchant shares the
+    // single matching transaction with the already-claimed schedule, so the match is
+    // ambiguous (uses === 2) and must NOT be skipped as automatically paid.
+    await f.t.run((ctx) =>
+      ctx.db.insert("recurring", {
+        userId: f.userId,
+        accountId: f.accountId,
+        merchantId: f.merchantId,
+        categoryId: f.categoryId,
+        name: "Second fictional subscription",
+        amountCents: 1607,
+        frequency: "monthly",
+        nextDate: "2026-09-14",
+        active: true,
+        source: "manual",
+        note: "",
+      }),
+    );
+    expect(
+      await f.t.mutation(internal.reminders.claimEmail, {
+        userId: f.userId,
+        batchId: uuid("33"),
+      }),
+    ).toMatchObject({ count: 1, firstDue: "2026-09-14" });
   });
 });
 
