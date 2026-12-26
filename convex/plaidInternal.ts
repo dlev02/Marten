@@ -25,6 +25,7 @@ import {
   bankTransaction,
   environment,
   errorAttention,
+  isAccessEndedError,
   pendingReconnectMessage,
   safeError,
   defaultBankCategory,
@@ -192,8 +193,7 @@ function syncIssue(
   error?: string,
   attention?: ConnectionAttention,
 ) {
-  if (!pendingReconnect || (error && attention === "reconnect"))
-    return { error, attention };
+  if (!pendingReconnect) return { error, attention };
   return {
     error: error
       ? `${pendingReconnectMessage} ${error}`
@@ -202,15 +202,13 @@ function syncIssue(
   };
 }
 
-// An actual login failure supersedes the advance notice. A partial product
-// warning from finish() can still leave the bank connection working.
 function syncFailure(
   item: Doc<"plaidItems">,
   error: string,
   attention: ConnectionAttention,
+  accessEnded = false,
 ) {
-  const pendingReconnect =
-    attention === "reconnect" ? undefined : item.pendingReconnect;
+  const pendingReconnect = accessEnded ? undefined : item.pendingReconnect;
   return { pendingReconnect, ...syncIssue(pendingReconnect, error, attention) };
 }
 
@@ -958,8 +956,11 @@ export const finish = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const item = await fenced(ctx, args);
+    // A product warning can ask for reconnect without ending access to the
+    // whole Item. Show that request once and keep the underlying notice.
+    const productReconnect = args.warning && args.attention === "reconnect";
     const issue = syncIssue(
-      item.pendingReconnect,
+      item.pendingReconnect && !productReconnect,
       args.warning,
       args.warning ? (args.attention ?? "wait") : undefined,
     );
@@ -979,6 +980,7 @@ export const fail = internalMutation({
     ...itemArgs,
     error: v.string(),
     attention: v.optional(connectionAttention),
+    accessEnded: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -986,7 +988,12 @@ export const fail = internalMutation({
     if (item?.syncVersion === args.version && item.status !== "disconnected")
       await ctx.db.patch(item._id, {
         status: "error",
-        ...syncFailure(item, args.error, args.attention ?? "reconnect"),
+        ...syncFailure(
+          item,
+          args.error,
+          args.attention ?? "reconnect",
+          args.accessEnded,
+        ),
         syncLease: undefined,
       });
     return null;
@@ -1038,27 +1045,23 @@ export const webhook = internalMutation({
       .withIndex("by_plaidItemId", (q) => q.eq("plaidItemId", args.plaidItemId))
       .unique();
     if (!item || item.status === "disconnected") return null;
-    if (args.code === "USER_PERMISSION_REVOKED") {
-      await ctx.db.patch(item._id, {
-        status: "error",
-        pendingReconnect: undefined,
-        error:
-          "Bank access was revoked. Disconnect this connection or reconnect to grant access again.",
-        attention: "reconnect",
-        syncVersion: (item.syncVersion ?? 0) + 1,
-        syncLease: undefined,
-      });
-      return null;
-    }
     const pending =
       args.code === "PENDING_DISCONNECT" || args.code === "PENDING_EXPIRATION";
-    if (args.errorCode || pending) {
-      const code = args.errorCode ?? args.code;
+    const code =
+      pending || args.code === "USER_PERMISSION_REVOKED"
+        ? args.code
+        : args.errorCode;
+    if (code) {
       await ctx.db.patch(item._id, {
         status: "error",
         ...(pending
           ? { pendingReconnect: true, ...syncIssue(true) }
-          : syncFailure(item, safeError(code), errorAttention(code))),
+          : syncFailure(
+              item,
+              safeError(code),
+              errorAttention(code),
+              isAccessEndedError(code),
+            )),
         syncVersion: (item.syncVersion ?? 0) + 1,
         syncLease: undefined,
       });

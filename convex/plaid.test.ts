@@ -920,6 +920,54 @@ describe("Plaid sync orchestration", () => {
     });
   });
 
+  test.each([
+    ["sync", "INTERNAL_SERVER_ERROR"],
+    ["webhook", "UNKNOWN"],
+  ])(
+    "a %s reporting %s keeps the advance notice through a clean retry",
+    async (source, errorCode) => {
+      configure();
+      const { t, asUser, itemId } = await fixture();
+      const plaidItemId = "sample-item";
+      await t.mutation(internal.plaidInternal.webhook, {
+        plaidItemId,
+        code: "PENDING_EXPIRATION",
+      });
+      if (source === "sync") {
+        vi.stubGlobal("fetch", async () =>
+          Response.json({ error_code: errorCode }, { status: 500 }),
+        );
+        await t.action(internal.plaid.syncItem, { itemId });
+      } else {
+        await t.mutation(internal.plaidInternal.webhook, {
+          plaidItemId,
+          code: "ERROR",
+          errorCode,
+        });
+      }
+      const notice = {
+        pendingReconnect: true,
+        status: "error",
+        attention: "reconnect",
+        error: expect.stringMatching(/Reconnect this bank soon/),
+      };
+      expect(await t.run((ctx) => ctx.db.get(itemId))).toMatchObject(notice);
+
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ accounts: [account], item: { products: [] } }),
+      );
+      await t.action(internal.plaid.syncItem, { itemId });
+      const data = await asUser.query(api.workspace.metadata, {});
+      expect(data.institutions[0]).toMatchObject({
+        ...notice,
+        syncedAt: expect.any(Number),
+      });
+      expect(getConnectionIssues(data)[0].body).toMatch(
+        /Reconnect this bank soon/,
+      );
+    },
+  );
+
   test.each(["webhook", "sync"])(
     "a login failure from a %s replaces the advance notice with the last sync date",
     async (source) => {

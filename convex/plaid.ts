@@ -21,6 +21,7 @@ import {
   publicRequest,
   PlaidFailure,
   errorAttention,
+  isAccessEndedError,
   safeError,
   normalizeAccount,
   normalizeTransaction,
@@ -611,6 +612,8 @@ async function runSync(
     await ctx.runMutation(internal.plaidInternal.fail, {
       itemId,
       version,
+      accessEnded:
+        error instanceof PlaidFailure && isAccessEndedError(error.code),
       error:
         error instanceof PlaidFailure
           ? error.message
