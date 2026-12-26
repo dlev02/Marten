@@ -9,6 +9,8 @@ export type PaymentStatus = {
   date: string;
   paid: boolean;
 };
+const MAX_TRANSACTIONS = 12000;
+const MAX_MERCHANT_QUERIES = 40;
 const shift = (date: string, days: number) =>
   new Date(Date.parse(date + "T12:00:00Z") + days * 86400000)
     .toISOString()
@@ -90,20 +92,68 @@ export async function automaticPaymentsForUser(
       .take(501));
   if (schedules.length > 500)
     throw new ConvexError("Use up to 500 recurring schedules.");
-  if (!schedules.some((schedule) => schedule.active)) return [];
-  const transactions = await ctx.db
-    .query("transactions")
-    .withIndex("by_userId_and_date", (q) =>
-      q
-        .eq("userId", ctx.userId)
-        .gte("date", shift(from, -9))
-        .lte("date", shift(to, 9)),
-    )
-    .take(12001);
-  if (transactions.length > 12000)
-    throw new ConvexError(
-      "Choose a shorter period to match recurring payments. This range has more than 12,000 transactions.",
+  const activeSchedules = schedules.filter((s) => s.active);
+  const occurringMerchantIds = new Set(
+    activeSchedules
+      .filter((s) => recurringDates(s.nextDate, s.frequency, from, to).length)
+      .map((s) => s.merchantId),
+  );
+  if (!occurringMerchantIds.size) return [];
+
+  const transactions: Doc<"transactions">[] = [];
+  function append(batch: Doc<"transactions">[]) {
+    if (transactions.length + batch.length > MAX_TRANSACTIONS)
+      throw new ConvexError(
+        "Choose a shorter period to match recurring payments. This range has more than 12,000 transactions.",
+      );
+    transactions.push(...batch);
+  }
+
+  if (occurringMerchantIds.size > MAX_MERCHANT_QUERIES) {
+    append(
+      await ctx.db
+        .query("transactions")
+        .withIndex("by_userId_and_date", (q) =>
+          q
+            .eq("userId", ctx.userId)
+            .gte("date", shift(from, -9))
+            .lte("date", shift(to, 9)),
+        )
+        .take(MAX_TRANSACTIONS + 1),
     );
+  } else {
+    // A neighboring occurrence can compete for the same posted charge.
+    const windows = new Map<Id<"merchants">, { first: string; last: string }>();
+    const start = shift(from, -6),
+      end = shift(to, 6);
+    for (const s of activeSchedules) {
+      if (!occurringMerchantIds.has(s.merchantId)) continue;
+      for (const date of recurringDates(s.nextDate, s.frequency, start, end)) {
+        const window = windows.get(s.merchantId);
+        if (!window) windows.set(s.merchantId, { first: date, last: date });
+        else {
+          if (date < window.first) window.first = date;
+          if (date > window.last) window.last = date;
+        }
+      }
+    }
+    // Share one read budget across merchants, including the overflow probe.
+    for (const [merchantId, { first, last }] of windows) {
+      const remaining = MAX_TRANSACTIONS - transactions.length;
+      append(
+        await ctx.db
+          .query("transactions")
+          .withIndex("by_userId_and_merchantId_and_date", (q) =>
+            q
+              .eq("userId", ctx.userId)
+              .eq("merchantId", merchantId)
+              .gte("date", shift(first, -3))
+              .lte("date", shift(last, 3)),
+          )
+          .take(remaining + 1),
+      );
+    }
+  }
   return automaticRecurringPayments(schedules, transactions, from, to);
 }
 

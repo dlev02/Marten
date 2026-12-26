@@ -23,6 +23,9 @@ import { plaidRequest } from "./lib/plaidApi";
 import { seedCategories, seedSample } from "./sample";
 import {
   changeMerchantCount,
+  createVerifiedRefs,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
   refreshSearch,
   unionTags,
   type TransactionFields,
@@ -1139,6 +1142,8 @@ export const mergeAccounts = userMutation({
       )
       .take(40);
     const claimedTargets = new Set<string>();
+    const verified = createVerifiedRefs();
+    const merchantDeltas: MerchantCountDeltas = new Map();
     for (const row of transactions) {
       // Stale pending authorizations from a retired copy should not linger
       // alongside a live connected account.
@@ -1149,7 +1154,7 @@ export const mergeAccounts = userMutation({
           .take(100);
         for (const entry of activity) await ctx.db.delete(entry._id);
         if (!row.removedFromBank)
-          await changeMerchantCount(ctx, row.merchantId, null);
+          await changeMerchantCount(ctx, row.merchantId, null, merchantDeltas);
         await ctx.db.delete(row._id);
         matched++;
         continue;
@@ -1250,15 +1255,21 @@ export const mergeAccounts = userMutation({
         attachmentCount:
           (synced.attachmentCount ?? 0) + movedAttachments || undefined,
         updatedAt: Date.now(),
-        searchText: await refreshSearch(ctx, merged),
+        searchText: await refreshSearch(ctx, merged, verified),
       });
       if (patch.merchantId && patch.merchantId !== synced.merchantId)
-        await changeMerchantCount(ctx, synced.merchantId, patch.merchantId);
+        await changeMerchantCount(
+          ctx,
+          synced.merchantId,
+          patch.merchantId,
+          merchantDeltas,
+        );
       if (!row.removedFromBank)
-        await changeMerchantCount(ctx, row.merchantId, null);
+        await changeMerchantCount(ctx, row.merchantId, null, merchantDeltas);
       await ctx.db.delete(row._id);
       matched++;
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     if (transactions.length) return { done: false, moved, matched };
     const balances = await ctx.db
       .query("balances")

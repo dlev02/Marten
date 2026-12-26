@@ -19,6 +19,7 @@ import {
 import {
   listTransactionsForUser,
   updateOne,
+  updateOwnedTransaction,
   type TransactionReviewFilters,
 } from "../transactions";
 import {
@@ -48,7 +49,12 @@ import {
 } from "../settings";
 import { runForecast, type ForecastInputs } from "./forecast";
 import { normalize, recurringDates } from "./finance";
-import { unionTags } from "./transactions";
+import {
+  createVerifiedRefs,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
+  unionTags,
+} from "./transactions";
 import {
   createAgentAccount,
   recordAccountSnapshots,
@@ -775,7 +781,12 @@ export async function executeAgentWrite(
         ),
       };
       // Removed tags are not re-validated by the row check, so own them here.
-      for (const tagId of tagChange?.tagIds ?? []) await owned(ctx, tagId);
+      const verified = createVerifiedRefs();
+      const merchantDeltas: MerchantCountDeltas = new Map();
+      for (const tagId of tagChange?.tagIds ?? []) {
+        await owned(ctx, tagId);
+        verified.verifiedIds.add(tagId);
+      }
       const fields = [
         ...new Set([
           ...Object.keys(args.patch ?? {}),
@@ -794,13 +805,20 @@ export async function executeAgentWrite(
             tagChange.mode === "add"
               ? unionTags(current.tagIds, tagChange.tagIds)
               : current.tagIds.filter((tag) => !tagChange.tagIds.includes(tag));
-        await updateOne(ctx, id, changes);
+        await updateOwnedTransaction(
+          ctx,
+          current,
+          changes,
+          merchantDeltas,
+          verified,
+        );
         rows.push({
           id,
           before: snapshot(current),
-          after: snapshot(await owned(ctx, id)),
+          after: snapshot({ ...current, ...changes }),
         });
       }
+      await flushMerchantCountDeltas(ctx, merchantDeltas);
       return {
         updated: ids.length,
         changed: fields,
