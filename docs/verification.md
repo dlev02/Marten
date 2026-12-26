@@ -1,5 +1,9 @@
 # Verification record
 
+## December 26 — Skip unused subscriptions
+
+I checked fictional demo data in Chromium at desktop, tablet and phone widths across both themes. On fresh loads I inspected outgoing Convex query names. Dashboard requested all three queries with the four related widgets visible and none with them hidden. Restoring the widgets loaded their panels. With an investment account, Preferences requested the count only with activity off. The global browser status query ran with native modelContext and disappeared with it masked. I did not measure billed reads or exercise a workspace without investments. The cache can retain earlier subscriptions for ten minutes. All 446 tests, lint and build passed.
+
 ## December 25 — Stop, resume, and merge single accounts
 
 - **Live dev backend (`stoic-narwhal-224`)**: Deployed the additive schema and functions via `npx convex dev --once`.

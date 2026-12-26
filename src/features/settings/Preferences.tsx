@@ -51,6 +51,10 @@ export function Preferences() {
   const hideAmounts = useAmountsHidden();
   const sidebarLabels = useSidebarLabels();
   const data = useData(),
+    investmentActivity = data.profile?.investmentActivity ?? false,
+    hasInvestmentAccount = data.accounts.some(
+      (account) => account.kind === "investment",
+    ),
     task = useTask(),
     save = useMutation(api.workspace.saveProfile),
     clearSample = useMutation(api.workspace.clearSample),
@@ -59,7 +63,10 @@ export function Preferences() {
       api.transactions.removeInvestmentActivity,
     ),
     importInvestmentActivity = useAction(api.simplefin.importAccounts),
-    investment = useQuery(api.transactions.investmentActivity, {}),
+    investment = useQuery(
+      api.transactions.investmentActivity,
+      !investmentActivity && hasInvestmentAccount ? {} : "skip",
+    ),
     deleteAccount = useMutation(api.accountDeletion.deleteAccount),
     deletion = useQuery(api.accountDeletion.status, {}),
     toast = useToast(),
@@ -89,7 +96,6 @@ export function Preferences() {
     deleteWord === "DELETE" &&
     !!deletion?.email &&
     normalizeEmail(deleteEmail) === normalizeEmail(deletion.email);
-  const investmentActivity = data.profile?.investmentActivity ?? false;
   // Investment accounts the bridge already serves; a backfill re-reads them
   // from their import start date once the preference is switched on.
   const bridgedInvestmentAccounts = data.accounts.filter(
