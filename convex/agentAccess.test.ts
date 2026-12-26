@@ -1634,4 +1634,107 @@ describe("expanded agent tool surface", () => {
       }),
     ).toMatchObject({ before: false, after: true });
   });
+  test("resolves only owned names in get_rules and list_recurring without failing on missing or foreign ids", async () => {
+    const f = await fixture();
+    await f.enable();
+    const { alice, bob } = f.seed;
+    await f.t.run(async (ctx) => {
+      const deletedTagId = await ctx.db.insert("tags", {
+        userId: alice.userId,
+        name: "Temporary",
+        color: "#000000",
+        order: 9,
+      });
+      await ctx.db.delete(deletedTagId);
+      await ctx.db.insert("rules", {
+        userId: alice.userId,
+        name: "Targeted lookup check",
+        match: "all",
+        conditions: [
+          { field: "account", operator: "equals", value: alice.accountId },
+          { field: "account", operator: "equals", value: bob.accountId },
+          { field: "account", operator: "equals", value: "not-an-id" },
+          { field: "category", operator: "equals", value: alice.categoryId },
+          { field: "category", operator: "equals", value: bob.categoryId },
+          { field: "statement", operator: "contains", value: "MARKET" },
+        ],
+        actions: {
+          merchantId: alice.merchantId,
+          categoryId: bob.categoryId,
+          tagIds: [alice.tagId, deletedTagId, bob.tagId],
+        },
+        enabled: true,
+        order: 0,
+      });
+      await ctx.db.patch(alice.accountId, {
+        dueDate: "2026-09-25",
+        statementCents: 4500,
+      });
+      await ctx.db.insert("recurring", {
+        userId: alice.userId,
+        accountId: alice.accountId,
+        merchantId: alice.merchantId,
+        categoryId: alice.categoryId,
+        amountCents: 1200,
+        frequency: "monthly",
+        nextDate: "2026-10-01",
+        active: true,
+        source: "manual",
+        note: "",
+      });
+      await ctx.db.insert("recurring", {
+        userId: alice.userId,
+        accountId: bob.accountId,
+        merchantId: bob.merchantId,
+        categoryId: bob.categoryId,
+        amountCents: 999,
+        frequency: "monthly",
+        nextDate: "2026-10-05",
+        active: true,
+        source: "manual",
+        note: "",
+      });
+    });
+
+    const rules = await f.call<Row>("get_rules");
+    expect(rules.rules).toHaveLength(1);
+    expect(rules.rules[0].conditions).toMatchObject([
+      { field: "account", accountName: "alice checking" },
+      { field: "account", accountName: null },
+      { field: "account", accountName: null },
+      { field: "category", categoryName: "Groceries" },
+      { field: "category", categoryName: null },
+      { field: "statement", value: "MARKET" },
+    ]);
+    expect(rules.rules[0].conditions[5]).not.toHaveProperty("accountName");
+    expect(rules.rules[0].conditions[5]).not.toHaveProperty("categoryName");
+    expect(rules.rules[0].actionNames).toEqual({
+      merchant: "alice market",
+      category: null,
+      tags: ["Fictional tag", null, null],
+    });
+
+    const recurring = await f.call<Row>("list_recurring");
+    expect(recurring.recurring).toMatchObject([
+      {
+        accountName: "alice checking",
+        merchantName: "alice market",
+        categoryName: "Groceries",
+      },
+      {
+        accountName: null,
+        merchantName: null,
+        categoryName: null,
+      },
+    ]);
+    expect(recurring.statements).toEqual([
+      {
+        accountId: alice.accountId,
+        name: "alice checking",
+        dueDate: "2026-09-25",
+        statementCents: 4500,
+      },
+    ]);
+    expect(recurring.complete).toBe(true);
+  });
 });
