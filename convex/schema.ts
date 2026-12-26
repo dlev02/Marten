@@ -589,6 +589,7 @@ export default defineSchema({
       v.literal("disconnected"),
     ),
     products: v.array(v.string()),
+    pendingReconnect: v.optional(v.boolean()),
     error: v.optional(v.string()),
     attention: v.optional(connectionAttention),
     syncedAt: v.optional(v.number()),

@@ -189,6 +189,14 @@ function accountConnection(
     return { label: providerLabel, color: "var(--muted)" };
   }
   const item = institutions.find((row) => row._id === account.itemId);
+  if (item?.status === "error" || item?.pendingReconnect) {
+    const attention = item.attention ?? "reconnect";
+    return {
+      label: attention === "wait" ? "Update delayed" : "Reconnect needed",
+      color: "var(--warning)",
+      attention,
+    };
+  }
   switch (item?.status) {
     case "connected":
       if (account.presentInLastSync === false)
@@ -196,14 +204,6 @@ function accountConnection(
       return { label: "Connected", color: "var(--positive)" };
     case "syncing":
       return { label: "Updating", color: "var(--blue)" };
-    case "error": {
-      const attention = item.attention ?? "reconnect";
-      return {
-        label: attention === "wait" ? "Update delayed" : "Reconnect needed",
-        color: "var(--warning)",
-        attention,
-      };
-    }
     case "disconnected":
       return { label: "Disconnected", color: "var(--muted)" };
     default:
