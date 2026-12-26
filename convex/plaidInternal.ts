@@ -29,6 +29,8 @@ import {
 } from "./lib/plaidApi";
 import {
   applyRules,
+  loadRuleContext,
+  type RuleContext,
   canAdoptBankRow,
   changeMerchantCount,
   findBankDuplicateTransaction,
@@ -436,26 +438,32 @@ export const updateAccounts = internalMutation({
     return null;
   },
 });
+type CategoryCache = {
+  categories?: Omit<Doc<"categories">, "_creationTime">[];
+  groups?: Omit<Doc<"groups">, "_creationTime">[];
+};
+
 async function defaultCategory(
   ctx: MutationCtx,
+  cache: CategoryCache,
   userId: Id<"users">,
   primary: string,
   amount: number,
 ) {
-  const categories = await ctx.db
+  const categories = (cache.categories ??= await ctx.db
     .query("categories")
     .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(500);
+    .take(500));
   const { name, kind } = defaultBankCategory(primary, amount);
   const found = categories.find((c) => c.name === name);
   if (found) return found._id;
-  const groups = await ctx.db
+  const groups = (cache.groups ??= await ctx.db
     .query("groups")
     .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(100);
-  const groupId =
-    groups.find((g) => g.kind === kind)?._id ??
-    (await ctx.db.insert("groups", {
+    .take(100));
+  let groupId = groups.find((g) => g.kind === kind)?._id;
+  if (!groupId) {
+    const group = {
       userId,
       name:
         kind === "expense"
@@ -465,15 +473,21 @@ async function defaultCategory(
             : "Transfers",
       kind,
       order: groups.length,
-    }));
-  return await ctx.db.insert("categories", {
+    };
+    groupId = await ctx.db.insert("groups", group);
+    groups.push({ ...group, _id: groupId });
+  }
+  const category = {
     userId,
     groupId,
     name,
     emoji: kind === "transfer" ? "↔" : "•",
     order: categories.length,
     enabled: true,
-  });
+  };
+  const categoryId = await ctx.db.insert("categories", category);
+  categories.push({ ...category, _id: categoryId });
+  return categoryId;
 }
 export const ingestTransactions = internalMutation({
   args: {
@@ -492,16 +506,25 @@ export const ingestTransactions = internalMutation({
     const profile = await liveProfile(ctx, item.userId);
     const userCtx = { ...ctx, userId: item.userId };
     const excluded = excludedAccountIds(item);
+    const categoryCache: CategoryCache = {};
+    let ruleContext: RuleContext | undefined;
+    const accounts = new Map<string, Doc<"accounts"> | null>();
     const twins = new Set(args.twinIds);
     let aliases: Set<string> | undefined;
     for (const incoming of args.transactions) {
       if (excluded.has(incoming.accountId)) continue;
-      const account = await ctx.db
-        .query("accounts")
-        .withIndex("by_userId_and_plaidAccountId", (q) =>
-          q.eq("userId", item.userId).eq("plaidAccountId", incoming.accountId),
-        )
-        .unique();
+      let account = accounts.get(incoming.accountId);
+      if (account === undefined) {
+        account = await ctx.db
+          .query("accounts")
+          .withIndex("by_userId_and_plaidAccountId", (q) =>
+            q
+              .eq("userId", item.userId)
+              .eq("plaidAccountId", incoming.accountId),
+          )
+          .unique();
+        accounts.set(incoming.accountId, account);
+      }
       if (!account || account.itemId !== item._id) {
         aliases ??= redundantAliases(
           await ctx.db
@@ -742,25 +765,31 @@ export const ingestTransactions = internalMutation({
         !merchant.logoStorageId
       )
         await ctx.db.patch(merchant._id, { logoUrl: incoming.logoUrl });
-      const fields = await applyRules(userCtx, {
-        accountId: account._id,
-        merchantId: merchant._id,
-        categoryId: await defaultCategory(
-          ctx,
-          item.userId,
-          incoming.category,
-          incoming.amountCents,
-        ),
-        date: incoming.date,
-        amountCents: incoming.amountCents,
-        originalName: incoming.name,
-        notes: "",
-        tagIds: [],
-        reviewed: !profile.reviewNew,
-        hidden: false,
-        pending: incoming.pending,
-        splits: [],
-      });
+      const fields = await applyRules(
+        userCtx,
+        {
+          accountId: account._id,
+          merchantId: merchant._id,
+          categoryId: await defaultCategory(
+            ctx,
+            categoryCache,
+            item.userId,
+            incoming.category,
+            incoming.amountCents,
+          ),
+          date: incoming.date,
+          amountCents: incoming.amountCents,
+          originalName: incoming.name,
+          notes: "",
+          tagIds: [],
+          reviewed: !profile.reviewNew,
+          hidden: false,
+          pending: incoming.pending,
+          splits: [],
+        },
+        [],
+        (ruleContext ??= await loadRuleContext(userCtx)),
+      );
       await ctx.db.insert("transactions", {
         ...fields,
         userId: item.userId,
@@ -787,6 +816,7 @@ export const removeTransactions = internalMutation({
       throw new ConvexError(
         "Sync batches must contain at most 100 transactions.",
       );
+    const accounts = new Map<Id<"accounts">, Doc<"accounts"> | null>();
     for (const plaidId of args.transactionIds) {
       const row = await ctx.db
         .query("transactions")
@@ -795,7 +825,11 @@ export const removeTransactions = internalMutation({
         )
         .unique();
       if (row && !row.removedFromBank) {
-        const account = await ctx.db.get(row.accountId);
+        let account = accounts.get(row.accountId);
+        if (account === undefined) {
+          account = await ctx.db.get("accounts", row.accountId);
+          accounts.set(row.accountId, account);
+        }
         if (account?.itemId !== item._id) continue;
         await ctx.db.patch(row._id, {
           removedFromBank: true,

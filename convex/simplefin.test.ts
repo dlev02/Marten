@@ -1109,3 +1109,42 @@ test("SimpleFIN credential replacement preserves existing account mappings, sugg
     attention: "reconnect",
   });
 });
+
+test("one import shares a fallback category and applies rules to each new row", async () => {
+  const { t, userId, asUser, remote, importArgs } = await fixture();
+  remote.accounts[0].transactions = ["CAFE", "SHOP", "CAFE"].map(
+    (description, i) => ({
+      id: `purchase-${i}`,
+      posted: day("2026-09-08") + i * 86400,
+      amount: `-${i + 1}.00`,
+      description,
+      pending: false,
+    }),
+  );
+  await t.run((ctx) =>
+    ctx.db.insert("rules", {
+      userId,
+      name: "Review cafe purchases",
+      enabled: true,
+      order: 0,
+      match: "all",
+      conditions: [{ field: "statement", operator: "contains", value: "CAFE" }],
+      actions: { reviewed: true },
+    }),
+  );
+  await asUser.action(api.simplefin.importAccounts, importArgs);
+  await t.run(async (ctx) => {
+    const groups = await ctx.db.query("groups").collect();
+    const categories = await ctx.db.query("categories").collect();
+    expect(groups).toMatchObject([{ kind: "expense", order: 0 }]);
+    expect(categories).toMatchObject([
+      { groupId: groups[0]._id, name: "Uncategorized", enabled: true, order: 0 },
+    ]);
+    const rows = await ctx.db.query("transactions").collect();
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(row.categoryId).toBe(categories[0]._id);
+      expect(row.reviewed).toBe(row.originalName === "CAFE");
+    }
+  });
+});
