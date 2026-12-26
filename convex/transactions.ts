@@ -1416,7 +1416,7 @@ export async function importMappedRows(
         merchantsByName.set(normalizedName, merchant);
         rememberOwnedMerchant(verified, merchant);
       }
-      const importedId = await insertTransaction(
+      await insertTransaction(
         ctx,
         {
           ...fields,
@@ -1434,12 +1434,11 @@ export async function importMappedRows(
         categoryMatched ? ["categoryId"] : [],
         merchantDeltas,
         verified,
-      );
-      if (descriptionInferred || importJobId)
-        await ctx.db.patch(importedId, {
-          importJobId,
+        {
+          ...(importJobId ? { importJobId } : {}),
           ...(descriptionInferred ? { importMatchDisabled: true } : {}),
-        });
+        },
+      );
       inserted++;
     }
     await flushMerchantCountDeltas(ctx, merchantDeltas);
