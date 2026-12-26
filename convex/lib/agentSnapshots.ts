@@ -9,7 +9,11 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import { owned, date as validDate, type UserMutationCtx } from "./access";
 import { ACCOUNT_SUBTYPES, type AgentToolInput } from "./agentTools";
-import { importBalancesForUser, saveAccountForUser } from "../workspace";
+import {
+  importBalancesForUser,
+  loadWorkspaceAccounts,
+  saveAccountForUser,
+} from "../workspace";
 import { saveAgentCreditScore } from "../creditScores";
 import { writerStamp, type AgentActor } from "./agentActor";
 import { normalize } from "./finance";
@@ -79,10 +83,7 @@ export async function createAgentAccount(
     if (input.balanceDate > shiftDay(todayUtc(), 1))
       throw new ConvexError("balanceDate cannot be in the future.");
   }
-  const accounts = await ctx.db
-    .query("accounts")
-    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-    .take(201);
+  const accounts = await loadWorkspaceAccounts(ctx);
   const institution = normalize(input.institution);
   const existing = accounts.find(
     (account) =>
@@ -100,21 +101,25 @@ export async function createAgentAccount(
         ? "This account already exists. Use record_account_snapshot with its _id to update its balance."
         : "This account is connected to a bank in Marten; its balances come from that connection.",
     };
-  if (accounts.length >= 200)
-    throw new ConvexError("A workspace can have up to 200 accounts.");
-  const id = await saveAccountForUser(ctx, {
-    name: input.name,
-    institution: input.institution,
-    mask: input.mask ?? "",
-    kind: input.kind,
-    subtype,
-    balanceCents: input.balanceCents,
-    currency: "USD",
-    hidden: false,
-    excludeNetWorth: false,
-    closed: false,
-    ...(input.limitCents !== undefined ? { limitCents: input.limitCents } : {}),
-  });
+  const id = await saveAccountForUser(
+    ctx,
+    {
+      name: input.name,
+      institution: input.institution,
+      mask: input.mask ?? "",
+      kind: input.kind,
+      subtype,
+      balanceCents: input.balanceCents,
+      currency: "USD",
+      hidden: false,
+      excludeNetWorth: false,
+      closed: false,
+      ...(input.limitCents !== undefined
+        ? { limitCents: input.limitCents }
+        : {}),
+    },
+    accounts,
+  );
   const stamp = writerStamp(ctx.agent);
   // The opening balance is dated when the assistant says it was observed.
   const opening = await ctx.db

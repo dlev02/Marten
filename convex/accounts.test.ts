@@ -399,6 +399,42 @@ describe("Monarch-style imports", () => {
   });
 });
 describe("account and workspace boundaries", () => {
+  test("manual accounts can be edited but not added at the 200-account workspace limit", async () => {
+    const { t, users, alice, bob } = await fixture();
+    await bob.mutation(api.workspace.saveAccount, accountFields);
+    await t.run(async (ctx) => {
+      for (let i = 1; i < 200; i++)
+        await ctx.db.insert("accounts", {
+          ...accountFields,
+          userId: users.alice,
+          name: `Account ${i}`,
+          manual: true,
+          updatedAt: 123,
+        });
+    });
+    const id = await alice.mutation(api.workspace.saveAccount, accountFields);
+    await expect(
+      alice.mutation(api.workspace.saveAccount, {
+        ...accountFields,
+        name: "One too many",
+      }),
+    ).rejects.toMatchObject({
+      name: "ConvexError",
+      data: "This workspace supports up to 200 accounts.",
+    });
+
+    await alice.mutation(api.workspace.saveAccount, {
+      ...accountFields,
+      id,
+      name: "Renamed checking",
+    });
+    const accounts = await alice.query(api.workspace.accountsSlice, {});
+    expect(accounts).toHaveLength(200);
+    expect(accounts.find((account) => account._id === id)?.name).toBe(
+      "Renamed checking",
+    );
+  });
+
   test("manual balances validate ownership and imports upsert without changing current balance", async () => {
     const { t, alice, bob } = await fixture();
     const id = await alice.mutation(api.workspace.saveAccount, accountFields);
