@@ -529,6 +529,37 @@ test("tag deletion catches backdated inserts and edits during verification", asy
     expect((await f.t.run((ctx) => ctx.db.get(id)))?.tagIds).toEqual([f.tagB]);
 });
 
+test("a fresh tag deletion restarts stale verification and an empty string resumes it", async () => {
+  const f = await fixture();
+  const first = await f.create();
+  await f.alice.mutation(api.transactions.importCsv, {
+    batchId: "verification",
+    rows: Array.from({ length: 100 }, (_, i) => ({
+      ...f.fields,
+      key: String(i),
+    })),
+  });
+  const id = f.tagA;
+  await f.t.run((ctx) => ctx.db.patch(id, { verificationCursor: "obsolete" }));
+
+  const page = await f.alice.mutation(api.settings.deleteTag, {
+    id,
+    cursor: null,
+  });
+  expect(page.done).toBe(false);
+  expect((await f.t.run((ctx) => ctx.db.get(first)))?.tagIds).toEqual([]);
+  expect((await f.t.run((ctx) => ctx.db.get(id)))?.verificationCursor).toBe(
+    page.cursor,
+  );
+
+  const last = await f.alice.mutation(api.settings.deleteTag, {
+    id,
+    cursor: "",
+  });
+  expect(last.done).toBe(true);
+  expect(await f.t.run((ctx) => ctx.db.get(id))).toBeNull();
+});
+
 test("investment cleanup keeps a merchant used only by withdrawn bank history", async () => {
   const f = await fixture();
   const empty = await f.alice.mutation(api.settings.saveMerchant, {

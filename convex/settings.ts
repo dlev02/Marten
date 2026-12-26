@@ -311,6 +311,9 @@ async function referencePage(
   numItems: number,
 ) {
   const verifying = source.verificationCursor !== undefined;
+  // A fresh request can recover from an obsolete saved cursor. Any string,
+  // including the empty continuation marker, resumes server-side progress.
+  const resume = verifying && typeof cursor === "string";
   const index = verifying
     ? "by_userId_and_referenceCommit"
     : "by_userId_and_date";
@@ -318,7 +321,7 @@ async function referencePage(
     .query("transactions")
     .withIndex(index, (q) => q.eq("userId", ctx.userId))
     .paginate({
-      cursor: (verifying ? source.verificationCursor : cursor) || null,
+      cursor: (resume ? source.verificationCursor : cursor) || null,
       numItems,
       maximumBytesRead: 8_000_000,
     });
