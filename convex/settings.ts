@@ -147,7 +147,9 @@ export const reindexMerchant = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const userCtx = { ...ctx, userId: args.userId };
-    await owned(userCtx, args.merchantId);
+    const merchant = await owned(userCtx, args.merchantId);
+    const verified = createVerifiedRefs();
+    rememberOwnedMerchant(verified, merchant);
     const rows = await ctx.db
       .query("transactions")
       .withIndex("by_userId_and_merchantId_and_date", (q) =>
@@ -155,7 +157,7 @@ export const reindexMerchant = internalMutation({
       )
       .paginate({ cursor: args.cursor, numItems: 100 });
     for (const tx of rows.page) {
-      const searchText = await refreshSearch(userCtx, tx);
+      const searchText = await refreshSearch(userCtx, tx, verified);
       if (searchText !== tx.searchText)
         await ctx.db.patch(tx._id, { searchText });
     }
@@ -194,6 +196,8 @@ export async function mergeMerchantsForUser(
     throw new ConvexError("Choose two different merchants.");
   const source = await owned(ctx, sourceId);
   const target = await owned(ctx, targetId);
+  const verified = createVerifiedRefs();
+  rememberOwnedMerchant(verified, target);
   const rows = await ctx.db
     .query("transactions")
     .withIndex("by_userId_and_merchantId_and_date", (q) =>
@@ -206,7 +210,11 @@ export async function mergeMerchantsForUser(
     await ctx.db.patch(tx._id, {
       merchantId: targetId,
       editedFields: [...new Set([...tx.editedFields, "merchantId"])],
-      searchText: await refreshSearch(ctx, { ...tx, merchantId: targetId }),
+      searchText: await refreshSearch(
+        ctx,
+        { ...tx, merchantId: targetId },
+        verified,
+      ),
       updatedAt: Date.now(),
     });
     if (!tx.removedFromBank) moved++;

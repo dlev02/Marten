@@ -18,6 +18,10 @@ import {
   importMappedRows,
   importedRow,
 } from "./transactions";
+import {
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
+} from "./lib/transactions";
 import { importBalancesForUser } from "./workspace";
 const normalize = (name: string) =>
   name.trim().toLowerCase().replace(/\s+/g, " ");
@@ -648,13 +652,15 @@ export const undoBatch = internalMutation({
         q.eq("userId", job.userId).eq("importJobId", jobId),
       )
       .take(25);
+    const merchantDeltas: MerchantCountDeltas = new Map();
     let undone = job.undone ?? 0;
     for (const row of rows) {
       if (row.source === "csv") {
-        await deleteTransactionRow(ctx, row);
+        await deleteTransactionRow(ctx, row, merchantDeltas);
         undone++;
       } else await ctx.db.patch(row._id, { importJobId: undefined });
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     const more = rows.length === 25;
     await ctx.db.patch(jobId, {
       undoState: more ? "running" : "done",

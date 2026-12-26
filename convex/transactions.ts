@@ -783,7 +783,7 @@ export async function updateOne(
   return updateOwnedTransaction(ctx, await owned(ctx, id), patch);
 }
 
-async function updateOwnedTransaction(
+export async function updateOwnedTransaction(
   ctx: UserWrite,
   tx: Doc<"transactions">,
   patch: Partial<TransactionFields>,
