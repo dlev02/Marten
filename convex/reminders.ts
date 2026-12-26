@@ -11,6 +11,7 @@ import {
 } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { userMutation, userQuery } from "./lib/access";
+import { recurringDates } from "./lib/finance";
 import {
   addCalendarDays,
   defaultReminderPreferences,
@@ -245,8 +246,12 @@ async function collectDue(
   preferences: Doc<"reminderPreferences"> | null,
 ) {
   const timing = preferences ?? defaultReminderPreferences;
-  const today = localReminderTime(Date.now(), timing.timeZone).date;
-  const [accounts, schedules, payments] = await Promise.all([
+  const now = Date.now();
+  const local = localReminderTime(now, timing.timeZone);
+  if (local.minutes < timing.timeMinutes) return [];
+  const today = local.date;
+  const through = addCalendarDays(today, timing.daysBefore);
+  const [accounts, schedules] = await Promise.all([
     ctx.db
       .query("accounts")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
@@ -255,35 +260,49 @@ async function collectDue(
       .query("recurring")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
       .take(501),
-    ctx.db
-      .query("recurringPayments")
-      .withIndex("by_userId_and_date", (q) =>
-        q
-          .eq("userId", userId)
-          .gte("date", today)
-          .lte("date", addCalendarDays(today, timing.daysBefore)),
-      )
-      .take(1001),
   ]);
-  if (accounts.length > 200 || schedules.length > 500 || payments.length > 1000)
+  if (accounts.length > 200 || schedules.length > 500)
     throw new ConvexError(
       "Your reminder data exceeds the supported workspace size.",
     );
-  const automatic = await automaticPaymentsForUser(
-    { ...ctx, userId },
-    today,
-    addCalendarDays(today, timing.daysBefore),
+  const openAccountIds = new Set(
+    accounts.filter((account) => !account.closed).map((account) => account._id),
   );
-  return dueReminders({
-    accounts,
-    schedules,
-    paid: new Set(
+  const hasDueRecurring = schedules.some(
+    (schedule) =>
+      schedule.active &&
+      schedule.amountCents > 0 &&
+      openAccountIds.has(schedule.accountId) &&
+      recurringDates(schedule.nextDate, schedule.frequency, today, through)
+        .length > 0,
+  );
+  let paid = new Set<string>();
+  if (hasDueRecurring) {
+    const [payments, automatic] = await Promise.all([
+      ctx.db
+        .query("recurringPayments")
+        .withIndex("by_userId_and_date", (q) =>
+          q.eq("userId", userId).gte("date", today).lte("date", through),
+        )
+        .take(1001),
+      automaticPaymentsForUser({ ...ctx, userId }, today, through, schedules),
+    ]);
+    if (payments.length > 1000)
+      throw new ConvexError(
+        "Your reminder data exceeds the supported workspace size.",
+      );
+    paid = new Set(
       mergePaymentStatus(automatic, payments)
         .filter((p) => p.paid)
         .map((p) => `${p.recurringId}:${p.date}`),
-    ),
+    );
+  }
+  return dueReminders({
+    accounts,
+    schedules,
+    paid,
     timing,
-    now: Date.now(),
+    now,
   });
 }
 
@@ -414,14 +433,18 @@ export const sweep = internalMutation({
   handler: async (ctx, { cursor }) => {
     if (!process.env.AUTH_BREVO_KEY || !process.env.AUTH_EMAIL_FROM)
       return null;
+    const now = Date.now();
     const page = await ctx.db
       .query("reminderPreferences")
       .withIndex("by_emailEnabled", (q) => q.eq("emailEnabled", true))
       .paginate({ cursor, numItems: 50 });
-    for (const row of page.page)
+    for (const row of page.page) {
+      if (localReminderTime(now, row.timeZone).minutes < row.timeMinutes)
+        continue;
       await ctx.scheduler.runAfter(0, internal.reminderDelivery.sendDue, {
         userId: row.userId,
       });
+    }
     if (!page.isDone)
       await ctx.scheduler.runAfter(0, internal.reminders.sweep, {
         cursor: page.continueCursor,

@@ -80,11 +80,14 @@ export async function automaticPaymentsForUser(
   ctx: UserRead,
   from: string,
   to: string,
+  existingSchedules?: Doc<"recurring">[],
 ) {
-  const schedules = await ctx.db
-    .query("recurring")
-    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-    .take(501);
+  const schedules =
+    existingSchedules ??
+    (await ctx.db
+      .query("recurring")
+      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+      .take(501));
   if (schedules.length > 500)
     throw new ConvexError("Use up to 500 recurring schedules.");
   if (!schedules.some((schedule) => schedule.active)) return [];
