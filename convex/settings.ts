@@ -11,6 +11,8 @@ import { kind, ruleFields } from "./validators";
 import { normalize, matchesRule } from "./lib/finance";
 import {
   changeMerchantCount,
+  createVerifiedRefs,
+  rememberOwnedMerchant,
   refreshSearch,
   ruleSplitsFit,
   validateTransaction,
@@ -558,14 +560,13 @@ export const deleteRule = userMutation({
     return null;
   },
 });
-function merchantNameLookup(ctx: UserRead) {
-  const names = new Map<Id<"merchants">, string>();
+function merchantNameLookup(ctx: UserRead, verified = createVerifiedRefs()) {
   return async (id: Id<"merchants">) => {
-    const cached = names.get(id);
+    const cached = verified.merchantNames.get(id);
     if (cached !== undefined) return cached;
-    const { name } = await owned(ctx, id);
-    names.set(id, name);
-    return name;
+    const merchant = await owned(ctx, id);
+    rememberOwnedMerchant(verified, merchant);
+    return merchant.name;
   };
 }
 
@@ -616,7 +617,8 @@ export async function applyRuleForUser(
       .order("desc")
       .paginate(args.paginationOpts);
     let updated = 0;
-    const merchantName = merchantNameLookup(ctx);
+    const verified = createVerifiedRefs();
+    const merchantName = merchantNameLookup(ctx, verified);
     for (const tx of rows.page) {
       if (
         tx.removedFromBank ||
@@ -625,11 +627,11 @@ export async function applyRuleForUser(
       )
         continue;
       const next = { ...tx, ...rule.actions };
-      await validateTransaction(ctx, next);
+      await validateTransaction(ctx, next, verified);
       await ctx.db.patch(tx._id, {
         ...rule.actions,
         ...(rule.actions.splits !== undefined ? { splitDraft: undefined } : {}),
-        searchText: await refreshSearch(ctx, next),
+        searchText: await refreshSearch(ctx, next, verified),
         updatedAt: Date.now(),
         editedFields: [
           ...new Set([...tx.editedFields, ...Object.keys(rule.actions)]),

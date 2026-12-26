@@ -540,3 +540,52 @@ test("batch merchant counts settle before investment cleanup prunes empty mercha
   await f.alice.mutation(api.transactions.bulkRemove, { ids: [ids[5]] });
   expect(await counts()).toEqual([null, 0]);
 });
+
+test("bulk edits and mapped import rules reject foreign tags after warming the cache", async () => {
+  const f = await fixture();
+  const ids = [await f.create(), await f.create()];
+  await f.t.run((ctx) => ctx.db.patch(ids[1], { tagIds: [f.foreignTag] }));
+  await expect(
+    f.alice.mutation(api.transactions.bulkUpdate, {
+      ids,
+      patch: { reviewed: true },
+      tagChange: { mode: "add", ids: [f.tagB] },
+    }),
+  ).rejects.toThrow("unavailable");
+  expect(await f.t.run((ctx) => ctx.db.get(ids[0]))).toMatchObject({
+    reviewed: false,
+    tagIds: [f.tagA],
+  });
+
+  await f.t.run((ctx) =>
+    ctx.db.insert("rules", {
+      userId: f.userId,
+      name: "Second only",
+      enabled: true,
+      order: 0,
+      match: "all",
+      conditions: [
+        { field: "statement", operator: "contains", value: "SECOND" },
+      ],
+      actions: { tagIds: [f.foreignTag] },
+    }),
+  );
+  await expect(
+    f.alice.mutation(api.transactions.importMapped, {
+      rows: ["FIRST", "SECOND"].map((originalName, i) => ({
+        key: String(i).repeat(64),
+        accountId: f.accountId,
+        categoryId: f.categoryId,
+        merchantName: "Shared",
+        date: f.fields.date,
+        amountCents: 900 + i,
+        originalName,
+        notes: "",
+        tags: ["A"],
+      })),
+    }),
+  ).rejects.toThrow("unavailable");
+  expect(
+    await f.t.run((ctx) => ctx.db.query("transactions").collect()),
+  ).toHaveLength(2);
+});

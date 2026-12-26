@@ -58,7 +58,7 @@ export type RuleContext = {
 };
 /**
  * Call-local cache of owned references and merchant names verified during one
- * transaction save so validation, rule evaluation, and search indexing do not
+ * mutation for one owner so validation, rule evaluation, and search indexing do not
  * re-read the same account, merchant, category, or tags.
  */
 export type VerifiedRefs = {
@@ -67,6 +67,14 @@ export type VerifiedRefs = {
 };
 export function createVerifiedRefs(): VerifiedRefs {
   return { verifiedIds: new Set(), merchantNames: new Map() };
+}
+/** Only for merchants already read or created under this mutation's owner. */
+export function rememberOwnedMerchant(
+  verified: VerifiedRefs,
+  merchant: Pick<Doc<"merchants">, "_id" | "name">,
+) {
+  verified.verifiedIds.add(merchant._id);
+  verified.merchantNames.set(merchant._id, merchant.name);
 }
 export async function loadRuleContext(ctx: UserRead): Promise<RuleContext> {
   const rules = await ctx.db
@@ -227,8 +235,8 @@ export async function insertTransaction(
   ruleContext?: RuleContext,
   editedFields: string[] = [],
   merchantDeltas?: MerchantCountDeltas,
+  verified = createVerifiedRefs(),
 ) {
-  const verified = createVerifiedRefs();
   await validateTransaction(ctx, fields, verified);
   const applied = await applyRules(
     ctx,

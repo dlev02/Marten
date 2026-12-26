@@ -34,6 +34,8 @@ import {
   canAdoptBankRow,
   changeMerchantCount,
   findBankDuplicateTransaction,
+  createVerifiedRefs,
+  rememberOwnedMerchant,
   refreshSearch,
   type TransactionFields,
   findMatchingTransaction,
@@ -506,6 +508,10 @@ export const ingestTransactions = internalMutation({
     const profile = await liveProfile(ctx, item.userId);
     const userCtx = { ...ctx, userId: item.userId };
     const excluded = excludedAccountIds(item);
+    const verified = createVerifiedRefs();
+    const merchantsByName = new Map<string, Doc<"merchants">>();
+    // Several historical names can resolve to the same merchant.
+    const addedLogos = new Set<Id<"merchants">>();
     const categoryCache: CategoryCache = {};
     let ruleContext: RuleContext | undefined;
     const accounts = new Map<string, Doc<"accounts"> | null>();
@@ -538,6 +544,7 @@ export const ingestTransactions = internalMutation({
           "A transaction account is unavailable. Reconnect to update the shared accounts.",
         );
       }
+      verified.verifiedIds.add(account._id);
       // Investment activity is opt-in; see profiles.investmentActivity.
       if (account.kind === "investment" && !profile?.investmentActivity)
         continue;
@@ -623,7 +630,7 @@ export const ingestTransactions = internalMutation({
           pendingTransactionId: incoming.pendingTransactionId,
           removedFromBank: false,
           updatedAt: Date.now(),
-          searchText: await refreshSearch(userCtx, fields),
+          searchText: await refreshSearch(userCtx, fields, verified),
         });
         if (existing.removedFromBank)
           await changeMerchantCount(ctx, null, fields.merchantId);
@@ -687,7 +694,7 @@ export const ingestTransactions = internalMutation({
           pendingTransactionId: incoming.pendingTransactionId,
           removedFromBank: false,
           updatedAt: Date.now(),
-          searchText: await refreshSearch(userCtx, fields),
+          searchText: await refreshSearch(userCtx, fields, verified),
         });
         continue;
       }
@@ -742,13 +749,15 @@ export const ingestTransactions = internalMutation({
           pendingTransactionId: incoming.pendingTransactionId,
           removedFromBank: false,
           updatedAt: writeTimestamp,
-          searchText: await refreshSearch(userCtx, fields),
+          searchText: await refreshSearch(userCtx, fields, verified),
         });
         continue;
       }
       const normalizedName = normalize(incoming.merchant);
       // Resolves renamed and merged merchants through their old names too.
-      let merchant = await findMerchantByName(ctx, item.userId, normalizedName);
+      let merchant =
+        merchantsByName.get(normalizedName) ??
+        (await findMerchantByName(ctx, item.userId, normalizedName));
       if (!merchant) {
         const id = await ctx.db.insert("merchants", {
           userId: item.userId,
@@ -762,21 +771,29 @@ export const ingestTransactions = internalMutation({
       } else if (
         incoming.logoUrl &&
         !merchant.logoUrl &&
-        !merchant.logoStorageId
-      )
+        !merchant.logoStorageId &&
+        !addedLogos.has(merchant._id)
+      ) {
         await ctx.db.patch(merchant._id, { logoUrl: incoming.logoUrl });
+        merchant = { ...merchant, logoUrl: incoming.logoUrl };
+        addedLogos.add(merchant._id);
+      }
+      merchantsByName.set(normalizedName, merchant);
+      rememberOwnedMerchant(verified, merchant);
+      const categoryId = await defaultCategory(
+        ctx,
+        categoryCache,
+        item.userId,
+        incoming.category,
+        incoming.amountCents,
+      );
+      verified.verifiedIds.add(categoryId);
       const fields = await applyRules(
         userCtx,
         {
           accountId: account._id,
           merchantId: merchant._id,
-          categoryId: await defaultCategory(
-            ctx,
-            categoryCache,
-            item.userId,
-            incoming.category,
-            incoming.amountCents,
-          ),
+          categoryId,
           date: incoming.date,
           amountCents: incoming.amountCents,
           originalName: incoming.name,
@@ -789,6 +806,7 @@ export const ingestTransactions = internalMutation({
         },
         [],
         (ruleContext ??= await loadRuleContext(userCtx)),
+        verified,
       );
       await ctx.db.insert("transactions", {
         ...fields,
@@ -800,7 +818,7 @@ export const ingestTransactions = internalMutation({
           : {}),
         updatedAt: writeTimestamp,
         editedFields: [],
-        searchText: await refreshSearch(userCtx, fields),
+        searchText: await refreshSearch(userCtx, fields, verified),
       });
       await changeMerchantCount(ctx, null, fields.merchantId);
     }
