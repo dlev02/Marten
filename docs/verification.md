@@ -1,5 +1,13 @@
 # Verification record
 
+## December 26 — Transaction references during cleanup
+
+- I ran `npm test` (486 tests across 62 files), `npm run lint`, `npm run build` and `npx tsc -p convex/tsconfig.json --noEmit`. All passed.
+- In `convex-test` I inserted a backdated split draft during a large category merge through the agent tool. I verified that the source survived the first scan and the draft moved before deletion. During tag deletion I inserted a backdated transaction, checked that the rule stopped applying the tag, then retagged an earlier row during verification. Both rows kept their other tag.
+- I reproduced a failed retry with an obsolete verification cursor. After the fix, a null cursor restarted tag cleanup across 101 transactions and an empty string resumed at the last page.
+- Removing investment trades preserved a zero-count merchant referenced by a withdrawn bank transaction and deleted the unreferenced merchant. I used fictional records and did not deploy the index, exercise the browser or connect to a live bank.
+- After merging `main` at `85885d1`, I reran all four checks. All 499 tests across 62 files passed, along with lint, the build and the Convex typecheck.
+
 ## December 26 — Plaid reconnect notices
 
 - I reproduced both advance notices disappearing after a successful catch-up sync. With fictional Plaid responses, I verified that scheduled and manual syncs kept the notice visible while updating the balance, transaction, cursor, and sync time. Link update completion, same-Item exchange, and `LOGIN_REPAIRED` cleared it. An ordinary outage cleared on retry.

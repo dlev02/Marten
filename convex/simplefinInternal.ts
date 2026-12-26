@@ -758,6 +758,7 @@ export const ingest = internalMutation({
         }
         await ctx.db.patch(existing._id, {
           ...fields,
+          referenceCommit: ctx.db.vars.commitTs,
           splitDraft,
           removedFromBank: false,
           updatedAt: Date.now(),
@@ -923,6 +924,7 @@ export const ingest = internalMutation({
         verified,
       );
       await ctx.db.insert("transactions", {
+        referenceCommit: ctx.db.vars.commitTs,
         ...fields,
         userId: connection.userId,
         source: connection.provider ?? "simplefin",

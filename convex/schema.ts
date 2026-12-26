@@ -340,6 +340,7 @@ export default defineSchema({
   }).index("by_userId", ["userId"]),
   categories: defineTable({
     ...owner,
+    verificationCursor: v.optional(v.string()),
     importName: v.optional(v.string()),
     groupId: v.id("groups"),
     name: v.string(),
@@ -373,6 +374,7 @@ export default defineSchema({
     .index("by_merchantId", ["merchantId"]),
   tags: defineTable({
     ...owner,
+    verificationCursor: v.optional(v.string()),
     name: v.string(),
     color: v.string(),
     order: v.number(),
@@ -390,6 +392,9 @@ export default defineSchema({
     ),
     searchText: v.string(),
     updatedAt: v.number(),
+    // Writes that can introduce a category or tag move to the end of
+    // cleanup scans, even for backdated imports and edits to old rows.
+    referenceCommit: v.optional(v.commitTs()),
     editedFields: v.array(v.string()),
     plaidTransactionId: v.optional(v.string()),
     simplefinTransactionId: v.optional(v.string()),
@@ -406,6 +411,7 @@ export default defineSchema({
     mergeSourceId: v.optional(v.id("accounts")),
   })
     .index("by_userId_and_date", ["userId", "date"])
+    .index("by_userId_and_referenceCommit", ["userId", "referenceCommit"])
     .index("by_userId_and_plaidTransactionId", ["userId", "plaidTransactionId"])
     .index("by_accountId_and_simplefinTransactionId", [
       "accountId",

@@ -693,6 +693,7 @@ export const ingestTransactions = internalMutation({
         }
         await ctx.db.patch(existing._id, {
           ...fields,
+          referenceCommit: ctx.db.vars.commitTs,
           splitDraft,
           plaidTransactionId: incoming.transactionId,
           pendingTransactionId: incoming.pendingTransactionId,
@@ -892,6 +893,7 @@ export const ingestTransactions = internalMutation({
         verified,
       );
       await ctx.db.insert("transactions", {
+        referenceCommit: ctx.db.vars.commitTs,
         ...fields,
         userId: item.userId,
         source: "plaid",

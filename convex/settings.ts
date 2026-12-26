@@ -299,6 +299,39 @@ export const mergeMerchants = userMutation({
   handler: (ctx, args) => mergeMerchantsForUser(ctx, args),
 });
 /**
+ * A one-page scan is atomic. Longer date scans can miss backdated writes,
+ * so after detaching rules, verify in commit order. Older rows without a
+ * stamp sort first. New references (including edits) always sort after the
+ * verification cursor. Only trust verification progress saved on this source.
+ */
+async function referencePage(
+  ctx: UserWrite,
+  source: Doc<"categories"> | Doc<"tags">,
+  cursor: string | null | undefined,
+  numItems: number,
+) {
+  const verifying = source.verificationCursor !== undefined;
+  // A fresh request can recover from an obsolete saved cursor. Any string,
+  // including the empty continuation marker, resumes server-side progress.
+  const resume = verifying && typeof cursor === "string";
+  const index = verifying
+    ? "by_userId_and_referenceCommit"
+    : "by_userId_and_date";
+  const rows = await ctx.db
+    .query("transactions")
+    .withIndex(index, (q) => q.eq("userId", ctx.userId))
+    .paginate({
+      cursor: (resume ? source.verificationCursor : cursor) || null,
+      numItems,
+      maximumBytesRead: 8_000_000,
+    });
+  const restart = rows.isDone && !verifying && !!cursor;
+  const next = restart ? "" : rows.continueCursor;
+  if (restart || (verifying && !rows.isDone))
+    await ctx.db.patch(source._id, { verificationCursor: next });
+  return { page: rows.page, isDone: rows.isDone, restart, cursor: next };
+}
+/**
  * Folds one category into another of the same kind, in pages the caller
  * repeats until `done`: transactions and split lines move first, then rules,
  * recurring schedules and saved reports, and finally the source is removed.
@@ -331,17 +364,7 @@ export async function mergeCategoriesForUser(
     throw new ConvexError(
       "Merge into a category of the same type (income, expense or transfer).",
     );
-  // Transactions have no category index; one bounded pass over the account
-  // history keeps split lines consistent as well as the main category.
-  const rows = await ctx.db
-    .query("transactions")
-    .withIndex("by_userId_and_date", (q) => q.eq("userId", ctx.userId))
-    // Rows vary in size (search text), so bound bytes as well as rows.
-    .paginate({
-      numItems: pageSize,
-      cursor: cursor ?? null,
-      maximumBytesRead: 8_000_000,
-    });
+  const rows = await referencePage(ctx, source, cursor, pageSize);
   const retarget = <T extends { categoryId: Id<"categories"> }>(lines: T[]) =>
     lines.map((line) =>
       line.categoryId === sourceId ? { ...line, categoryId: targetId } : line,
@@ -356,6 +379,7 @@ export async function mergeCategoriesForUser(
     if (!mainMatches && !splitMatches && !draftMatches) continue;
     await ctx.db.patch(tx._id, {
       ...(mainMatches ? { categoryId: targetId } : {}),
+      referenceCommit: ctx.db.vars.commitTs,
       ...(splitMatches ? { splits: retarget(tx.splits) } : {}),
       ...(draftMatches && tx.splitDraft
         ? { splitDraft: retarget(tx.splitDraft) }
@@ -409,9 +433,9 @@ export async function mergeCategoriesForUser(
     for (const report of reports)
       if (report.categoryId === sourceId)
         await ctx.db.patch(report._id, { categoryId: targetId });
-    await ctx.db.delete(sourceId);
+    if (!rows.restart) await ctx.db.delete(sourceId);
   }
-  return { done: rows.isDone, cursor: rows.continueCursor, updated };
+  return { done: rows.isDone && !rows.restart, cursor: rows.cursor, updated };
 }
 export const mergeCategories = userMutation({
   args: {
@@ -456,11 +480,8 @@ export const deleteTag = userMutation({
   args: { id: v.id("tags"), cursor: v.optional(v.union(v.string(), v.null())) },
   returns: v.object({ done: v.boolean(), cursor: v.string() }),
   handler: async (ctx, { id, cursor }) => {
-    await owned(ctx, id);
-    const rows = await ctx.db
-      .query("transactions")
-      .withIndex("by_userId_and_date", (q) => q.eq("userId", ctx.userId))
-      .paginate({ cursor: cursor ?? null, numItems: 100 });
+    const tag = await owned(ctx, id);
+    const rows = await referencePage(ctx, tag, cursor, 100);
     for (const tx of rows.page)
       if (tx.tagIds.includes(id))
         await ctx.db.patch(tx._id, {
@@ -479,9 +500,9 @@ export const deleteTag = userMutation({
               tagIds: rule.actions.tagIds.filter((tag) => tag !== id),
             },
           });
-      await ctx.db.delete(id);
+      if (!rows.restart) await ctx.db.delete(id);
     }
-    return { done: rows.isDone, cursor: rows.continueCursor };
+    return { done: rows.isDone && !rows.restart, cursor: rows.cursor };
   },
 });
 async function validateRule(
@@ -687,6 +708,7 @@ export async function applyRuleForUser(
       await validateTransaction(ctx, next, verified);
       await ctx.db.patch(tx._id, {
         ...rule.actions,
+        referenceCommit: ctx.db.vars.commitTs,
         ...(rule.actions.splits !== undefined ? { splitDraft: undefined } : {}),
         searchText: await refreshSearch(ctx, next, verified),
         updatedAt: Date.now(),

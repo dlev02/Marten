@@ -252,6 +252,7 @@ export async function insertTransaction(
     verified,
   );
   const id = await ctx.db.insert("transactions", {
+    referenceCommit: ctx.db.vars.commitTs,
     ...applied,
     userId: ctx.userId,
     source,
