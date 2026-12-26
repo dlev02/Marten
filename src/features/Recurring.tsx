@@ -42,6 +42,7 @@ import {
   monthOffset,
   monthStart,
   parseMoney,
+  utcDayStart,
 } from "../lib/format";
 import {
   Avatar,
@@ -1407,12 +1408,6 @@ function StatementReminderEditor({
       </form>
     </Modal>
   );
-}
-
-/** UTC midnight for `ms`, matching `api.recurring.detect`'s UTC calendar day. */
-function utcDayStart(ms = Date.now()) {
-  const d = new Date(ms);
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
 }
 
 function DetectionReview({

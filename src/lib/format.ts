@@ -17,6 +17,11 @@ export const compactMoney = (cents: number) =>
   }).format(cents / 100);
 export const localDate = (date = new Date()) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+/** UTC midnight for `ms`, matching `new Date(ms).toISOString().slice(0, 10)`. */
+export function utcDayStart(ms = Date.now()) {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
 export const dateLabel = (
   value: string,
   options: Intl.DateTimeFormatOptions = {

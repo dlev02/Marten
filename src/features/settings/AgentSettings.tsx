@@ -24,6 +24,7 @@ import {
 import { Select } from "../../components/folio/Select";
 import { useSiteToolStatus } from "../../lib/siteToolStatus";
 import { agentScopeCopy } from "../agents/agentScopes";
+import { liveAgentCredentials } from "../agents/credentials";
 import "../agents/agent-access.css";
 
 /** Browsers can refuse clipboard access; say what to do instead of the raw error. */
@@ -207,11 +208,8 @@ export function AgentSettings() {
   } | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   if (!status || !browser) return <Loading />;
-  const live = <T extends { revokedAt?: number; expiresAt: number }>(
-    rows: T[],
-  ) => rows.filter((row) => !row.revokedAt && row.expiresAt > now);
-  const grants = live(status.grants);
-  const keys = live(status.keys);
+  const grants = liveAgentCredentials(status.grants, now);
+  const keys = liveAgentCredentials(status.keys, now);
   const createKeyButton = (
     <Button
       icon={<KeyRound size={14} />}
