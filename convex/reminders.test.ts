@@ -122,7 +122,15 @@ async function fixture(demo = false) {
       source: "manual",
       note: "",
     });
-    return { userId, otherId, profileId, accountId, recurringId };
+    return {
+      userId,
+      otherId,
+      profileId,
+      accountId,
+      recurringId,
+      categoryId,
+      merchantId,
+    };
   });
   return {
     t,
@@ -513,6 +521,96 @@ describe("local calendar boundaries", () => {
         now,
       }),
     ).toEqual([]);
+  });
+  test("sweep and claims skip transaction scans before local delivery time and still deliver statements when no recurring schedule is due", async () => {
+    const f = await fixture();
+    await verify(f);
+    await f.t.run(async (ctx) => {
+      for (let i = 0; i < 25; i++) {
+        await ctx.db.insert("transactions", {
+          userId: f.userId,
+          accountId: f.accountId,
+          merchantId: f.merchantId,
+          categoryId: f.categoryId,
+          originalName: `Sample Tx ${i}`,
+          amountCents: 1200 + i,
+          date: "2026-09-10",
+          pending: false,
+          reviewed: true,
+          hidden: false,
+          splits: [],
+          tagIds: [],
+          notes: "",
+          source: "manual",
+          searchText: `sample tx ${i}`,
+          updatedAt: now,
+          editedFields: [],
+        });
+      }
+    });
+
+    // (a) Before local delivery time (08:55 Chicago < 09:00): sweep schedules zero
+    // sendDue actions, and both claimEmail and claimBrowser return null without reading transactions.
+    now = Date.parse("2026-09-11T13:55:00Z");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const beforeSweep = await f.t.run(async (ctx) => {
+        await ctx.runMutation(internal.reminders.sweep, { cursor: null });
+        return ctx.db.system.query("_scheduled_functions").collect();
+      });
+      expect(beforeSweep).toEqual([]);
+
+      const emailBefore = await f.t.run(async (ctx) => {
+        const result = await ctx.runMutation(internal.reminders.claimEmail, {
+          userId: f.userId,
+          batchId: uuid("10"),
+        });
+        const metrics = await ctx.meta.getTransactionMetrics();
+        return { result, documentsRead: metrics.documentsRead.used };
+      });
+      expect(emailBefore.result).toBeNull();
+      expect(emailBefore.documentsRead).toBe(3);
+
+      const browserBefore = await f.alice.run(async (ctx) => {
+        const result = await ctx.runMutation(api.reminders.claimBrowser, {
+          batchId: uuid("11"),
+        });
+        const metrics = await ctx.meta.getTransactionMetrics();
+        return { result, documentsRead: metrics.documentsRead.used };
+      });
+      expect(browserBefore.result).toBeNull();
+      expect(browserBefore.documentsRead).toBe(3);
+
+      // Once local delivery time arrives (09:00 Chicago), sweep schedules sendDue.
+      now = Date.parse("2026-09-11T14:00:00Z");
+      const atDeliverySweep = await f.t.run(async (ctx) => {
+        await ctx.runMutation(internal.reminders.sweep, { cursor: null });
+        return ctx.db.system.query("_scheduled_functions").collect();
+      });
+      expect(atDeliverySweep).toHaveLength(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+
+    // (b) When no recurring schedules fall in the reminder window, statement reminders
+    // still fire normally without scanning transactions.
+    await f.t.run((ctx) =>
+      ctx.db.patch(f.recurringId, { nextDate: "2026-10-14" }),
+    );
+    const statementOnly = await f.t.run(async (ctx) => {
+      const result = await ctx.runMutation(internal.reminders.claimEmail, {
+        userId: f.userId,
+        batchId: uuid("12"),
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      return { result, documentsRead: metrics.documentsRead.used };
+    });
+    expect(statementOnly.result).toMatchObject({
+      count: 1,
+      firstDue: "2026-09-13",
+    });
+    expect(statementOnly.documentsRead).toBeLessThan(25);
   });
 });
 
