@@ -4,6 +4,7 @@ import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { api, internal } from "./_generated/api";
+import { getConnectionIssues } from "../src/features/accounts/connectionIssues";
 import schema from "./schema";
 import { entries } from "./lib/finance";
 import {
@@ -867,6 +868,94 @@ describe("Plaid sync orchestration", () => {
     },
   );
 
+  test("an accompanying error code does not override a pending webhook", async () => {
+    const { t, itemId } = await fixture();
+    await t.mutation(internal.plaidInternal.webhook, {
+      plaidItemId: "sample-item",
+      code: "PENDING_EXPIRATION",
+      errorCode: "ITEM_LOGIN_REQUIRED",
+    });
+    expect(await t.run((ctx) => ctx.db.get(itemId))).toMatchObject({
+      pendingReconnect: true,
+      attention: "reconnect",
+      error: expect.stringMatching(/Reconnect this bank soon/),
+    });
+  });
+
+  test("Link repair survives a rate-limited refresh and the next sweep", async () => {
+    vi.useFakeTimers();
+    configure();
+    const { t, itemId, asUser, asOther } = await fixture();
+    await t.mutation(internal.plaidInternal.webhook, {
+      plaidItemId: "sample-item",
+      code: "PENDING_EXPIRATION",
+    });
+    const readItem = () => t.run((ctx) => ctx.db.get(itemId));
+    await expect(
+      asOther.action(api.plaid.sync, { itemId, force: true }),
+    ).rejects.toThrow("unavailable");
+    expect((await readItem())?.pendingReconnect).toBe(true);
+
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ accounts: [], item: { products: [] } }),
+    );
+    for (let i = 0; i < 10; i++)
+      await asUser.action(api.plaid.sync, { itemId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await readItem())?.pendingReconnect).toBe(true);
+
+    await expect(
+      asUser.action(api.plaid.sync, { itemId, force: true }),
+    ).rejects.toThrow("Too many bank requests");
+    const repaired = await readItem();
+    expect(repaired?.pendingReconnect).toBeUndefined();
+    expect(repaired?.error).toBeUndefined();
+    expect(repaired?.attention).toBeUndefined();
+    vi.advanceTimersByTime(6 * 60 * 60 * 1000);
+    await t.mutation(internal.plaidInternal.sweep, { cursor: null });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await readItem()).toMatchObject({
+      status: "connected",
+      syncedAt: Date.now(),
+    });
+  });
+
+  test.each(["webhook", "sync"])(
+    "a login failure from a %s replaces the advance notice with the last sync date",
+    async (source) => {
+      const { t, asUser, itemId, sync } = await fixture();
+      await t.mutation(internal.plaidInternal.finish, {
+        ...sync,
+        products: ["transactions"],
+      });
+      const plaidItemId = "sample-item";
+      await t.mutation(internal.plaidInternal.webhook, {
+        plaidItemId,
+        code: "PENDING_DISCONNECT",
+      });
+      if (source === "webhook") {
+        await t.mutation(internal.plaidInternal.webhook, {
+          plaidItemId,
+          code: "ERROR",
+          errorCode: "ITEM_LOGIN_REQUIRED",
+        });
+      } else {
+        configure();
+        vi.stubGlobal("fetch", async () =>
+          Response.json({ error_code: "ITEM_LOGIN_REQUIRED" }, { status: 400 }),
+        );
+        await t.action(internal.plaid.syncItem, { itemId });
+      }
+      const data = await asUser.query(api.workspace.metadata, {});
+      expect(data.institutions[0]).toMatchObject({
+        status: "error",
+        attention: "reconnect",
+        error: "Reconnect this bank to restore access.",
+      });
+      expect(getConnectionIssues(data)[0].body).toContain("stopped updating");
+    },
+  );
+
   test.each(["LOGIN_REPAIRED", "same Item exchange"])(
     "%s clears the notice and fences the previous sync",
     async (repair) => {
@@ -1172,9 +1261,10 @@ describe("anonymous bank access boundaries", () => {
         publicToken: "fictional-public-token",
       }),
     ).rejects.toThrow("personal workspace");
-    await expect(asUser.action(api.plaid.sync, { itemId })).rejects.toThrow(
-      "personal workspace",
-    );
+    for (const force of [false, true])
+      await expect(
+        asUser.action(api.plaid.sync, { itemId, force }),
+      ).rejects.toThrow("The public demo cannot access real bank data");
     expect(fetchMock).not.toHaveBeenCalled();
   });
   test("blocks storing or refreshing a live Item after the user becomes anonymous", async () => {

@@ -4,7 +4,7 @@ import {
   type BankProvider,
   type ConnectionAttention as AttentionKind,
 } from "../../../convex/lib/bankProviders";
-import type { Metadata } from "../../lib/data";
+import type { Metadata } from "../../lib/types";
 
 export type ConnectionIssue = {
   key: string;

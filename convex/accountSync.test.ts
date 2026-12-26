@@ -212,6 +212,23 @@ const purchase = (
 ): Purchase => ({ id, account, date, amount, name, pending });
 
 describe("one Plaid Item with old and new copies of the same accounts", () => {
+  test("stopping one account after a sync lease expires keeps the bank warning", async () => {
+    const { t, itemId, ids, detach, owner } = await plaidFixture();
+    await t.mutation(internal.plaidInternal.webhook, {
+      plaidItemId: "fictional-item",
+      code: "PENDING_EXPIRATION",
+    });
+    const lease = await t.mutation(internal.plaidInternal.acquire, { itemId });
+    if (!lease?.syncLease) throw new Error("Expected sync lease");
+    vi.setSystemTime(lease.syncLease + 1);
+    await detach(ids["old-a"]);
+    expect((await owner.query(api.plaid.status, {})).items[0]).toMatchObject({
+      status: "error",
+      attention: "reconnect",
+      error: expect.stringMatching(/Reconnect/),
+    });
+  });
+
   test("stop one copy, merge the other, and no replay brings either back or loses history", async () => {
     const f = await plaidFixture();
     const { owner, ids, remote, itemId, t } = f;

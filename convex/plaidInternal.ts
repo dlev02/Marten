@@ -192,13 +192,26 @@ function syncIssue(
   error?: string,
   attention?: ConnectionAttention,
 ) {
-  if (!pendingReconnect) return { error, attention };
+  if (!pendingReconnect || (error && attention === "reconnect"))
+    return { error, attention };
   return {
     error: error
       ? `${pendingReconnectMessage} ${error}`
       : pendingReconnectMessage,
     attention: "reconnect" as const,
   };
+}
+
+// An actual login failure supersedes the advance notice. A partial product
+// warning from finish() can still leave the bank connection working.
+function syncFailure(
+  item: Doc<"plaidItems">,
+  error: string,
+  attention: ConnectionAttention,
+) {
+  const pendingReconnect =
+    attention === "reconnect" ? undefined : item.pendingReconnect;
+  return { pendingReconnect, ...syncIssue(pendingReconnect, error, attention) };
 }
 
 /** Fence any in-flight sync so it can't restore a notice after repair. */
@@ -973,11 +986,7 @@ export const fail = internalMutation({
     if (item?.syncVersion === args.version && item.status !== "disconnected")
       await ctx.db.patch(item._id, {
         status: "error",
-        ...syncIssue(
-          item.pendingReconnect,
-          args.error,
-          args.attention ?? "reconnect",
-        ),
+        ...syncFailure(item, args.error, args.attention ?? "reconnect"),
         syncLease: undefined,
       });
     return null;
@@ -1032,6 +1041,7 @@ export const webhook = internalMutation({
     if (args.code === "USER_PERMISSION_REVOKED") {
       await ctx.db.patch(item._id, {
         status: "error",
+        pendingReconnect: undefined,
         error:
           "Bank access was revoked. Disconnect this connection or reconnect to grant access again.",
         attention: "reconnect",
@@ -1040,19 +1050,15 @@ export const webhook = internalMutation({
       });
       return null;
     }
-    const code = args.errorCode ?? args.code;
     const pending =
-      code === "PENDING_DISCONNECT" || code === "PENDING_EXPIRATION";
+      args.code === "PENDING_DISCONNECT" || args.code === "PENDING_EXPIRATION";
     if (args.errorCode || pending) {
-      const pendingReconnect = pending || item.pendingReconnect;
+      const code = args.errorCode ?? args.code;
       await ctx.db.patch(item._id, {
         status: "error",
-        pendingReconnect,
-        ...syncIssue(
-          pendingReconnect,
-          pending ? undefined : safeError(code),
-          errorAttention(code),
-        ),
+        ...(pending
+          ? { pendingReconnect: true, ...syncIssue(true) }
+          : syncFailure(item, safeError(code), errorAttention(code))),
         syncVersion: (item.syncVersion ?? 0) + 1,
         syncLease: undefined,
       });

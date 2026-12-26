@@ -4,7 +4,9 @@
 
 - I reproduced both advance notices disappearing after a successful catch-up sync. With fictional Plaid responses, I verified that scheduled and manual syncs kept the notice visible while updating the balance, transaction, cursor, and sync time. Link update completion, same-Item exchange, and `LOGIN_REPAIRED` cleared it. An ordinary outage cleared on retry.
 - I checked Accounts in Chromium at laptop, tablet, and phone widths in both themes using local Vite with fictional query and action results. I checked the notice in Institutions during **Sync now**, opened the account detail, and exercised Reconnect with a simulated repair. I did not test Safari, live Link, or a real bank.
-- `npm test` passed all 488 tests in 62 files. `npm run lint`, `npm run build`, and `npx tsc -p convex/tsconfig.json --noEmit` passed.
+- I used the full 10-request manual sync allowance, completed a simulated Link repair, and confirmed the refresh was rate-limited while the notice cleared and stayed cleared through the next six-hour sweep. Another user could not clear it.
+- I reproduced and fixed an accompanying error code overriding a pending webhook, a stale Connected badge after detaching an account with an expired sync lease, and conflicting messages after a login failure. I checked the dated banner and the single access error in Chromium at 1366, 820, and 390 pixels with fictional data.
+- `npm test` passed all 494 tests in 62 files. `npm run lint`, `npm run build`, and `npx tsc -p convex/tsconfig.json --noEmit` passed.
 
 ## December 26 — Transaction amount filters
 
