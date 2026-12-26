@@ -26,6 +26,8 @@ import {
   type RuleContext,
   canAdoptBankRow,
   changeMerchantCount,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
   findBankDuplicateTransaction,
   createVerifiedRefs,
   rememberOwnedMerchant,
@@ -517,11 +519,12 @@ export const begin = internalMutation({
           q.eq("accountId", accountId).eq("date", today),
         )
         .unique();
-      if (snapshot)
-        await ctx.db.patch(snapshot._id, {
-          balanceCents: incoming.balanceCents,
-        });
-      else
+      if (snapshot) {
+        if (snapshot.balanceCents !== incoming.balanceCents)
+          await ctx.db.patch(snapshot._id, {
+            balanceCents: incoming.balanceCents,
+          });
+      } else
         await ctx.db.insert("balances", {
           userId: args.userId,
           accountId,
@@ -654,6 +657,7 @@ export const ingest = internalMutation({
       .withIndex("by_userId", (q) => q.eq("userId", connection.userId))
       .unique();
     const userCtx = { ...ctx, userId: connection.userId };
+    const merchantDeltas: MerchantCountDeltas = new Map();
     const verified = createVerifiedRefs();
     const merchantsByName = new Map<string, Doc<"merchants">>();
     verified.verifiedIds.add(account._id);
@@ -754,7 +758,12 @@ export const ingest = internalMutation({
           searchText: await refreshSearch(userCtx, fields, verified),
         });
         if (existing.removedFromBank)
-          await changeMerchantCount(ctx, null, existing.merchantId);
+          await changeMerchantCount(
+            ctx,
+            null,
+            existing.merchantId,
+            merchantDeltas,
+          );
         updated++;
         continue;
       }
@@ -916,9 +925,10 @@ export const ingest = internalMutation({
         updatedAt: writeTimestamp,
         searchText: await refreshSearch(userCtx, fields, verified),
       });
-      await changeMerchantCount(ctx, null, fields.merchantId);
+      await changeMerchantCount(ctx, null, fields.merchantId, merchantDeltas);
       imported++;
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return { imported, updated };
   },
 });

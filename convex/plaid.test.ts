@@ -1604,3 +1604,125 @@ test("a foreign tag from a rule rolls back earlier Plaid rows", async () => {
   ).rejects.toThrow("unavailable");
   expect(await t.run((ctx) => ctx.db.query("transactions").first())).toBeNull();
 });
+
+test("applying a rule moves every matching purchase between merchant counts", async () => {
+  const { t, sync, userId, asUser } = await fixture();
+  await t.mutation(internal.plaidInternal.ingestTransactions, {
+    ...sync,
+    transactions: Array.from({ length: 20 }, (_, i) => ({
+      ...incoming,
+      pending: false,
+      transactionId: String(i),
+      amountCents: 100 + i,
+    })),
+  });
+  const target = await t.run((ctx) =>
+    ctx.db.insert("merchants", {
+      userId,
+      name: "New Diner",
+      normalizedName: "new diner",
+      color: "#123456",
+      transactionCount: 0,
+    }),
+  );
+  const id = await asUser.mutation(api.settings.saveRule, {
+    name: "Move purchases",
+    enabled: true,
+    order: 0,
+    match: "all",
+    conditions: [{ field: "merchant", operator: "contains", value: "diner" }],
+    actions: { merchantId: target },
+  });
+  await asUser.run(async (ctx) => {
+    const result = await ctx.runMutation(api.settings.applyRule, {
+      id,
+      paginationOpts: { cursor: null, numItems: 20 },
+    });
+    expect(result.updated).toBe(20);
+    const metrics = await ctx.meta.getTransactionMetrics();
+    // One transaction and activity per match, plus the two merchants.
+    expect(metrics.documentsWritten.used).toBe(2 * result.updated + 2);
+  });
+  const merchants = await t.run((ctx) => ctx.db.query("merchants").collect());
+  expect(merchants.map((m) => [m.name, m.transactionCount])).toEqual([
+    ["Sample Diner", 0],
+    ["New Diner", 20],
+  ]);
+});
+
+test("same-day Plaid sync writes a snapshot only for a missing or changed balance", async () => {
+  const { t, sync } = await fixture();
+  const refresh = (balanceCents: number) =>
+    t.run(async (ctx) => {
+      await ctx.runMutation(internal.plaidInternal.updateAccounts, {
+        ...sync,
+        accounts: [
+          {
+            accountId: "sample-account",
+            name: "Sample checking",
+            mask: "0000",
+            kind: "cash",
+            subtype: "checking",
+            balanceCents,
+            currency: "USD",
+          },
+        ],
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      return metrics.documentsWritten.used;
+    });
+  const unchanged = await refresh(500000);
+  const changed = await refresh(500001);
+  const snapshot = await t.run((ctx) => ctx.db.query("balances").unique());
+  expect(snapshot?.balanceCents).toBe(500001);
+  await t.run((ctx) => ctx.db.patch(snapshot!._id, { date: "2000-01-01" }));
+  const missing = await refresh(500001);
+  expect(await t.run((ctx) => ctx.db.query("balances").collect())).toHaveLength(
+    2,
+  );
+  expect(changed).toBe(unchanged + 1);
+  expect(missing).toBe(unchanged + 1);
+});
+
+test("Plaid counts restored purchases once and retires their stray pending twins", async () => {
+  const { t, sync } = await fixture();
+  const posted = [1, 2].map((i) => ({
+    ...incoming,
+    transactionId: "posted-" + i,
+    pending: false,
+    amountCents: i * 100,
+  }));
+  const pending = posted.map((row) => ({
+    ...row,
+    transactionId: "pending-" + row.transactionId,
+    pending: true,
+    merchant: "Pending Cafe",
+  }));
+  const ingest = (transactions: BankTransaction[]) =>
+    t.mutation(internal.plaidInternal.ingestTransactions, {
+      ...sync,
+      transactions,
+    });
+  const counts = async () =>
+    Object.fromEntries(
+      (await t.run((ctx) => ctx.db.query("merchants").collect())).map((m) => [
+        m.name,
+        m.transactionCount,
+      ]),
+    );
+  await ingest([...posted, ...pending]);
+  expect(await counts()).toEqual({ "Sample Diner": 2, "Pending Cafe": 2 });
+  await t.mutation(internal.plaidInternal.removeTransactions, {
+    ...sync,
+    transactionIds: posted.map((row) => row.transactionId),
+  });
+  expect(await counts()).toEqual({ "Sample Diner": 0, "Pending Cafe": 2 });
+  const restored = posted.map((row, i) => ({
+    ...row,
+    pendingTransactionId: pending[i].transactionId,
+  }));
+  await ingest(restored);
+  expect(await counts()).toEqual({ "Sample Diner": 2, "Pending Cafe": 0 });
+  await ingest(restored);
+  expect(await counts()).toEqual({ "Sample Diner": 2, "Pending Cafe": 0 });
+});

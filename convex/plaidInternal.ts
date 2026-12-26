@@ -33,6 +33,8 @@ import {
   type RuleContext,
   canAdoptBankRow,
   changeMerchantCount,
+  flushMerchantCountDeltas,
+  type MerchantCountDeltas,
   findBankDuplicateTransaction,
   createVerifiedRefs,
   rememberOwnedMerchant,
@@ -417,9 +419,12 @@ export const updateAccounts = internalMutation({
           q.eq("accountId", accountId).eq("date", today),
         )
         .unique();
-      if (snapshot)
-        await ctx.db.patch(snapshot._id, { balanceCents: data.balanceCents });
-      else
+      if (snapshot) {
+        if (snapshot.balanceCents !== data.balanceCents)
+          await ctx.db.patch(snapshot._id, {
+            balanceCents: data.balanceCents,
+          });
+      } else
         await ctx.db.insert("balances", {
           userId: item.userId,
           accountId,
@@ -508,6 +513,7 @@ export const ingestTransactions = internalMutation({
     const profile = await liveProfile(ctx, item.userId);
     const userCtx = { ...ctx, userId: item.userId };
     const excluded = excludedAccountIds(item);
+    const merchantDeltas: MerchantCountDeltas = new Map();
     const verified = createVerifiedRefs();
     const merchantsByName = new Map<string, Doc<"merchants">>();
     // Several historical names can resolve to the same merchant.
@@ -633,15 +639,30 @@ export const ingestTransactions = internalMutation({
           searchText: await refreshSearch(userCtx, fields, verified),
         });
         if (existing.removedFromBank)
-          await changeMerchantCount(ctx, null, fields.merchantId);
+          await changeMerchantCount(
+            ctx,
+            null,
+            fields.merchantId,
+            merchantDeltas,
+          );
         else if (fields.merchantId !== existing.merchantId)
-          await changeMerchantCount(ctx, existing.merchantId, fields.merchantId);
+          await changeMerchantCount(
+            ctx,
+            existing.merchantId,
+            fields.merchantId,
+            merchantDeltas,
+          );
         if (strayPending) {
           await ctx.db.patch(strayPending._id, {
             removedFromBank: true,
             updatedAt: Date.now(),
           });
-          await changeMerchantCount(ctx, strayPending.merchantId, null);
+          await changeMerchantCount(
+            ctx,
+            strayPending.merchantId,
+            null,
+            merchantDeltas,
+          );
         }
         continue;
       }
@@ -820,8 +841,9 @@ export const ingestTransactions = internalMutation({
         editedFields: [],
         searchText: await refreshSearch(userCtx, fields, verified),
       });
-      await changeMerchantCount(ctx, null, fields.merchantId);
+      await changeMerchantCount(ctx, null, fields.merchantId, merchantDeltas);
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return null;
   },
 });
@@ -834,6 +856,7 @@ export const removeTransactions = internalMutation({
       throw new ConvexError(
         "Sync batches must contain at most 100 transactions.",
       );
+    const merchantDeltas: MerchantCountDeltas = new Map();
     const accounts = new Map<Id<"accounts">, Doc<"accounts"> | null>();
     for (const plaidId of args.transactionIds) {
       const row = await ctx.db
@@ -853,9 +876,10 @@ export const removeTransactions = internalMutation({
           removedFromBank: true,
           updatedAt: Date.now(),
         });
-        await changeMerchantCount(ctx, row.merchantId, null);
+        await changeMerchantCount(ctx, row.merchantId, null, merchantDeltas);
       }
     }
+    await flushMerchantCountDeltas(ctx, merchantDeltas);
     return null;
   },
 });
