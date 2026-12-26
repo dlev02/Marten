@@ -6,7 +6,10 @@ import { isDemoSession } from "../lib/demo";
 import {
   browserNotificationsAvailable,
   browserReminderEnabled,
+  browserReminderInterval,
+  markBrowserRemindersChecked,
   setBrowserReminderEnabled,
+  shouldCheckBrowserReminders,
   showBrowserReminder,
   useBrowserReminderEnabled,
 } from "../lib/browserReminders";
@@ -23,7 +26,7 @@ export function ReminderDispatcher() {
     if (!enabled || !userId || demo) return;
     let active = true;
     let checking = false;
-    const check = async () => {
+    const check = async (reconnected = false) => {
       if (
         !active ||
         checking ||
@@ -31,6 +34,9 @@ export function ReminderDispatcher() {
         Notification.permission !== "granted"
       )
         return;
+      const now = Date.now();
+      if (!reconnected && !shouldCheckBrowserReminders(userId, now)) return;
+      markBrowserRemindersChecked(userId, now);
       checking = true;
       try {
         const batch = await claim({ batchId: crypto.randomUUID() });
@@ -66,14 +72,15 @@ export function ReminderDispatcher() {
       }
     };
     void check();
-    const interval = window.setInterval(() => void check(), 60_000);
     const wake = () => void check();
-    window.addEventListener("online", wake);
+    const reconnect = () => void check(true);
+    const interval = window.setInterval(wake, browserReminderInterval);
+    window.addEventListener("online", reconnect);
     window.addEventListener("focus", wake);
     return () => {
       active = false;
       window.clearInterval(interval);
-      window.removeEventListener("online", wake);
+      window.removeEventListener("online", reconnect);
       window.removeEventListener("focus", wake);
     };
   }, [enabled, userId, demo, claim, finish]);

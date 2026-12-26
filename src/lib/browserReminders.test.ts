@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   browserReminderEnabled,
+  markBrowserRemindersChecked,
   requestBrowserReminders,
   setBrowserReminderEnabled,
+  shouldCheckBrowserReminders,
   showBrowserReminder,
 } from "./browserReminders";
 
@@ -105,4 +107,24 @@ test("a failed browser display reports failure to the dispatcher", async () => {
   await expect(showBrowserReminder(1, "fictional-batch")).rejects.toThrow(
     "OS notifications unavailable",
   );
+});
+
+test("tabs share a five-minute reminder check window per user", () => {
+  const now = Date.now();
+  expect(shouldCheckBrowserReminders("alice", now)).toBe(true);
+  markBrowserRemindersChecked("alice", now);
+  expect(shouldCheckBrowserReminders("alice", now + 299_999)).toBe(false);
+  expect(shouldCheckBrowserReminders("bob", now)).toBe(true);
+  expect(shouldCheckBrowserReminders("alice", now + 300_000)).toBe(true);
+  expect(shouldCheckBrowserReminders("alice", now - 1)).toBe(true);
+});
+
+test("restricted storage does not prevent reminder checks", () => {
+  const blocked = () => {
+    throw new Error("Storage unavailable");
+  };
+  vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked });
+  const now = Date.now();
+  expect(() => markBrowserRemindersChecked("alice", now)).not.toThrow();
+  expect(shouldCheckBrowserReminders("alice", now)).toBe(true);
 });

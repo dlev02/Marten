@@ -55,8 +55,13 @@ cannot be recalled by a later edit.
 
 ## Delivery records and bounds
 
-The browser checks on mount, once per minute while the tab runs, and on focus
-or reconnection. Its small service worker displays notices and handles their
+Open tabs share a five-minute check window per user through local storage.
+Opening or focusing a tab respects that window. Reconnecting checks immediately.
+If the timestamp is unavailable, each tab can still check independently.
+A newly due notice can take up to five minutes with normal timer scheduling,
+and longer if the browser suspends tabs.
+
+The service worker displays notices and handles their
 click; it does not cache financial data or subscribe to Web Push. There is no
 closed-tab browser delivery in this version. Email is the available channel
 for reminders when Marten is closed.

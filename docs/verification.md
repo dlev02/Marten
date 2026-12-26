@@ -1,5 +1,12 @@
 # Verification record
 
+## December 26 — Browser reminder checks
+
+- All 448 tests, lint and production build passed. A temporary simulated-clock
+  check with three dispatcher instances sharing storage recorded 96 claims in
+  eight hours, skipped a repeat focus, retried on reconnect and stopped after
+  cleanup. Native notification delivery and Safari were not exercised.
+
 ## December 25 — Stop, resume, and merge single accounts
 
 - **Live dev backend (`stoic-narwhal-224`)**: Deployed the additive schema and functions via `npx convex dev --once`.

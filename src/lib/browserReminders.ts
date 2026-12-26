@@ -2,6 +2,28 @@ import { useSyncExternalStore } from "react";
 
 const changed = "marten-reminder-preference";
 const key = (userId: string) => `marten-browser-reminders:${userId}`;
+const checkedKey = (userId: string) => `marten-browser-reminder-checked:${userId}`;
+export const browserReminderInterval = 5 * 60_000;
+
+export function shouldCheckBrowserReminders(userId: string, now: number) {
+  try {
+    const last = localStorage.getItem(checkedKey(userId));
+    if (last === null) return true;
+    const elapsed = now - Number(last);
+    return !(elapsed >= 0 && elapsed < browserReminderInterval);
+  } catch {
+    return true;
+  }
+}
+
+export function markBrowserRemindersChecked(userId: string, now: number) {
+  try {
+    localStorage.setItem(checkedKey(userId), String(now));
+  } catch {
+    // Restricted storage leaves each tab on its own timer.
+  }
+}
+
 export function browserNotificationsAvailable() {
   return (
     typeof window !== "undefined" &&
