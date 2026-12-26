@@ -262,6 +262,230 @@ describe("investment ingestion", () => {
       t.mutation(internal.investmentInternal.commit, { ...lease, ...snapshot }),
     ).rejects.toThrow("personal workspace");
   });
+
+  test("skips unchanged security and event writes on repeat syncs while keeping holding syncedAt fresh", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const { t, userId, lease } = await fixture();
+      const secondSecurity = normalizeSecurity({
+        ...providerSecurity,
+        security_id: "security-two",
+        name: "Second fund",
+        ticker_symbol: "SEC2",
+        close_price: 25.5,
+      });
+      const olderEvent = normalizeInvestmentEvent({
+        ...providerEvent,
+        investment_transaction_id: "event-older",
+        date: "2024-08-01",
+      });
+      const secondEvent = normalizeInvestmentEvent({
+        ...providerEvent,
+        investment_transaction_id: "event-two",
+        date: "2026-09-10",
+      });
+      const baseSecurities = [snapshot.securities[0], secondSecurity];
+
+      // Initial sync seeds 2 securities, 1 holding, and 3 events (1 older + 2 in window).
+      await t.mutation(internal.investmentInternal.commit, {
+        ...lease,
+        securities: baseSecurities,
+        holdings: snapshot.holdings,
+        events: [olderEvent, snapshot.events[0], secondEvent],
+        from: "2024-01-01",
+        to: "2026-09-11",
+      });
+
+      // Repeat sync with identical securities, holding, and events (olderEvent outside [from, to]).
+      now += 30_000;
+      const unchangedMetrics = await t.run(async (ctx) => {
+        await ctx.runMutation(internal.investmentInternal.commit, {
+          ...lease,
+          securities: baseSecurities,
+          holdings: snapshot.holdings,
+          events: [snapshot.events[0], secondEvent],
+          from: "2024-09-11",
+          to: "2026-09-11",
+        });
+        return await ctx.meta.getTransactionMetrics();
+      });
+      // Only the 1 holding and 1 investmentSyncStates doc should be written.
+      expect(unchangedMetrics.documentsWritten.used).toBe(2);
+      const holdingAfterUnchanged = (
+        await t.run((ctx) => ctx.db.query("investmentHoldings").collect())
+      )[0];
+      const syncStateAfterUnchanged = (
+        await t.run((ctx) => ctx.db.query("investmentSyncStates").collect())
+      )[0];
+      expect(holdingAfterUnchanged.syncedAt).toBe(now);
+      expect(syncStateAfterUnchanged.syncedAt).toBe(now);
+
+      // Sync with actual changes: 1 security price change, 1 event edit,
+      // 1 new reversal canceling the older event, and 1 missing in-window event removed.
+      now += 30_000;
+      const reversal = {
+        ...snapshot.events[0],
+        providerTransactionId: "event-reversal",
+        cancelTransactionId: "event-older",
+        date: "2026-09-10",
+        amountCents: -10001,
+      };
+      const changedMetrics = await t.run(async (ctx) => {
+        await ctx.runMutation(internal.investmentInternal.commit, {
+          ...lease,
+          securities: [
+            { ...snapshot.securities[0], closePrice: 11.5 },
+            secondSecurity,
+          ],
+          holdings: snapshot.holdings,
+          events: [
+            { ...snapshot.events[0], name: "Purchase (settled)" },
+            reversal,
+          ],
+          from: "2024-09-11",
+          to: "2026-09-11",
+        });
+        return await ctx.meta.getTransactionMetrics();
+      });
+      // 1 changed security + 1 holding + 1 edited event + 1 inserted reversal
+      // + 1 canceled older event + 1 removed event + 1 sync state = 7 writes
+      // (unchanged secondSecurity is still skipped).
+      expect(changedMetrics.documentsWritten.used).toBe(7);
+      expect(changedMetrics.bytesWritten.used).toBeGreaterThan(
+        unchangedMetrics.bytesWritten.used,
+      );
+
+      const securitiesAfter = await t.run((ctx) =>
+        ctx.db.query("investmentSecurities").collect(),
+      );
+      expect(
+        securitiesAfter.find((row) => row.providerSecurityId === "security-one")
+          ?.closePrice,
+      ).toBe(11.5);
+      const eventsAfter = await t.run((ctx) =>
+        ctx.db.query("investmentTransactions").collect(),
+      );
+      expect(
+        eventsAfter.find((row) => row.providerTransactionId === "event-one")
+          ?.name,
+      ).toBe("Purchase (settled)");
+      expect(
+        eventsAfter.find((row) => row.providerTransactionId === "event-older"),
+      ).toMatchObject({ canceled: true, removed: false });
+      expect(
+        eventsAfter.find((row) => row.providerTransactionId === "event-two"),
+      ).toMatchObject({ removed: true });
+      expect(
+        (await t.run((ctx) => ctx.db.query("investmentHoldings").collect()))[0]
+          .syncedAt,
+      ).toBe(now);
+
+      // SimpleFIN ingestHoldings skips unchanged security patches while still refreshing holding.syncedAt.
+      const sf = await t.run(async (ctx) => {
+        const connectionId = await ctx.db.insert("simplefinConnections", {
+          userId,
+          accessUrl: "https://u:p@bridge.simplefin.org/simplefin",
+          host: "bridge.simplefin.org",
+          status: "syncing",
+          syncVersion: 1,
+          syncLease: now + 120_000,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const accountId = await ctx.db.insert("accounts", {
+          userId,
+          simplefinConnectionId: connectionId,
+          simplefinAccountId: "sf-acct-1",
+          name: "SimpleFIN Brokerage",
+          institution: "Fictional bank",
+          kind: "investment",
+          subtype: "brokerage",
+          balanceCents: 20000,
+          currency: "USD",
+          mask: "1111",
+          manual: false,
+          excludeNetWorth: false,
+          updatedAt: now,
+          closed: false,
+          hidden: false,
+        });
+        return { connectionId, accountId };
+      });
+      const sfHoldings = [
+        {
+          id: "sf-sec-1",
+          symbol: "SF1",
+          name: "SimpleFIN Fund One",
+          quantity: 10,
+          valueCents: 10000,
+          price: 10,
+          currency: "USD",
+        },
+        {
+          id: "sf-sec-2",
+          symbol: "SF2",
+          name: "SimpleFIN Fund Two",
+          quantity: 5,
+          valueCents: 10000,
+          price: 20,
+          currency: "USD",
+        },
+      ];
+      await t.mutation(internal.simplefinInternal.ingestHoldings, {
+        connectionId: sf.connectionId,
+        version: 1,
+        accountId: sf.accountId,
+        holdings: sfHoldings,
+      });
+
+      now += 30_000;
+      const sfUnchanged = await t.run(async (ctx) => {
+        await ctx.runMutation(internal.simplefinInternal.ingestHoldings, {
+          connectionId: sf.connectionId,
+          version: 1,
+          accountId: sf.accountId,
+          holdings: sfHoldings,
+        });
+        return await ctx.meta.getTransactionMetrics();
+      });
+      // 1 lease fence patch + 2 holding patches; 0 security writes.
+      expect(sfUnchanged.documentsWritten.used).toBe(3);
+      const sfHoldingsAfter = await t.run((ctx) =>
+        ctx.db
+          .query("investmentHoldings")
+          .withIndex("by_userId_and_accountId", (q) =>
+            q.eq("userId", userId).eq("accountId", sf.accountId),
+          )
+          .collect(),
+      );
+      expect(sfHoldingsAfter.map((row) => row.syncedAt)).toEqual([now, now]);
+
+      now += 30_000;
+      const sfChanged = await t.run(async (ctx) => {
+        await ctx.runMutation(internal.simplefinInternal.ingestHoldings, {
+          connectionId: sf.connectionId,
+          version: 1,
+          accountId: sf.accountId,
+          holdings: [
+            { ...sfHoldings[0], name: "SimpleFIN Fund One Renamed" },
+            sfHoldings[1],
+          ],
+        });
+        return await ctx.meta.getTransactionMetrics();
+      });
+      // 1 lease fence + 1 changed security + 2 holdings; unchanged sf-sec-2 skipped.
+      expect(sfChanged.documentsWritten.used).toBe(4);
+      const sfSecurities = await t.run((ctx) =>
+        ctx.db.query("investmentSecurities").collect(),
+      );
+      expect(
+        sfSecurities.find((row) => row.providerSecurityId === "sf-sec-1")?.name,
+      ).toBe("SimpleFIN Fund One Renamed");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
 
 describe("investment reads", () => {
