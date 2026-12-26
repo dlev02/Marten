@@ -233,6 +233,43 @@ export const heartbeat = internalMutation({
     return null;
   },
 });
+
+async function accountSyncScope(
+  ctx: MutationCtx,
+  item: Doc<"plaidItems">,
+  accounts: readonly { accountId: string }[],
+) {
+  const rawItemAccounts = await ctx.db
+    .query("accounts")
+    .withIndex("by_itemId", (q) => q.eq("itemId", item._id))
+    .take(201);
+  const itemAccounts = rawItemAccounts.filter((a) => a.userId === item.userId);
+  // A former ID may still be an exact match on a disconnected Item.
+  // Only current, unmerged matches make workspace reconciliation unnecessary.
+  if (
+    rawItemAccounts.length <= 200 &&
+    accounts.every(({ accountId }) =>
+      itemAccounts.some((a) => a.plaidAccountId === accountId && !a.mergeState),
+    )
+  )
+    return [itemAccounts, [], []] as const;
+
+  return Promise.all([
+    ctx.db
+      .query("accounts")
+      .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+      .take(201),
+    ctx.db
+      .query("plaidItems")
+      .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+      .take(101),
+    ctx.db
+      .query("simplefinConnections")
+      .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+      .take(10),
+  ]);
+}
+
 export const updateAccounts = internalMutation({
   args: {
     ...itemArgs,
@@ -246,20 +283,13 @@ export const updateAccounts = internalMutation({
       throw new ConvexError("This connection has too many accounts.");
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
-    const [ownedAccounts, userItems, userBridges] = await Promise.all([
-      ctx.db
-        .query("accounts")
-        .withIndex("by_userId", (q) => q.eq("userId", item.userId))
-        .take(201),
-      ctx.db
-        .query("plaidItems")
-        .withIndex("by_userId", (q) => q.eq("userId", item.userId))
-        .take(101),
-      ctx.db
-        .query("simplefinConnections")
-        .withIndex("by_userId", (q) => q.eq("userId", item.userId))
-        .take(10),
-    ]);
+    const excluded = excludedAccountIds(item);
+    const accounts = args.accounts.filter((a) => !excluded.has(a.accountId));
+    const [ownedAccounts, userItems, userBridges] = await accountSyncScope(
+      ctx,
+      item,
+      accounts,
+    );
     if (ownedAccounts.length > 200)
       throw new ConvexError("This workspace has too many accounts.");
     const disconnectedItems = userItems.filter(
@@ -276,8 +306,6 @@ export const updateAccounts = internalMutation({
         .filter((row) => row.status === "disconnected")
         .map((row) => row._id),
     );
-    const excluded = excludedAccountIds(item);
-    const accounts = args.accounts.filter((a) => !excluded.has(a.accountId));
     const incomingIds = new Set(accounts.map((a) => a.accountId));
     const incomingForMatch = accounts.map((a) => ({
       ...a,

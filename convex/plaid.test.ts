@@ -1726,3 +1726,87 @@ test("Plaid counts restored purchases once and retires their stray pending twins
   await ingest(restored);
   expect(await counts()).toEqual({ "Sample Diner": 2, "Pending Cafe": 0 });
 });
+
+test("routine Plaid refresh reads only this Item and falls back for a disconnected exact match", async () => {
+  const { t, userId, itemId, sync } = await fixture();
+  const accounts = Array.from({ length: 4 }, (_, i) => ({
+    accountId: i ? `current-${i}` : "sample-account",
+    name: "Sample checking",
+    mask: String(i).padStart(4, "0"),
+    kind: "cash" as const,
+    subtype: "checking",
+    balanceCents: 500000,
+    currency: "USD",
+  }));
+  const logoUrl = "data:image/png;base64," + "A".repeat(150 * 1024);
+  await t.mutation(internal.plaidInternal.updateAccounts, {
+    ...sync,
+    accounts,
+    logoUrl,
+  });
+  const measure = () =>
+    t.run(async (ctx) => {
+      await ctx.runMutation(internal.plaidInternal.updateAccounts, {
+        ...sync,
+        accounts,
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      return {
+        documents: metrics.documentsRead.used,
+        bytes: metrics.bytesRead.used,
+        queries: metrics.databaseQueries.used,
+      };
+    });
+  const missing = await t.run(async (ctx) => {
+    await ctx.db.patch(itemId, { logoUrl });
+    const rows = await ctx.db.query("accounts").collect();
+    await ctx.db.patch(rows[0]._id, { previousPlaidAccountIds: ["other-0-0"] });
+    return rows[3]._id;
+  });
+  const isolated = await measure();
+  const disconnected = await t.run(async (ctx) => {
+    const { _id, _creationTime, ...item } = (await ctx.db.get(itemId))!;
+    const { _id: _accountId, _creationTime: _created, ...account } =
+      (await ctx.db.get(missing))!;
+    const others = [];
+    for (let bank = 0; bank < 3; bank++) {
+      const other = await ctx.db.insert("plaidItems", {
+        ...item,
+        plaidItemId: `bank-${bank}`,
+        status: bank ? "connected" : "disconnected",
+      });
+      for (let i = 0; i < 4; i++)
+        others.push(
+          await ctx.db.insert("accounts", {
+            ...account,
+            itemId: other,
+            plaidAccountId: `other-${bank}-${i}`,
+          }),
+        );
+    }
+    await ctx.db.insert("simplefinConnections", {
+      userId,
+      host: "example.test",
+      accessUrl: "https://example.test",
+      status: "connected",
+      syncVersion: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    return others[0];
+  });
+  expect(await measure()).toEqual(isolated);
+
+  await t.mutation(internal.plaidInternal.updateAccounts, {
+    ...sync,
+    accounts: accounts.slice(0, 3),
+  });
+  expect((await t.run((ctx) => ctx.db.get(missing)))?.presentInLastSync).toBe(
+    false,
+  );
+  await t.mutation(internal.plaidInternal.updateAccounts, {
+    ...sync,
+    accounts: [...accounts, { ...accounts[0], accountId: "other-0-0" }],
+  });
+  expect((await t.run((ctx) => ctx.db.get(disconnected)))?.itemId).toBe(itemId);
+});
