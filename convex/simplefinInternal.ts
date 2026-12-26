@@ -28,6 +28,7 @@ import {
   refreshSearch,
   type TransactionFields,
   findMatchingTransaction,
+  loadNearbyTransactions,
 } from "./lib/transactions";
 import { normalize } from "./lib/finance";
 import { samePatchFields } from "./lib/investmentData";
@@ -730,6 +731,11 @@ export const ingest = internalMutation({
         updated++;
         continue;
       }
+      const nearby = await loadNearbyTransactions(
+        userCtx,
+        account._id,
+        incoming.date,
+      );
       // A spreadsheet row for this purchase (imported before the bridge was
       // connected) becomes the provider's row and keeps its annotations.
       const spreadsheetRow = await findMatchingTransaction(
@@ -745,6 +751,7 @@ export const ingest = internalMutation({
           !row.plaidTransactionId &&
           !row.simplefinTransactionId &&
           !row.removedFromBank,
+        nearby,
       );
       if (spreadsheetRow) {
         const fields: TransactionFields = {
@@ -795,6 +802,7 @@ export const ingest = internalMutation({
             { date: incoming.date, source },
             account.reconciledAt,
           ),
+        nearby,
       );
       const writeTimestamp = account.reconciledAt
         ? Math.max(Date.now(), account.reconciledAt + 1)

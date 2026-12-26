@@ -96,6 +96,67 @@ async function fixture() {
 }
 
 describe("Plaid ingestion", () => {
+  test("posted rows scan nearby history once each and see earlier adoptions", async () => {
+    async function measure(extraRows: number) {
+      const { t, sync } = await fixture();
+      const posted = { ...incoming, pending: false };
+      const bank = { ...posted, amountCents: 2000 };
+      await t.mutation(internal.plaidInternal.ingestTransactions, {
+        ...sync,
+        transactions: [
+          { ...posted, transactionId: "spreadsheet" },
+          { ...bank, transactionId: "old" },
+        ],
+      });
+      const [csvId, bankId] = await t.run(async (ctx) => {
+        const [csv, prior] = await ctx.db.query("transactions").collect();
+        await ctx.db.patch(csv.accountId, { reconciledAt: Date.now() - 1000 });
+        await ctx.db.patch(csv._id, {
+          source: "csv",
+          plaidTransactionId: undefined,
+        });
+        await ctx.db.patch(prior._id, { updatedAt: Date.now() - 2000 });
+        const { _id, _creationTime, ...history } = prior;
+        for (let i = 0; i < extraRows; i++) {
+          await ctx.db.insert("transactions", {
+            ...history,
+            date: "2026-09-06",
+            amountCents: 3000 + i,
+            plaidTransactionId: `history-${i}`,
+          });
+        }
+        return [csv._id, prior._id];
+      });
+      const metrics = await t.run(async (ctx) => {
+        await ctx.runMutation(internal.plaidInternal.ingestTransactions, {
+          ...sync,
+          transactions: [
+            { ...posted, transactionId: "csv-adopted" },
+            { ...bank, transactionId: "bank-adopted" },
+            { ...bank, transactionId: "repeat" },
+            { ...posted, transactionId: "new", amountCents: 4000 },
+          ],
+        });
+        return ctx.meta.getTransactionMetrics();
+      });
+      const rows = await t.run((ctx) => ctx.db.query("transactions").collect());
+      expect(rows).toHaveLength(extraRows + 4);
+      expect(rows.find((row) => row._id === csvId)?.plaidTransactionId).toBe(
+        "csv-adopted",
+      );
+      expect(rows.find((row) => row._id === bankId)?.plaidTransactionId).toBe(
+        "bank-adopted",
+      );
+      expect(rows.some((row) => row.plaidTransactionId === "repeat")).toBe(
+        true,
+      );
+      return metrics.documentsRead.used;
+    }
+    // Each extra history row should be read once for each of the four purchases.
+    const baseline = await measure(0);
+    expect((await measure(20)) - baseline).toBe(4 * 20);
+  });
+
   test("a history cutoff skips older new rows, keeps the boundary, and still applies corrections", async () => {
     const { t, sync, itemId } = await fixture();
     await t.run((ctx) =>

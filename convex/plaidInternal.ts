@@ -35,6 +35,7 @@ import {
   refreshSearch,
   type TransactionFields,
   findMatchingTransaction,
+  loadNearbyTransactions,
   unionTags,
 } from "./lib/transactions";
 import { normalize } from "./lib/finance";
@@ -617,6 +618,11 @@ export const ingestTransactions = internalMutation({
       // Apply the saved cutover on every sync. Existing provider records above
       // still receive corrections, and the cursor always consumes every page.
       if (item.importFromDate && incoming.date < item.importFromDate) continue;
+      const nearby = await loadNearbyTransactions(
+        userCtx,
+        account._id,
+        incoming.date,
+      );
       // A row imported from a spreadsheet (such as a Monarch export) before
       // this bank connected becomes the bank's row, keeping its annotations.
       const imported = await findMatchingTransaction(
@@ -632,6 +638,7 @@ export const ingestTransactions = internalMutation({
           !row.plaidTransactionId &&
           !row.simplefinTransactionId &&
           !row.removedFromBank,
+        nearby,
       );
       if (imported) {
         const fields: TransactionFields = {
@@ -682,6 +689,7 @@ export const ingestTransactions = internalMutation({
                   { date: incoming.date, source: "plaid" },
                   account.reconciledAt,
                 ),
+              nearby,
             )
           : null;
       const writeTimestamp = account.reconciledAt
