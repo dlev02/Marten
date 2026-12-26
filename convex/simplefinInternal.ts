@@ -22,6 +22,8 @@ import {
 import { providerRateLimiter } from "./lib/providerLimits";
 import {
   applyRules,
+  loadRuleContext,
+  type RuleContext,
   canAdoptBankRow,
   changeMerchantCount,
   findBankDuplicateTransaction,
@@ -534,6 +536,11 @@ export const begin = internalMutation({
     return { connectionId, version, mappings };
   },
 });
+type CategoryCache = {
+  categories?: Omit<Doc<"categories">, "_creationTime">[];
+  groups?: Omit<Doc<"groups">, "_creationTime">[];
+};
+
 /**
  * Providers may omit categories. A merchant category code, or an obvious
  * transfer/income description, chooses a starting category when the user
@@ -541,6 +548,7 @@ export const begin = internalMutation({
  */
 async function defaultCategory(
   ctx: MutationCtx,
+  cache: CategoryCache,
   userId: Id<"users">,
   description: string,
   hint: string,
@@ -554,19 +562,23 @@ async function defaultCategory(
     /\b(payroll|direct dep|direct deposit|salary|interest paid|interest payment|dividend)\b/.test(
       key,
     );
-  const kind = transfer ? "transfer" : income ? "income" : "expense";
-  const categories = await ctx.db
+  const kind: Doc<"groups">["kind"] = transfer
+    ? "transfer"
+    : income
+      ? "income"
+      : "expense";
+  const categories = (cache.categories ??= await ctx.db
     .query("categories")
     .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(501);
+    .take(501));
   if (categories.length > 500)
     throw new ConvexError(
       "This workspace has too many categories to safely apply bank import rules.",
     );
-  const groups = await ctx.db
+  const groups = (cache.groups ??= await ctx.db
     .query("groups")
     .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(101);
+    .take(101));
   if (groups.length > 100)
     throw new ConvexError("This workspace has too many category groups.");
   const byName = (name: string, groupKind: typeof kind) =>
@@ -585,9 +597,9 @@ async function defaultCategory(
   const name = transfer ? "Transfers" : income ? "Income" : "Uncategorized";
   const found = byName(name, kind);
   if (found) return found._id;
-  const groupId =
-    groups.find((g) => g.kind === kind)?._id ??
-    (await ctx.db.insert("groups", {
+  let groupId = groups.find((g) => g.kind === kind)?._id;
+  if (!groupId) {
+    const group = {
       userId,
       name:
         kind === "expense"
@@ -597,15 +609,21 @@ async function defaultCategory(
             : "Transfers",
       kind,
       order: groups.length,
-    }));
-  return await ctx.db.insert("categories", {
+    };
+    groupId = await ctx.db.insert("groups", group);
+    groups.push({ ...group, _id: groupId });
+  }
+  const category = {
     userId,
     groupId,
     name,
     emoji: transfer ? "↔" : "•",
     order: categories.length,
     enabled: true,
-  });
+  };
+  const categoryId = await ctx.db.insert("categories", category);
+  categories.push({ ...category, _id: categoryId });
+  return categoryId;
 }
 export const ingest = internalMutation({
   args: {
@@ -634,6 +652,8 @@ export const ingest = internalMutation({
       .withIndex("by_userId", (q) => q.eq("userId", connection.userId))
       .unique();
     const userCtx = { ...ctx, userId: connection.userId };
+    const categoryCache: CategoryCache = {};
+    let ruleContext: RuleContext | undefined;
     const twins = new Set(args.twinIds);
     const source = connection.provider ?? "simplefin";
     let imported = 0,
@@ -679,6 +699,7 @@ export const ingest = internalMutation({
           ) {
             categoryId = await defaultCategory(
               ctx,
+              categoryCache,
               connection.userId,
               incoming.name,
               incoming.category,
@@ -852,25 +873,31 @@ export const ingest = internalMutation({
         });
         merchant = (await ctx.db.get(merchantId))!;
       }
-      const fields = await applyRules(userCtx, {
-        accountId: account._id,
-        merchantId: merchant._id,
-        categoryId: await defaultCategory(
-          ctx,
-          connection.userId,
-          incoming.name,
-          incoming.category,
-        ),
-        date: incoming.date,
-        amountCents: incoming.amountCents,
-        originalName: incoming.name,
-        notes: "",
-        tagIds: [],
-        reviewed: !(profile?.reviewNew ?? true),
-        hidden: false,
-        pending: false,
-        splits: [],
-      });
+      const fields = await applyRules(
+        userCtx,
+        {
+          accountId: account._id,
+          merchantId: merchant._id,
+          categoryId: await defaultCategory(
+            ctx,
+            categoryCache,
+            connection.userId,
+            incoming.name,
+            incoming.category,
+          ),
+          date: incoming.date,
+          amountCents: incoming.amountCents,
+          originalName: incoming.name,
+          notes: "",
+          tagIds: [],
+          reviewed: !(profile?.reviewNew ?? true),
+          hidden: false,
+          pending: false,
+          splits: [],
+        },
+        [],
+        (ruleContext ??= await loadRuleContext(userCtx)),
+      );
       await ctx.db.insert("transactions", {
         ...fields,
         userId: connection.userId,
