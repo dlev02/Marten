@@ -102,7 +102,9 @@ export function Transactions() {
     [source, setSource] = useState("all"),
     [sort, setSort] = useState("newest"),
     [minimum, setMinimum] = useState(""),
-    [maximum, setMaximum] = useState("");
+    [maximum, setMaximum] = useState(""),
+    [debouncedMinimum, setDebouncedMinimum] = useState(""),
+    [debouncedMaximum, setDebouncedMaximum] = useState("");
   const [account, setAccount] = useState(params.get("account") ?? ""),
     [merchant, setMerchant] = useState(params.get("merchant") ?? "");
   const [selected, setSelected] = useState<string | null>(
@@ -133,6 +135,13 @@ export function Transactions() {
     const timer = setTimeout(() => setDebounced(search), 250);
     return () => clearTimeout(timer);
   }, [search]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedMinimum(minimum);
+      setDebouncedMaximum(maximum);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [minimum, maximum]);
   const requestedTransaction = params.get("transaction");
   const requestedSearch = params.get("search") ?? "";
   const requestedMerchant = params.get("merchant") ?? "";
@@ -194,10 +203,19 @@ export function Transactions() {
       review: review === "all" ? undefined : (review as "reviewed"),
       visibility: visibility === "all" ? undefined : (visibility as "hidden"),
       source: source === "all" ? undefined : source,
-      minCents: amountCents(minimum),
-      maxCents: amountCents(maximum),
+      minCents: amountCents(debouncedMinimum),
+      maxCents: amountCents(debouncedMaximum),
     }),
-    [tab, category, tag, review, visibility, source, minimum, maximum],
+    [
+      tab,
+      category,
+      tag,
+      review,
+      visibility,
+      source,
+      debouncedMinimum,
+      debouncedMaximum,
+    ],
   );
   const hasActiveFilter = Object.values(filterArgs).some(
     (value) => value !== undefined,
@@ -383,6 +401,8 @@ export function Transactions() {
     setSource("all");
     setMinimum("");
     setMaximum("");
+    setDebouncedMinimum("");
+    setDebouncedMaximum("");
     setAccount("");
     setMerchant("");
     setParams({});
@@ -887,6 +907,7 @@ export function Transactions() {
                 <Button
                   onClick={() => {
                     setSearch("");
+                    setDebounced("");
                     clearFilters();
                   }}
                 >
