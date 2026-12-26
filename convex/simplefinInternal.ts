@@ -27,6 +27,8 @@ import {
   canAdoptBankRow,
   changeMerchantCount,
   findBankDuplicateTransaction,
+  createVerifiedRefs,
+  rememberOwnedMerchant,
   refreshSearch,
   type TransactionFields,
   findMatchingTransaction,
@@ -652,6 +654,9 @@ export const ingest = internalMutation({
       .withIndex("by_userId", (q) => q.eq("userId", connection.userId))
       .unique();
     const userCtx = { ...ctx, userId: connection.userId };
+    const verified = createVerifiedRefs();
+    const merchantsByName = new Map<string, Doc<"merchants">>();
+    verified.verifiedIds.add(account._id);
     const categoryCache: CategoryCache = {};
     let ruleContext: RuleContext | undefined;
     const twins = new Set(args.twinIds);
@@ -704,6 +709,7 @@ export const ingest = internalMutation({
               incoming.name,
               incoming.category,
             );
+            verified.verifiedIds.add(categoryId);
           }
         }
         // Retries keep the user's edits, notes, tags, receipts and review state.
@@ -745,7 +751,7 @@ export const ingest = internalMutation({
           splitDraft,
           removedFromBank: false,
           updatedAt: Date.now(),
-          searchText: await refreshSearch(userCtx, fields),
+          searchText: await refreshSearch(userCtx, fields, verified),
         });
         if (existing.removedFromBank)
           await changeMerchantCount(ctx, null, existing.merchantId);
@@ -797,7 +803,7 @@ export const ingest = internalMutation({
           simplefinTransactionId: incoming.externalId,
           removedFromBank: false,
           updatedAt: Date.now(),
-          searchText: await refreshSearch(userCtx, fields),
+          searchText: await refreshSearch(userCtx, fields, verified),
         });
         updated++;
         continue;
@@ -851,18 +857,16 @@ export const ingest = internalMutation({
           simplefinTransactionId: incoming.externalId,
           removedFromBank: false,
           updatedAt: writeTimestamp,
-          searchText: await refreshSearch(userCtx, fields),
+          searchText: await refreshSearch(userCtx, fields, verified),
         });
         updated++;
         continue;
       }
       const normalizedName = normalize(incoming.merchant);
       // Resolves renamed and merged merchants through their old names too.
-      let merchant = await findMerchantByName(
-        ctx,
-        connection.userId,
-        normalizedName,
-      );
+      let merchant =
+        merchantsByName.get(normalizedName) ??
+        (await findMerchantByName(ctx, connection.userId, normalizedName));
       if (!merchant) {
         const merchantId = await ctx.db.insert("merchants", {
           userId: connection.userId,
@@ -873,18 +877,22 @@ export const ingest = internalMutation({
         });
         merchant = (await ctx.db.get(merchantId))!;
       }
+      merchantsByName.set(normalizedName, merchant);
+      rememberOwnedMerchant(verified, merchant);
+      const categoryId = await defaultCategory(
+        ctx,
+        categoryCache,
+        connection.userId,
+        incoming.name,
+        incoming.category,
+      );
+      verified.verifiedIds.add(categoryId);
       const fields = await applyRules(
         userCtx,
         {
           accountId: account._id,
           merchantId: merchant._id,
-          categoryId: await defaultCategory(
-            ctx,
-            categoryCache,
-            connection.userId,
-            incoming.name,
-            incoming.category,
-          ),
+          categoryId,
           date: incoming.date,
           amountCents: incoming.amountCents,
           originalName: incoming.name,
@@ -897,6 +905,7 @@ export const ingest = internalMutation({
         },
         [],
         (ruleContext ??= await loadRuleContext(userCtx)),
+        verified,
       );
       await ctx.db.insert("transactions", {
         ...fields,
@@ -905,7 +914,7 @@ export const ingest = internalMutation({
         simplefinTransactionId: incoming.externalId,
         editedFields: [],
         updatedAt: writeTimestamp,
-        searchText: await refreshSearch(userCtx, fields),
+        searchText: await refreshSearch(userCtx, fields, verified),
       });
       await changeMerchantCount(ctx, null, fields.merchantId);
       imported++;

@@ -32,6 +32,9 @@ import {
   findMatchingTransaction,
   insertTransaction,
   loadRuleContext,
+  type VerifiedRefs,
+  createVerifiedRefs,
+  rememberOwnedMerchant,
   refreshSearch,
   unionTags,
   validateTransaction,
@@ -785,6 +788,7 @@ async function updateOwnedTransaction(
   tx: Doc<"transactions">,
   patch: Partial<TransactionFields>,
   merchantDeltas?: MerchantCountDeltas,
+  verified = createVerifiedRefs(),
 ) {
   const id = tx._id;
   if (
@@ -801,12 +805,12 @@ async function updateOwnedTransaction(
       "Bank amounts, dates, and accounts are managed by your connection.",
     );
   const next = { ...tx, ...patch };
-  await validateTransaction(ctx, next);
+  await validateTransaction(ctx, next, verified);
   await ctx.db.patch(id, {
     ...patch,
     ...(patch.splits !== undefined ? { splitDraft: undefined } : {}),
     editedFields: [...new Set([...tx.editedFields, ...Object.keys(patch)])],
-    searchText: await refreshSearch(ctx, next),
+    searchText: await refreshSearch(ctx, next, verified),
     updatedAt: Date.now(),
   });
   if (!tx.removedFromBank)
@@ -927,10 +931,14 @@ export const bulkUpdate = userMutation({
   handler: async (ctx, { ids, patch, tagChange, recurringFrequency }) => {
     if (ids.length > 100)
       throw new ConvexError("Select at most 100 transactions.");
+    const verified = createVerifiedRefs();
     if (tagChange) {
       if (tagChange.ids.length > 100)
         throw new ConvexError("Choose up to 100 tags.");
-      for (const id of tagChange.ids) await owned(ctx, id);
+      for (const id of new Set(tagChange.ids)) {
+        await owned(ctx, id);
+        verified.verifiedIds.add(id);
+      }
     }
     const schedules: RecurringInput[] = recurringFrequency
       ? await schedulesForUser(ctx)
@@ -946,7 +954,7 @@ export const bulkUpdate = userMutation({
             : tagChange.mode === "remove"
               ? tx.tagIds.filter((id) => !tagChange.ids.includes(id))
               : [...new Set(tagChange.ids)];
-      await updateOwnedTransaction(ctx, tx, changes, merchantDeltas);
+      await updateOwnedTransaction(ctx, tx, changes, merchantDeltas, verified);
       if (recurringFrequency) {
         const next = { ...tx, ...changes };
         if (next.pending || next.hidden || next.removedFromBank)
@@ -1183,6 +1191,7 @@ export const importCsv = userMutation({
     let inserted = 0,
       skipped = 0;
     const merchantDeltas: MerchantCountDeltas = new Map();
+    const verified = createVerifiedRefs();
     const ruleContext = await loadRuleContext(ctx);
     for (const { key, ...fields } of rows) {
       text(key, 200);
@@ -1205,6 +1214,7 @@ export const importCsv = userMutation({
         ruleContext,
         [],
         merchantDeltas,
+        verified,
       );
       inserted++;
     }
@@ -1223,7 +1233,11 @@ const TAG_COLORS = [
   "#8fa3c9",
 ];
 /** Finds or creates each named tag once per import batch. */
-async function ensureTags(ctx: UserWrite, names: string[]) {
+async function ensureTags(
+  ctx: UserWrite,
+  names: string[],
+  verified: VerifiedRefs,
+) {
   const existing = await ctx.db
     .query("tags")
     .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
@@ -1248,6 +1262,7 @@ async function ensureTags(ctx: UserWrite, names: string[]) {
     });
     byName.set(key, id);
   }
+  for (const id of byName.values()) verified.verifiedIds.add(id);
   return (rowNames: string[]) =>
     rowNames.map((name) => byName.get(name.trim().toLowerCase())!);
 }
@@ -1284,10 +1299,16 @@ export async function importMappedRows(
     if (rows.length > 100)
       throw new ConvexError("Import at most 100 rows per batch.");
     const merchantDeltas: MerchantCountDeltas = new Map();
+    const verified = createVerifiedRefs();
     const ruleContext = await loadRuleContext(ctx);
+    const merchantsByName = new Map<
+      string,
+      Pick<Doc<"merchants">, "_id" | "name">
+    >();
     const tagIdsFor = await ensureTags(
       ctx,
       rows.flatMap((row) => row.tags ?? []),
+      verified,
     );
     let inserted = 0,
       skipped = 0,
@@ -1316,7 +1337,10 @@ export async function importMappedRows(
         skipped++;
         continue;
       }
-      await owned(ctx, fields.accountId);
+      if (!verified.verifiedIds.has(fields.accountId)) {
+        await owned(ctx, fields.accountId);
+        verified.verifiedIds.add(fields.accountId);
+      }
       const tagIds = tagIdsFor(tags);
       // A bank sync or manual entry that already holds this purchase gains the
       // spreadsheet's notes, tags, category, and review state instead of a twin.
@@ -1344,7 +1368,10 @@ export async function importMappedRows(
           if (!editedFields.includes("notes")) editedFields.push("notes");
         }
         if (categoryMatched && !editedFields.includes("categoryId")) {
-          await owned(ctx, fields.categoryId);
+          if (!verified.verifiedIds.has(fields.categoryId)) {
+            await owned(ctx, fields.categoryId);
+            verified.verifiedIds.add(fields.categoryId);
+          }
           patch.categoryId = fields.categoryId;
           editedFields.push("categoryId");
         }
@@ -1354,7 +1381,7 @@ export async function importMappedRows(
           editedFields,
           importKey,
           updatedAt: Date.now(),
-          searchText: await refreshSearch(ctx, merged),
+          searchText: await refreshSearch(ctx, merged, verified),
         });
         await ctx.db.insert("activity", {
           userId: ctx.userId,
@@ -1370,25 +1397,30 @@ export async function importMappedRows(
         ? "No merchant supplied"
         : text(merchantName);
       const normalizedName = normalize(name);
-      const merchant = await findMerchantByName(
-        ctx,
-        ctx.userId,
-        normalizedName,
-      );
-      const merchantId =
-        merchant?._id ??
-        (await ctx.db.insert("merchants", {
-          userId: ctx.userId,
-          name,
+      let merchant = merchantsByName.get(normalizedName);
+      if (!merchant) {
+        merchant = (await findMerchantByName(
+          ctx,
+          ctx.userId,
           normalizedName,
-          color: "#648981",
-          transactionCount: 0,
-        }));
+        )) ?? {
+          _id: await ctx.db.insert("merchants", {
+            userId: ctx.userId,
+            name,
+            normalizedName,
+            color: "#648981",
+            transactionCount: 0,
+          }),
+          name,
+        };
+        merchantsByName.set(normalizedName, merchant);
+        rememberOwnedMerchant(verified, merchant);
+      }
       const importedId = await insertTransaction(
         ctx,
         {
           ...fields,
-          merchantId,
+          merchantId: merchant._id,
           tagIds,
           reviewed,
           hidden: false,
@@ -1401,6 +1433,7 @@ export async function importMappedRows(
         // A category the file named is the person's choice; rules keep it.
         categoryMatched ? ["categoryId"] : [],
         merchantDeltas,
+        verified,
       );
       if (descriptionInferred || importJobId)
         await ctx.db.patch(importedId, {

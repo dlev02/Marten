@@ -1537,3 +1537,70 @@ describe("connecting an imported manual account", () => {
     });
   });
 });
+
+test("a batch adds only the first logo to an existing merchant", async () => {
+  async function ingest(withLogos: boolean) {
+    const { t, userId, sync } = await fixture();
+    const id = await t.run((ctx) =>
+      ctx.db.insert("merchants", {
+        userId,
+        name: incoming.merchant,
+        normalizedName: "sample diner",
+        color: "#123456",
+        transactionCount: 0,
+      }),
+    );
+    const writes = await t.run(async (ctx) => {
+      await ctx.runMutation(internal.plaidInternal.ingestTransactions, {
+        ...sync,
+        transactions: ["first", "second"].map((transactionId) => ({
+          ...incoming,
+          transactionId,
+          ...(withLogos
+            ? { logoUrl: `https://example.test/${transactionId}` }
+            : {}),
+        })),
+      });
+      return (await ctx.meta.getTransactionMetrics()).documentsWritten.used;
+    });
+    const merchant = await t.run((ctx) => ctx.db.get(id));
+    expect(merchant?.transactionCount).toBe(2);
+    if (withLogos) expect(merchant?.logoUrl).toBe("https://example.test/first");
+    return writes;
+  }
+  // Both runs also write merchant counts. Only one extra patch is for the logo.
+  expect(await ingest(true)).toBe((await ingest(false)) + 1);
+});
+
+test("a foreign tag from a rule rolls back earlier Plaid rows", async () => {
+  const { t, sync, userId, otherUserId } = await fixture();
+  await t.run(async (ctx) => {
+    const tag = await ctx.db.insert("tags", {
+      userId: otherUserId,
+      name: "Private",
+      color: "#123456",
+      order: 0,
+    });
+    await ctx.db.insert("rules", {
+      userId,
+      name: "Second only",
+      enabled: true,
+      order: 0,
+      match: "all",
+      conditions: [
+        { field: "statement", operator: "contains", value: "SECOND" },
+      ],
+      actions: { tagIds: [tag] },
+    });
+  });
+  await expect(
+    t.mutation(internal.plaidInternal.ingestTransactions, {
+      ...sync,
+      transactions: [
+        incoming,
+        { ...incoming, transactionId: "second", name: "SECOND" },
+      ],
+    }),
+  ).rejects.toThrow("unavailable");
+  expect(await t.run((ctx) => ctx.db.query("transactions").first())).toBeNull();
+});
