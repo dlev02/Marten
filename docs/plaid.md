@@ -68,7 +68,11 @@ Official references: [Link product initialization](https://plaid.com/docs/link/i
 
 ### Account reconciliation, reconnect, and duplicate recovery
 
-`plaidItems.attention` classifies connection errors as `"reconnect"` (expired login, broken MFA, revoked consent), `"wait"` (temporary institution outage), or `"admin"` (configuration issue), surfacing actionable **Reconnect** banners on Accounts, Account detail, and Dashboard in addition to Settings → Institutions. Completing Update Mode forces an immediate sync (`prepareReconnectSync`) and restores status even if Plaid re-exchanges the same Item.
+`plaidItems.attention` classifies connection errors as `"reconnect"` (expired login, broken MFA, revoked consent), `"wait"` (temporary institution outage), or `"admin"` (configuration issue), surfacing actionable **Reconnect** banners on Accounts, Account detail, and Dashboard in addition to Settings → Institutions. After Link update mode succeeds, Marten checks ownership and records the repair (`prepareReconnectSync`) before requesting an immediate refresh. If the manual sync limit delays the refresh, the repair still stands.
+
+Plaid sends [`PENDING_EXPIRATION` and `PENDING_DISCONNECT`](https://plaid.com/docs/api/items/#pending_disconnect) before access ends. Marten sets the optional `plaidItems.pendingReconnect` flag so **Sync now** and the six-hour catch-up can keep importing balances and transactions without dismissing **Reconnect**. A successful retry clears a temporary or unrecognized error and keeps the advance notice. Link update mode, re-exchanging the same Item, `LOGIN_REPAIRED`, or disconnecting the bank clears the notice.
+
+`isAccessEndedError` identifies the failures that replace an advance notice with an access error and restore the last successful sync date in the banner. These are `ITEM_LOGIN_REQUIRED`, `INVALID_ACCESS_TOKEN`, `ITEM_NOT_FOUND`, `USER_PERMISSION_REVOKED`, and `ITEM_LOCKED`. The fallback `"reconnect"` action alone does not establish that access ended.
 
 Account refresh runs bidirectional 1-to-1 reconciliation (`reconcilePlaidAccount`) before inserting a new account:
 

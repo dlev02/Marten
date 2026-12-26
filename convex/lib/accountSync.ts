@@ -86,11 +86,18 @@ async function syncingSiblings(
   );
 }
 /** Invalidates work already fetched for a connection, including a bridge read that has no lease yet. */
-function superseded(row: { syncVersion?: number; status: string }) {
+function superseded(row: {
+  syncVersion?: number;
+  status: string;
+  pendingReconnect?: boolean;
+}) {
+  const status: "error" | "connected" = row.pendingReconnect
+    ? "error"
+    : "connected";
   return {
     syncVersion: (row.syncVersion ?? 0) + 1,
     syncLease: undefined,
-    ...(row.status === "syncing" ? { status: "connected" as const } : {}),
+    ...(row.status === "syncing" ? { status } : {}),
   };
 }
 /**

@@ -6,6 +6,16 @@
 - In `convex-test` I inserted a backdated split draft during a large category merge through the agent tool. I verified that the source survived the first scan and the draft moved before deletion. During tag deletion I inserted a backdated transaction, checked that the rule stopped applying the tag, then retagged an earlier row during verification. Both rows kept their other tag.
 - I reproduced a failed retry with an obsolete verification cursor. After the fix, a null cursor restarted tag cleanup across 101 transactions and an empty string resumed at the last page.
 - Removing investment trades preserved a zero-count merchant referenced by a withdrawn bank transaction and deleted the unreferenced merchant. I used fictional records and did not deploy the index, exercise the browser or connect to a live bank.
+- After merging `main` at `85885d1`, I reran all four checks. All 499 tests across 62 files passed, along with lint, the build and the Convex typecheck.
+
+## December 26 — Plaid reconnect notices
+
+- I reproduced both advance notices disappearing after a successful catch-up sync. With fictional Plaid responses, I verified that scheduled and manual syncs kept the notice visible while updating the balance, transaction, cursor, and sync time. Link update completion, same-Item exchange, and `LOGIN_REPAIRED` cleared it. An ordinary outage cleared on retry.
+- I checked Accounts in Chromium at laptop, tablet, and phone widths in both themes using local Vite with fictional query and action results. I checked the notice in Institutions during **Sync now**, opened the account detail, and exercised Reconnect with a simulated repair. I did not test Safari, live Link, or a real bank.
+- I used the full 10-request manual sync allowance, completed a simulated Link repair, and confirmed the refresh was rate-limited while the notice cleared and stayed cleared through the next six-hour sweep. Another user could not clear it.
+- I reproduced and fixed an accompanying error code overriding a pending webhook, a stale Connected badge after detaching an account with an expired sync lease, and conflicting messages after a login failure. I checked the dated banner and the single access error in Chromium at 1366, 820, and 390 pixels with fictional data.
+- I reproduced a pending notice being erased by an `INTERNAL_SERVER_ERROR` sync failure and an `UNKNOWN` error webhook. I verified the notice survived both failures and the next successful sync. In Chromium with fictional data, I checked that **Sync now** cleared the temporary error and left **Reconnect** visible.
+- `npm test` passed all 496 tests in 62 files. `npm run lint`, `npm run build`, and `npx tsc -p convex/tsconfig.json --noEmit` passed.
 
 ## December 26 — Transaction amount filters
 

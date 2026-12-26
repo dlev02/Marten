@@ -64,6 +64,17 @@ export class PlaidFailure extends Error {
     super(safeError(code));
   }
 }
+// Unknown errors also suggest reconnecting. Only explicit access failures
+// supersede an advance notice that the owner still needs to renew consent.
+export function isAccessEndedError(code: string): boolean {
+  return [
+    "ITEM_LOGIN_REQUIRED",
+    "INVALID_ACCESS_TOKEN",
+    "ITEM_NOT_FOUND",
+    "USER_PERMISSION_REVOKED",
+    "ITEM_LOCKED",
+  ].includes(code);
+}
 export function errorAttention(code: string): ConnectionAttention {
   switch (code) {
     case "INVALID_API_KEYS":
@@ -82,14 +93,21 @@ export function errorAttention(code: string): ConnectionAttention {
       return "reconnect";
   }
 }
+export const pendingReconnectMessage =
+  "Reconnect this bank soon to keep balances and transactions updating.";
 export function safeError(code: string): string {
   switch (code) {
     case "ITEM_LOGIN_REQUIRED":
     case "INVALID_ACCESS_TOKEN":
     case "ITEM_NOT_FOUND":
+      return "Reconnect this bank to restore access.";
+    case "ITEM_LOCKED":
+      return "Unlock your account at your bank, then reconnect here.";
+    case "USER_PERMISSION_REVOKED":
+      return "Bank access was revoked. Disconnect this connection or reconnect to grant access again.";
     case "PENDING_DISCONNECT":
     case "PENDING_EXPIRATION":
-      return "Reconnect this bank to restore access.";
+      return pendingReconnectMessage;
     case "USER_SETUP_REQUIRED":
       return "Sign in at your bank and complete its required account update, then reconnect here.";
     case "PRODUCTS_NOT_SUPPORTED":
@@ -113,7 +131,7 @@ export function safeError(code: string): string {
     case "UNSUPPORTED_CURRENCY":
       return "This connection includes unsupported currency or unavailable balances. Marten currently supports USD only; no currency conversion was applied.";
     default:
-      return "Bank sync could not finish. Try again later, or reconnect if the problem continues.";
+      return "Bank sync could not finish. Try again later.";
   }
 }
 export async function plaidRequest<T>(

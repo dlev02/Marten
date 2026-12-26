@@ -100,11 +100,14 @@ async function readProfile(ctx: UserRead) {
     avatarUrl: photoStorageId ? await ctx.storage.getUrl(photoStorageId) : null,
   };
 }
-export async function readAccounts(ctx: UserRead) {
-  const accounts = await ctx.db
+export function loadWorkspaceAccounts(ctx: UserRead) {
+  return ctx.db
     .query("accounts")
     .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
     .take(201);
+}
+export async function readAccounts(ctx: UserRead) {
+  const accounts = await loadWorkspaceAccounts(ctx);
   checkLimit(accounts, 200);
   return accounts;
 }
@@ -553,6 +556,8 @@ const accountInput = v.object(accountFields);
 export async function saveAccountForUser(
   ctx: UserMutationCtx & { agent?: AgentActor },
   { id, ...fields }: { id?: Id<"accounts"> } & Infer<typeof accountInput>,
+  // Reuse the snapshot tool's duplicate lookup from this same mutation.
+  existingAccounts?: readonly Doc<"accounts">[],
 ) {
   // An owner's edit to a value an assistant relayed makes it the owner's value.
   let ownerEditedValues = false;
@@ -666,13 +671,17 @@ export async function saveAccountForUser(
       ...(ownerEditedValues ? { writtenBy: undefined } : {}),
       updatedAt: Date.now(),
     });
-  } else
+  } else {
+    const accounts = existingAccounts ?? (await loadWorkspaceAccounts(ctx));
+    if (accounts.length >= 200)
+      throw new ConvexError("This workspace supports up to 200 accounts.");
     id = await ctx.db.insert("accounts", {
       ...fields,
       userId: ctx.userId,
       manual: true,
       updatedAt: Date.now(),
     });
+  }
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Chicago",
     year: "numeric",
@@ -704,7 +713,7 @@ export async function saveAccountForUser(
 export const saveAccount = userMutation({
   args: { id: v.optional(v.id("accounts")), ...accountFields },
   returns: v.id("accounts"),
-  handler: saveAccountForUser,
+  handler: (ctx, args) => saveAccountForUser(ctx, args),
 });
 export const saveProfile = userMutation({
   args: {

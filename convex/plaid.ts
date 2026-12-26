@@ -21,6 +21,7 @@ import {
   publicRequest,
   PlaidFailure,
   errorAttention,
+  isAccessEndedError,
   safeError,
   normalizeAccount,
   normalizeTransaction,
@@ -279,21 +280,23 @@ export const sync = userAction({
   args: { itemId: v.id("plaidItems"), force: v.optional(v.boolean()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await ctx.runMutation(internal.providerSecurity.reserve, {
-      userId: ctx.userId,
-      operation: "bankSync",
-    });
     const item: Doc<"plaidItems"> | null = await ctx.runQuery(
       internal.plaidInternal.context,
       { userId: ctx.userId, itemId: args.itemId },
     );
     if (!item || item.status === "disconnected")
       throw new ConvexError("Reconnect this bank before syncing.");
-    if (args.force)
+    if (args.force) {
+      // Link already succeeded. Record the repair even if the refresh must wait.
       await ctx.runMutation(internal.plaidInternal.prepareReconnectSync, {
         itemId: item._id,
         userId: ctx.userId,
       });
+    }
+    await ctx.runMutation(internal.providerSecurity.reserve, {
+      userId: ctx.userId,
+      operation: "bankSync",
+    });
     await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {
       itemId: item._id,
     });
@@ -609,6 +612,8 @@ async function runSync(
     await ctx.runMutation(internal.plaidInternal.fail, {
       itemId,
       version,
+      accessEnded:
+        error instanceof PlaidFailure && isAccessEndedError(error.code),
       error:
         error instanceof PlaidFailure
           ? error.message
