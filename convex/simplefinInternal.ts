@@ -30,6 +30,7 @@ import {
   findMatchingTransaction,
 } from "./lib/transactions";
 import { normalize } from "./lib/finance";
+import { samePatchFields } from "./lib/investmentData";
 import { findMerchantByName } from "./lib/merchantAliases";
 
 const LEASE_MS = 120000;
@@ -956,7 +957,8 @@ export const ingestHoldings = internalMutation({
       const securityId =
         before?.security._id ??
         (await ctx.db.insert("investmentSecurities", security));
-      if (before) await ctx.db.patch(securityId, security);
+      if (before && !samePatchFields(before.security, security))
+        await ctx.db.patch(securityId, security);
       const position = {
         userId: connection.userId,
         simplefinConnectionId: connection._id,

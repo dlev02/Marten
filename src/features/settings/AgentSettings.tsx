@@ -24,6 +24,7 @@ import {
 import { Select } from "../../components/folio/Select";
 import { useSiteToolStatus } from "../../lib/siteToolStatus";
 import { agentScopeCopy } from "../agents/agentScopes";
+import { liveAgentCredentials } from "../agents/credentials";
 import "../agents/agent-access.css";
 
 /** Browsers can refuse clipboard access; say what to do instead of the raw error. */
@@ -185,19 +186,16 @@ function CredentialRow({
 }
 
 export function AgentSettings() {
-  const [now, setNow] = useState(Date.now);
+  // Capture the query cutoff once on mount so the Convex subscription stays
+  // stable; `now` ticks every minute for relative labels and client-side
+  // expiry filtering.
+  const [queryNow] = useState(Date.now);
+  const [now, setNow] = useState(queryNow);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  // `now` changes every minute, which starts a new subscription. Keep showing
-  // the previous result meanwhile so the page does not flash to a loading
-  // state and jump back to the top.
-  const liveStatus = useQuery(api.agentAccess.status, { now });
-  const [shownStatus, setShownStatus] = useState(liveStatus);
-  if (liveStatus !== undefined && liveStatus !== shownStatus)
-    setShownStatus(liveStatus);
-  const status = liveStatus ?? shownStatus;
+  const status = useQuery(api.agentAccess.status, { now: queryNow });
   const browser = useQuery(api.agentAccess.browserStatus, {});
   const setAccess = useMutation(api.agentAccess.setBrowserAccess);
   const revoke = useMutation(api.agentAccess.revoke);
@@ -210,11 +208,8 @@ export function AgentSettings() {
   } | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   if (!status || !browser) return <Loading />;
-  const live = <T extends { revokedAt?: number; expiresAt: number }>(
-    rows: T[],
-  ) => rows.filter((row) => !row.revokedAt && row.expiresAt > now);
-  const grants = live(status.grants);
-  const keys = live(status.keys);
+  const grants = liveAgentCredentials(status.grants, now);
+  const keys = liveAgentCredentials(status.keys, now);
   const createKeyButton = (
     <Button
       icon={<KeyRound size={14} />}

@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+import type { Id } from "./_generated/dataModel";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { mergePaymentStatus } from "./lib/recurringPayments";
@@ -242,4 +243,87 @@ test("bulk deletion and bank date protection are atomic", async () => {
   ).rejects.toThrow("unavailable");
   await f.alice.mutation(api.transactions.bulkRemove, { ids: [a, a] });
   expect(await f.t.run((ctx) => ctx.db.get(a))).toBeNull();
+});
+
+test("bulk schedules and rule matching reuse reads across repeated transactions", async () => {
+  const f = await fixture();
+  const ids: Id<"transactions">[] = [];
+  for (let i = 0; i < 20; i++) ids.push(await f.create({ tagIds: [] }));
+  // Inactive schedules count toward the cap but cannot match the batch.
+  await f.t.run(async (ctx) => {
+    for (let i = 0; i < 499; i++)
+      await ctx.db.insert("recurring", {
+        userId: f.userId,
+        accountId: f.accountId,
+        categoryId: f.categoryId,
+        merchantId: f.merchantId,
+        amountCents: 500,
+        amountToleranceCents: 10,
+        nextDate: "2026-09-10",
+        frequency: "monthly",
+        active: false,
+        source: "manual",
+        note: "",
+      });
+  });
+  await f.alice.run(async (ctx) => {
+    expect(
+      await ctx.runMutation(api.transactions.bulkUpdate, {
+        ids,
+        patch: {},
+        recurringFrequency: "monthly",
+      }),
+    ).toBe(ids.length);
+    const metrics = await ctx.meta.getTransactionMetrics();
+    expect(metrics.documentsRead.used).toBeLessThanOrEqual(
+      499 + 7 * ids.length,
+    );
+  });
+  const schedules = await f.t.run((ctx) => ctx.db.query("recurring").collect());
+  expect(schedules).toHaveLength(500);
+  expect(schedules.filter((s) => s.active)).toHaveLength(1);
+  await expect(
+    f.alice.mutation(api.transactions.bulkUpdate, {
+      ids: [ids[0]],
+      patch: {},
+      recurringFrequency: "weekly",
+    }),
+  ).rejects.toThrow("500 recurring schedules");
+
+  const rule = {
+    name: "Review subscriptions",
+    enabled: true,
+    order: 0,
+    match: "all" as const,
+    conditions: [
+      {
+        field: "merchant" as const,
+        operator: "contains" as const,
+        value: "subscription",
+      },
+    ],
+    actions: { reviewed: true },
+  };
+  const id = await f.alice.mutation(api.settings.saveRule, rule);
+  const paginationOpts = { cursor: null, numItems: 100 };
+  await f.alice.run(async (ctx) => {
+    const preview = await ctx.runQuery(api.settings.previewRule, {
+      ...rule,
+      paginationOpts,
+    });
+    const metrics = await ctx.meta.getTransactionMetrics();
+    expect(metrics.documentsRead.used).toBeLessThanOrEqual(ids.length + 1);
+    expect(new Set(preview.page.map((tx) => tx._id))).toEqual(new Set(ids));
+  });
+  await f.alice.run(async (ctx) => {
+    const result = await ctx.runMutation(api.settings.applyRule, {
+      id,
+      paginationOpts,
+    });
+    const metrics = await ctx.meta.getTransactionMetrics();
+    expect(metrics.documentsRead.used).toBeLessThanOrEqual(
+      1 + 6 * ids.length + 1,
+    );
+    expect(result.updated).toBe(ids.length);
+  });
 });
