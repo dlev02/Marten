@@ -30,6 +30,8 @@ import {
   flushMerchantCountDeltas,
   type MerchantCountDeltas,
   findMatchingTransaction,
+  MATCH_WINDOW_DAYS,
+  shiftDate,
   insertTransaction,
   loadRuleContext,
   type VerifiedRefs,
@@ -1289,6 +1291,67 @@ export const importMapped = userMutation({
   }),
   handler: async (ctx, { rows }) => await importMappedRows(ctx, rows),
 });
+
+type NonCsvSource = Exclude<Doc<"transactions">["source"], "csv">;
+const NON_CSV_SOURCES: Record<NonCsvSource, true> = {
+  manual: true,
+  plaid: true,
+  simplefin: true,
+  lunchflow: true,
+  sample: true,
+};
+
+// This batch only inserts CSV rows, so an empty probe stays valid across writes.
+async function probeImportMatches(
+  ctx: UserRead,
+  rows: Infer<typeof importedRow>[],
+) {
+  const hasNonCsv = new Map<Id<"accounts">, boolean>();
+  const ranges = new Map<Id<"accounts">, { minLo: string; maxHi: string }>();
+  for (const { accountId, date, descriptionInferred } of rows) {
+    if (descriptionInferred || hasNonCsv.has(accountId)) continue;
+    let lo: string, hi: string;
+    try {
+      lo = shiftDate(date, -MATCH_WINDOW_DAYS);
+      hi = shiftDate(date, MATCH_WINDOW_DAYS);
+    } catch {
+      // Retries check importKey before parsing a date. Preserve that order.
+      hasNonCsv.set(accountId, true);
+      ranges.delete(accountId);
+      continue;
+    }
+    const range = ranges.get(accountId);
+    if (!range) ranges.set(accountId, { minLo: lo, maxHi: hi });
+    else {
+      if (lo < range.minLo) range.minLo = lo;
+      if (hi > range.maxHi) range.maxHi = hi;
+    }
+  }
+
+  const sources = Object.keys(NON_CSV_SOURCES) as NonCsvSource[];
+  for (const [accountId, { minLo, maxHi }] of ranges) {
+    for (const source of sources) {
+      const match = await ctx.db
+        .query("transactions")
+        .withIndex("by_userId_and_source_and_accountId_and_date", (q) =>
+          q
+            .eq("userId", ctx.userId)
+            .eq("source", source)
+            .eq("accountId", accountId)
+            .gte("date", minLo)
+            .lte("date", maxHi),
+        )
+        .first();
+      if (match) {
+        hasNonCsv.set(accountId, true);
+        break;
+      }
+    }
+    if (!hasNonCsv.has(accountId)) hasNonCsv.set(accountId, false);
+  }
+  return hasNonCsv;
+}
+
 /** Saves one batch of prepared spreadsheet rows; shared by the dialog and the background job. */
 export async function importMappedRows(
   ctx: UserWrite,
@@ -1305,11 +1368,11 @@ export async function importMappedRows(
       string,
       Pick<Doc<"merchants">, "_id" | "name">
     >();
-    const tagIdsFor = await ensureTags(
-      ctx,
-      rows.flatMap((row) => row.tags ?? []),
-      verified,
-    );
+    const tagNames = rows.flatMap((row) => row.tags ?? []);
+    const tagIdsFor = tagNames.length
+      ? await ensureTags(ctx, tagNames, verified)
+      : () => [];
+    const hasNonCsv = await probeImportMatches(ctx, rows);
     let inserted = 0,
       skipped = 0,
       matched = 0;
@@ -1344,19 +1407,20 @@ export async function importMappedRows(
       const tagIds = tagIdsFor(tags);
       // A bank sync or manual entry that already holds this purchase gains the
       // spreadsheet's notes, tags, category, and review state instead of a twin.
-      const synced = descriptionInferred
-        ? null
-        : await findMatchingTransaction(
-            ctx,
-            {
-              accountId: fields.accountId,
-              date: fields.date,
-              amountCents: fields.amountCents,
-              originalName: fields.originalName,
-            },
-            (row) =>
-              row.source !== "csv" && !row.importKey && !row.removedFromBank,
-          );
+      const synced =
+        descriptionInferred || hasNonCsv.get(fields.accountId) === false
+          ? null
+          : await findMatchingTransaction(
+              ctx,
+              {
+                accountId: fields.accountId,
+                date: fields.date,
+                amountCents: fields.amountCents,
+                originalName: fields.originalName,
+              },
+              (row) =>
+                row.source !== "csv" && !row.importKey && !row.removedFromBank,
+            );
       if (synced) {
         const editedFields = [...synced.editedFields];
         const patch: Partial<TransactionFields> = {
