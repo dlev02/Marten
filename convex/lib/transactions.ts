@@ -227,6 +227,11 @@ export async function applyRules(
   await validateTransaction(ctx, result, refs);
   return result;
 }
+export type InsertTransactionExtra = {
+  importJobId?: Id<"importJobs">;
+  importMatchDisabled?: boolean;
+};
+
 export async function insertTransaction(
   ctx: UserWrite,
   fields: TransactionFields,
@@ -236,6 +241,7 @@ export async function insertTransaction(
   editedFields: string[] = [],
   merchantDeltas?: MerchantCountDeltas,
   verified = createVerifiedRefs(),
+  extra?: InsertTransactionExtra,
 ) {
   await validateTransaction(ctx, fields, verified);
   const applied = await applyRules(
@@ -253,6 +259,8 @@ export async function insertTransaction(
     editedFields,
     searchText: await refreshSearch(ctx, applied, verified),
     ...(importKey ? { importKey } : {}),
+    ...(extra?.importJobId ? { importJobId: extra.importJobId } : {}),
+    ...(extra?.importMatchDisabled ? { importMatchDisabled: true } : {}),
   });
   await changeMerchantCount(ctx, null, applied.merchantId, merchantDeltas);
   return id;

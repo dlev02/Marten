@@ -304,3 +304,136 @@ test("a job whose upload is malformed fails with a readable reason", async () =>
     error: "The uploaded rows could not be read.",
   });
 });
+
+test("mapped imports write job and match-disable metadata on insert without follow-up patches", async () => {
+  const { t, a, alice } = await fixture();
+  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
+  const { accounts, categories } = await alice.mutation(
+    api.imports.prepareDestinations,
+    {
+      accounts: [{ name: "Batch checking", kind: "cash", closed: false }],
+      categories: [{ name: "Batch groceries", kind: "expense", emoji: "🥑" }],
+    },
+  );
+  const storageId = await t.run((ctx) =>
+    ctx.storage.store(new Blob(["[]"], { type: "application/json" })),
+  );
+  const jobId = await t.run((ctx) =>
+    ctx.db.insert("importJobs", {
+      userId: a,
+      kind: "transactions",
+      status: "running",
+      storageId,
+      total: 20,
+      processed: 0,
+      inserted: 0,
+      matched: 0,
+      skipped: 0,
+      updates: 0,
+      accounts: 0,
+      acknowledged: false,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    }),
+  );
+  const jobRows = Array.from({ length: 20 }, (_, i) => ({
+    key: i.toString(16).padStart(64, "0"),
+    accountId: accounts[0]._id,
+    categoryId: categories[0]._id,
+    categoryMatched: true,
+    descriptionInferred: i < 5,
+    merchantName: i < 5 ? "" : i % 2 === 0 ? "Corner Market" : "City Transit",
+    date: `2026-03-${String(i + 1).padStart(2, "0")}`,
+    amountCents: 1000 + i * 25,
+    originalName: i < 5 ? "Groceries" : `PURCHASE ${i}`,
+    notes: "imported",
+    tags: [],
+    reviewed: false,
+  }));
+
+  // 20 transaction inserts + 3 merchant inserts + 3 merchant count patches + 1 job progress patch = 27 writes.
+  const jobWrites = await t.run(async (ctx) => {
+    const before = await ctx.meta.getTransactionMetrics();
+    await ctx.runMutation(internal.imports.transactionBatch, {
+      jobId,
+      rows: jobRows,
+    });
+    const after = await ctx.meta.getTransactionMetrics();
+    return after.documentsWritten.used - before.documentsWritten.used;
+  });
+  expect(jobWrites).toBe(27);
+
+  const indexed = await t.run((ctx) =>
+    ctx.db
+      .query("transactions")
+      .withIndex("by_userId_and_importJobId", (q) =>
+        q.eq("userId", a).eq("importJobId", jobId),
+      )
+      .collect(),
+  );
+  expect(indexed).toHaveLength(20);
+  const inferred = indexed.filter((row) => row.importMatchDisabled === true);
+  const explicit = indexed.filter((row) => !("importMatchDisabled" in row));
+  expect(inferred).toHaveLength(5);
+  expect(explicit).toHaveLength(15);
+  expect(indexed.every((row) => row.importJobId === jobId)).toBe(true);
+
+  await t.mutation(internal.imports.recordProgress, {
+    jobId,
+    patch: { status: "done", storageId: null },
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await alice.mutation(api.imports.undoImport, { jobId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({
+    undoState: "done",
+    undone: 20,
+  });
+  expect(
+    await t.run((ctx) => ctx.db.query("transactions").collect()),
+  ).toHaveLength(0);
+
+  // Direct dialog import without importJobId omits importJobId and writes importMatchDisabled only when inferred.
+  const directRows = [
+    {
+      ...jobRows[0],
+      key: "b".repeat(64),
+      descriptionInferred: true,
+    },
+    {
+      ...jobRows[6],
+      key: "c".repeat(64),
+      descriptionInferred: false,
+    },
+  ];
+  // 2 transaction inserts + 2 existing merchant count patches = 4 writes.
+  const directWrites = await alice.run(async (ctx) => {
+    const before = await ctx.meta.getTransactionMetrics();
+    const res = await ctx.runMutation(api.transactions.importMapped, {
+      rows: directRows,
+    });
+    expect(res).toEqual({ inserted: 2, skipped: 0, matched: 0 });
+    const after = await ctx.meta.getTransactionMetrics();
+    return after.documentsWritten.used - before.documentsWritten.used;
+  });
+  expect(directWrites).toBe(4);
+
+  const directDocs = await t.run((ctx) =>
+    ctx.db.query("transactions").collect(),
+  );
+  expect(directDocs).toHaveLength(2);
+  const directInferred = directDocs.find(
+    (row) => row.importKey === `mapped-v1:${"b".repeat(64)}`,
+  )!;
+  const directExplicit = directDocs.find(
+    (row) => row.importKey === `mapped-v1:${"c".repeat(64)}`,
+  )!;
+  expect("importJobId" in directInferred).toBe(false);
+  expect(directInferred.importMatchDisabled).toBe(true);
+  expect("importJobId" in directExplicit).toBe(false);
+  expect("importMatchDisabled" in directExplicit).toBe(false);
+});
