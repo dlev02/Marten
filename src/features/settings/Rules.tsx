@@ -486,7 +486,7 @@ function RuleEditor({
         const page: FunctionReturnType<typeof api.settings.previewRule> =
           await client.query(api.settings.previewRule, {
             ...fields,
-            paginationOpts: { numItems: 100, cursor },
+            paginationOpts: { numItems: 500, cursor },
           });
         rows.push(...page.page);
         cursor = page.continueCursor;

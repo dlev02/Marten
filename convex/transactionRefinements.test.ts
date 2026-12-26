@@ -678,3 +678,249 @@ test("merchant merge and reindex reuse the page's merchant for search", async ()
     }
   });
 });
+
+test("rule preview and apply skip unneeded merchant reads and preview supports 500-row pages", async () => {
+  const f = await fixture();
+  const { merchantIds, txIds } = await f.t.run(async (ctx) => {
+    const merchantIds: Id<"merchants">[] = [];
+    for (let i = 0; i < 30; i++) {
+      merchantIds.push(
+        await ctx.db.insert("merchants", {
+          userId: f.userId,
+          name: `Shop ${i}`,
+          normalizedName: `shop ${i}`,
+          color: "#123456",
+          transactionCount: 0,
+        }),
+      );
+    }
+    const txIds: Id<"transactions">[] = [];
+    for (let i = 0; i < 60; i++) {
+      const m = i % merchantIds.length;
+      const day = String((i % 28) + 1).padStart(2, "0");
+      txIds.push(
+        await ctx.db.insert("transactions", {
+          userId: f.userId,
+          accountId: f.accountId,
+          categoryId: f.categoryId,
+          merchantId: merchantIds[m],
+          date: `2026-09-${day}`,
+          amountCents: 1000 + i,
+          originalName: i < 2 ? `TARGET ENTRY ${i}` : `OTHER ENTRY ${i}`,
+          notes: "",
+          tagIds: [],
+          hidden: false,
+          reviewed: false,
+          pending: false,
+          splits: [],
+          source: "manual",
+          updatedAt: 0,
+          editedFields: [],
+          searchText: `shop ${m} entry ${i}`,
+        }),
+      );
+    }
+    return { merchantIds, txIds };
+  });
+
+  // 1. Non-merchant rule skips merchant reads in preview and on non-matching rows in apply.
+  const statementRule = {
+    name: "Statement only",
+    enabled: true,
+    order: 0,
+    match: "all" as const,
+    conditions: [
+      {
+        field: "statement" as const,
+        operator: "contains" as const,
+        value: "TARGET ENTRY",
+      },
+    ],
+    actions: { reviewed: true },
+  };
+  const statementRuleId = await f.alice.mutation(
+    api.settings.saveRule,
+    statementRule,
+  );
+  await f.alice.run(async (ctx) => {
+    const preview = await ctx.runQuery(api.settings.previewRule, {
+      ...statementRule,
+      paginationOpts: { cursor: null, numItems: 500 },
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(preview.isDone).toBe(true);
+    expect(new Set(preview.page.map((tx) => tx._id))).toEqual(
+      new Set([txIds[0], txIds[1]]),
+    );
+    // 60 transactions, 0 merchant lookups.
+    expect(m.documentsRead.used).toBe(60);
+  });
+  await f.alice.run(async (ctx) => {
+    const applied = await ctx.runMutation(api.settings.applyRule, {
+      id: statementRuleId,
+      paginationOpts: { cursor: null, numItems: 100 },
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(applied).toMatchObject({ updated: 2, isDone: true });
+    // 1 rule + 60 transactions + 2 matching merchants + 1 account + 1 category
+    // + 2 patched rows = 67 (0 merchant reads for the 58 non-matching rows
+    // across 28 other merchants).
+    expect(m.documentsRead.used).toBeLessThanOrEqual(67);
+  });
+
+  // 2. match: "all" with ONLY merchant conditions still matches (guards against
+  // passing an empty non-merchant subset to matchesRule).
+  const merchantOnlyRule = {
+    name: "Merchant only",
+    enabled: true,
+    order: 1,
+    match: "all" as const,
+    conditions: [
+      {
+        field: "merchant" as const,
+        operator: "equals" as const,
+        value: "Shop 0",
+      },
+    ],
+    actions: { hidden: true },
+  };
+  await f.alice.run(async (ctx) => {
+    const preview = await ctx.runQuery(api.settings.previewRule, {
+      ...merchantOnlyRule,
+      paginationOpts: { cursor: null, numItems: 500 },
+    });
+    expect(new Set(preview.page.map((tx) => tx._id))).toEqual(
+      new Set([txIds[0], txIds[30]]),
+    );
+  });
+
+  // 3. match: "all" with non-merchant + merchant skips merchant reads when
+  // non-merchant fails, and matches when both pass.
+  const combinedAllRule = {
+    name: "Combined all",
+    enabled: true,
+    order: 2,
+    match: "all" as const,
+    conditions: [
+      {
+        field: "statement" as const,
+        operator: "contains" as const,
+        value: "TARGET ENTRY",
+      },
+      {
+        field: "merchant" as const,
+        operator: "equals" as const,
+        value: "Shop 0",
+      },
+    ],
+    actions: { hidden: true },
+  };
+  const combinedAllId = await f.alice.mutation(
+    api.settings.saveRule,
+    combinedAllRule,
+  );
+  await f.alice.run(async (ctx) => {
+    const preview = await ctx.runQuery(api.settings.previewRule, {
+      ...combinedAllRule,
+      paginationOpts: { cursor: null, numItems: 500 },
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(preview.page.map((tx) => tx._id)).toEqual([txIds[0]]);
+    // 60 transactions + only 2 merchant reads (txIds[0] & txIds[1] passed statement).
+    expect(m.documentsRead.used).toBe(62);
+  });
+  await f.alice.run(async (ctx) => {
+    const applied = await ctx.runMutation(api.settings.applyRule, {
+      id: combinedAllId,
+      paginationOpts: { cursor: null, numItems: 100 },
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(applied).toMatchObject({ updated: 1, isDone: true });
+    // 1 rule + 60 transactions + 2 merchant checks + 1 account + 1 category
+    // + 1 patched row = 66.
+    expect(m.documentsRead.used).toBeLessThanOrEqual(66);
+  });
+
+  // 4. match: "any" with non-merchant + merchant skips merchant read when
+  // non-merchant passes, and falls back to merchant check when non-merchant fails.
+  const combinedAnyRule = {
+    name: "Combined any",
+    enabled: true,
+    order: 3,
+    match: "any" as const,
+    conditions: [
+      {
+        field: "statement" as const,
+        operator: "contains" as const,
+        value: "OTHER ENTRY",
+      },
+      {
+        field: "merchant" as const,
+        operator: "equals" as const,
+        value: "Shop 0",
+      },
+    ],
+    actions: { hidden: false },
+  };
+  await f.alice.run(async (ctx) => {
+    const preview = await ctx.runQuery(api.settings.previewRule, {
+      ...combinedAnyRule,
+      paginationOpts: { cursor: null, numItems: 500 },
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    // All 58 OTHER ENTRY rows match via statement without merchant reads;
+    // txIds[0] (Shop 0) and txIds[1] (Shop 1) fall back to merchant reads,
+    // with txIds[0] matching Shop 0 -> 59 matches total and only 2 merchant reads.
+    expect(preview.page).toHaveLength(59);
+    expect(preview.page.some((tx) => tx._id === txIds[0])).toBe(true);
+    expect(preview.page.some((tx) => tx._id === txIds[1])).toBe(false);
+    expect(m.documentsRead.used).toBe(62);
+  });
+
+  // 5. previewRule accepts 500-row pages (and rejects > 500); applyRule keeps 100-row cap.
+  await f.t.run(async (ctx) => {
+    for (let i = 60; i < 500; i++) {
+      await ctx.db.insert("transactions", {
+        userId: f.userId,
+        accountId: f.accountId,
+        categoryId: f.categoryId,
+        merchantId: merchantIds[i % merchantIds.length],
+        date: "2026-08-15",
+        amountCents: 2000 + i,
+        originalName: `BULK ENTRY ${i}`,
+        notes: "",
+        tagIds: [],
+        hidden: false,
+        reviewed: false,
+        pending: false,
+        splits: [],
+        source: "manual",
+        updatedAt: 0,
+        editedFields: [],
+        searchText: `bulk entry ${i}`,
+      });
+    }
+  });
+  await f.alice.run(async (ctx) => {
+    const preview = await ctx.runQuery(api.settings.previewRule, {
+      ...statementRule,
+      paginationOpts: { cursor: null, numItems: 500 },
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(preview.isDone).toBe(true);
+    expect(preview.page).toHaveLength(2);
+    expect(m.documentsRead.used).toBe(500);
+  });
+  await expect(
+    f.alice.query(api.settings.previewRule, {
+      ...statementRule,
+      paginationOpts: { cursor: null, numItems: 501 },
+    }),
+  ).rejects.toThrow("Preview at most 500");
+  await expect(
+    f.alice.mutation(api.settings.applyRule, {
+      id: statementRuleId,
+      paginationOpts: { cursor: null, numItems: 101 },
+    }),
+  ).rejects.toThrow("Apply to at most 100");
+});
