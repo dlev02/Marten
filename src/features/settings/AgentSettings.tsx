@@ -185,19 +185,16 @@ function CredentialRow({
 }
 
 export function AgentSettings() {
-  const [now, setNow] = useState(Date.now);
+  // Capture the query cutoff once on mount so the Convex subscription stays
+  // stable; `now` ticks every minute for relative labels and client-side
+  // expiry filtering.
+  const [queryNow] = useState(Date.now);
+  const [now, setNow] = useState(queryNow);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  // `now` changes every minute, which starts a new subscription. Keep showing
-  // the previous result meanwhile so the page does not flash to a loading
-  // state and jump back to the top.
-  const liveStatus = useQuery(api.agentAccess.status, { now });
-  const [shownStatus, setShownStatus] = useState(liveStatus);
-  if (liveStatus !== undefined && liveStatus !== shownStatus)
-    setShownStatus(liveStatus);
-  const status = liveStatus ?? shownStatus;
+  const status = useQuery(api.agentAccess.status, { now: queryNow });
   const browser = useQuery(api.agentAccess.browserStatus, {});
   const setAccess = useMutation(api.agentAccess.setBrowserAccess);
   const revoke = useMutation(api.agentAccess.revoke);

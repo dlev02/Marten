@@ -1409,6 +1409,12 @@ function StatementReminderEditor({
   );
 }
 
+/** UTC midnight for `ms`, matching `api.recurring.detect`'s UTC calendar day. */
+function utcDayStart(ms = Date.now()) {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
 function DetectionReview({
   open,
   onClose,
@@ -1419,15 +1425,21 @@ function DetectionReview({
   onReview: (draft: Draft) => void;
 }) {
   useAmountsHidden();
-  const [now, setNow] = useState(Date.now);
+  // `api.recurring.detect` only uses the UTC calendar day, so keep the query
+  // arg pinned to UTC midnight and only roll it over when the UTC day changes.
+  const [queryNow, setQueryNow] = useState(utcDayStart);
   useEffect(() => {
     if (!open) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    const sync = () => {
+      const next = utcDayStart();
+      setQueryNow((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const timer = setInterval(sync, 60_000);
     return () => clearInterval(timer);
   }, [open]);
   const data = useData(),
-    result = useQuery(api.recurring.detect, open ? { now } : "skip");
+    result = useQuery(api.recurring.detect, open ? { now: queryNow } : "skip");
   return (
     <Modal
       open={open}
