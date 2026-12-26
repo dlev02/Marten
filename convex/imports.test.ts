@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { importMappedRows } from "./transactions";
 import schema from "./schema";
 const modules = import.meta.glob("./**/*.ts");
 async function fixture() {
@@ -436,4 +437,112 @@ test("mapped imports write job and match-disable metadata on insert without foll
   expect(directInferred.importMatchDisabled).toBe(true);
   expect("importJobId" in directExplicit).toBe(false);
   expect("importMatchDisabled" in directExplicit).toBe(false);
+});
+
+async function mappedFixture() {
+  const { t, a, alice } = await fixture();
+  const { accounts, categories } = await alice.mutation(
+    api.imports.prepareDestinations,
+    args,
+  );
+  const row = (i: number) => ({
+    key: i.toString(16).padStart(64, "0"),
+    accountId: accounts[0]._id,
+    categoryId: categories[0]._id,
+    merchantName: i % 2 ? "Corner Market" : "City Transit",
+    date: `2024-03-${String((i % 31) + 1).padStart(2, "0")}`,
+    amountCents: 1000 + i * 25,
+    originalName: `PURCHASE ${i}`,
+    notes: "",
+  });
+  return { t, a, alice, row };
+}
+
+test("tagless imports avoid nearby CSV scans and workspace tag reads", async () => {
+  const { t, a, alice, row } = await mappedFixture();
+  await alice.mutation(api.transactions.importMapped, {
+    rows: Array.from({ length: 100 }, (_, i) => row(i)),
+  });
+  const rows = Array.from({ length: 50 }, (_, i) => row(100 + i));
+  const metrics = await t.run(async (ctx) => {
+    const queries = vi.spyOn(ctx.db, "query");
+    const result = await importMappedRows({ ...ctx, userId: a }, rows);
+    expect(queries).not.toHaveBeenCalledWith("tags");
+    expect(result).toEqual({ inserted: 50, matched: 0, skipped: 0 });
+    return ctx.meta.getTransactionMetrics();
+  });
+  expect(metrics.documentsRead.used).toBeLessThan(100);
+  expect(metrics.bytesRead.used).toBeLessThan(50_000);
+});
+
+test.each([
+  ["2024-03-10", "2024-03-07"],
+  ["2024-03-10", "2024-03-13"],
+  // February 31 rolls to March 2, later than the other row despite sorting first.
+  ["2024-02-31", "2024-03-05"],
+])(
+  "mapped row %s enriches a manual purchase on %s",
+  async (date, purchaseDate) => {
+    const { t, a, alice, row } = await mappedFixture();
+    const purchase = row(1);
+    const merchantId = await t.run((ctx) =>
+      ctx.db.insert("merchants", {
+        userId: a,
+        name: "Corner Market",
+        normalizedName: "corner market",
+        color: "#648981",
+        transactionCount: 0,
+      }),
+    );
+    const id = await alice.mutation(api.transactions.create, {
+      accountId: purchase.accountId,
+      categoryId: purchase.categoryId,
+      merchantId,
+      date: purchaseDate,
+      amountCents: purchase.amountCents,
+      originalName: purchase.originalName,
+      notes: "",
+      tagIds: [],
+      reviewed: false,
+      pending: false,
+      hidden: false,
+      splits: [],
+    });
+    const other = {
+      ...row(0),
+      date: date === "2024-02-31" ? "2024-03-01" : date,
+    };
+    const result = await alice.mutation(api.transactions.importMapped, {
+      rows: [
+        { ...other, tags: ["Trip"] },
+        {
+          ...purchase,
+          date,
+          notes: "Hotel",
+          reviewed: true,
+          tags: ["trip", "Work"],
+        },
+      ],
+    });
+    expect(result).toEqual({ inserted: 1, matched: 1, skipped: 0 });
+    const tags = await t.run((ctx) => ctx.db.query("tags").collect());
+    expect(tags.map((tag) => tag.name)).toEqual(["Trip", "Work"]);
+    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({
+      source: "manual",
+      notes: "Hotel",
+      reviewed: true,
+      tagIds: tags.map((tag) => tag._id),
+      importKey: `mapped-v1:${purchase.key}`,
+    });
+  },
+);
+
+test("a malformed date on an imported key does not break retries", async () => {
+  const { alice, row } = await mappedFixture();
+  await alice.mutation(api.transactions.importMapped, { rows: [row(0)] });
+  expect(
+    await alice.mutation(api.transactions.importMapped, {
+      rows: [row(1), { ...row(0), date: "invalid" }, row(2)],
+    }),
+  ).toEqual({ inserted: 2, matched: 0, skipped: 1 });
 });
