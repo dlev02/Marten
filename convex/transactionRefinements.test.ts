@@ -2,7 +2,8 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import type { Id } from "./_generated/dataModel";
-import { api } from "./_generated/api";
+import { executeAgentWrite } from "./lib/agentExecution";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import {
   changeMerchantCount,
@@ -588,4 +589,92 @@ test("bulk edits and mapped import rules reject foreign tags after warming the c
   expect(
     await f.t.run((ctx) => ctx.db.query("transactions").collect()),
   ).toHaveLength(2);
+});
+
+async function merchantBatch() {
+  const f = await fixture();
+  const targetId = await f.t.run((ctx) =>
+    ctx.db.insert("merchants", {
+      userId: f.userId,
+      name: "New vendor",
+      normalizedName: "new vendor",
+      color: "#123456",
+      transactionCount: 0,
+    }),
+  );
+  const ids: Id<"transactions">[] = [];
+  for (let i = 0; i < 20; i++)
+    ids.push(await f.create({ originalName: "Purchase" }));
+  return { ...f, targetId, ids };
+}
+
+test("assistant edits share references and preserve snapshots, attribution and counts", async () => {
+  const f = await merchantBatch();
+  await f.t.run((ctx) =>
+    ctx.db.patch(f.accountId, { logoUrl: "x".repeat(150_000) }),
+  );
+  await f.t.run(async (ctx) => {
+    const result = await executeAgentWrite(
+      { ...ctx, userId: f.userId, agent: { name: "Test assistant" } },
+      "update_transactions",
+      {
+        ids: f.ids,
+        patch: { merchantId: f.targetId },
+        tagChange: { mode: "add", tagIds: [f.tagB] },
+      },
+    );
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(m.documentsRead.used).toBeLessThanOrEqual(49);
+    expect(m.bytesRead.used).toBeLessThan(200_000);
+    expect(m.documentsWritten.used).toBeLessThanOrEqual(42);
+    expect(result).toEqual({
+      updated: 20,
+      atomic: true,
+      changed: ["merchantId", "tagIds"],
+      rows: f.ids.map((id) => ({
+        id,
+        before: { merchantId: f.merchantId, tagIds: [f.tagA] },
+        after: { merchantId: f.targetId, tagIds: [f.tagA, f.tagB] },
+      })),
+    });
+    expect((await ctx.db.get(f.merchantId))?.transactionCount).toBe(0);
+    expect((await ctx.db.get(f.targetId))?.transactionCount).toBe(20);
+    const activity = await ctx.db.query("activity").collect();
+    expect(
+      new Set(
+        activity
+          .filter((a) => a.actor === "Test assistant")
+          .map((a) => a.transactionId),
+      ),
+    ).toEqual(new Set(f.ids));
+  });
+});
+
+test("merchant merge and reindex reuse the page's merchant for search", async () => {
+  const f = await merchantBatch();
+  await f.alice.run(async (ctx) => {
+    await ctx.runMutation(api.settings.mergeMerchants, {
+      sourceId: f.merchantId,
+      targetId: f.targetId,
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(m.documentsRead.used).toBeLessThanOrEqual(45);
+    for (const id of f.ids)
+      expect((await ctx.db.get(id))?.searchText).toContain("new vendor");
+    await ctx.db.patch(f.targetId, { name: "Renamed shop" });
+  });
+  await f.t.run(async (ctx) => {
+    await ctx.runMutation(internal.settings.reindexMerchant, {
+      userId: f.userId,
+      merchantId: f.targetId,
+      cursor: null,
+    });
+    const m = await ctx.meta.getTransactionMetrics();
+    expect(m.documentsRead.used).toBeLessThanOrEqual(41);
+    for (const id of f.ids) {
+      const row = await ctx.db.get(id);
+      expect(row?.searchText).toContain("renamed shop");
+      expect(row?.searchText).not.toContain("new vendor");
+    }
+  });
 });
