@@ -327,3 +327,145 @@ test("bulk schedules and rule matching reuse reads across repeated transactions"
     expect(result.updated).toBe(ids.length);
   });
 });
+
+test("transaction creation caches verified reads without skipping input or rule checks", async () => {
+  const f = await fixture();
+  const extra = await f.t.run(async (ctx) => {
+    const group = (await ctx.db.query("groups").collect()).find(
+      (g) => g.userId === f.userId,
+    )!;
+    const splitCategoryId = await ctx.db.insert("categories", {
+      userId: f.userId,
+      groupId: group._id,
+      name: "Utilities",
+      emoji: "U",
+      enabled: true,
+      order: 1,
+    });
+    const rewrittenCategoryId = await ctx.db.insert("categories", {
+      userId: f.userId,
+      groupId: group._id,
+      name: "Software",
+      emoji: "W",
+      enabled: true,
+      order: 2,
+    });
+    const rewrittenMerchantId = await ctx.db.insert("merchants", {
+      userId: f.userId,
+      name: "Rewritten vendor",
+      normalizedName: "rewritten vendor",
+      color: "#654321",
+      transactionCount: 0,
+    });
+    const foreignGroupId = await ctx.db.insert("groups", {
+      userId: f.other,
+      name: "Other expenses",
+      kind: "expense",
+      order: 0,
+    });
+    const foreignCategoryId = await ctx.db.insert("categories", {
+      userId: f.other,
+      groupId: foreignGroupId,
+      name: "Private category",
+      emoji: "P",
+      enabled: true,
+      order: 0,
+    });
+    const foreignMerchantId = await ctx.db.insert("merchants", {
+      userId: f.other,
+      name: "Private vendor",
+      normalizedName: "private vendor",
+      color: "#111111",
+      transactionCount: 0,
+    });
+    return {
+      splitCategoryId,
+      rewrittenCategoryId,
+      rewrittenMerchantId,
+      foreignCategoryId,
+      foreignMerchantId,
+    };
+  });
+
+  const ruleId = await f.alice.mutation(api.settings.saveRule, {
+    name: "Reclassify subscription",
+    enabled: true,
+    order: 0,
+    match: "all",
+    conditions: [
+      { field: "merchant", operator: "contains", value: "subscription" },
+    ],
+    actions: {
+      categoryId: extra.rewrittenCategoryId,
+      merchantId: extra.rewrittenMerchantId,
+    },
+  });
+
+  // Invalid original input must still fail even though the rule would overwrite it.
+  await expect(
+    f.create({ categoryId: extra.foreignCategoryId }),
+  ).rejects.toThrow("unavailable");
+  expect(
+    await f.t.run((ctx) => ctx.db.query("transactions").collect()),
+  ).toHaveLength(0);
+
+  // Rule-assigned merchant/category are validated once, searchText uses the new
+  // merchant name, and unchanged references (including repeated split category)
+  // are not re-read on the second validation pass.
+  const richFields = {
+    accountId: f.accountId,
+    categoryId: f.categoryId,
+    merchantId: f.merchantId,
+    date: "2026-09-10",
+    amountCents: 500,
+    originalName: "FICTIONAL SUBSCRIPTION",
+    notes: "original",
+    tagIds: [f.tagA, f.tagB],
+    hidden: false,
+    reviewed: false,
+    pending: false,
+    splits: [
+      { categoryId: f.categoryId, amountCents: 300 },
+      { categoryId: extra.splitCategoryId, amountCents: 200 },
+    ],
+  };
+  let rewrittenTxId!: Id<"transactions">;
+  await f.alice.run(async (ctx) => {
+    rewrittenTxId = await ctx.runMutation(api.transactions.create, richFields);
+    const metrics = await ctx.meta.getTransactionMetrics();
+    expect(metrics.documentsRead.used).toBeLessThanOrEqual(11);
+  });
+  const rewrittenTx = await f.t.run((ctx) => ctx.db.get(rewrittenTxId));
+  expect(rewrittenTx?.categoryId).toBe(extra.rewrittenCategoryId);
+  expect(rewrittenTx?.merchantId).toBe(extra.rewrittenMerchantId);
+  expect(rewrittenTx?.searchText).toContain("rewritten vendor");
+
+  // When a rule changes only non-reference fields, no reference is read twice.
+  await f.alice.mutation(api.settings.saveRule, {
+    id: ruleId,
+    name: "Review subscription",
+    enabled: true,
+    order: 0,
+    match: "all",
+    conditions: [
+      { field: "merchant", operator: "contains", value: "subscription" },
+    ],
+    actions: { reviewed: true },
+  });
+  await f.alice.run(async (ctx) => {
+    await ctx.runMutation(api.transactions.create, richFields);
+    const metrics = await ctx.meta.getTransactionMetrics();
+    expect(metrics.documentsRead.used).toBeLessThanOrEqual(9);
+  });
+
+  // Rule output introducing unowned references must still be rejected.
+  await f.t.run((ctx) =>
+    ctx.db.patch(ruleId, { actions: { categoryId: extra.foreignCategoryId } }),
+  );
+  await expect(f.create()).rejects.toThrow("unavailable");
+
+  await f.t.run((ctx) =>
+    ctx.db.patch(ruleId, { actions: { merchantId: extra.foreignMerchantId } }),
+  );
+  await expect(f.create()).rejects.toThrow("unavailable");
+});
