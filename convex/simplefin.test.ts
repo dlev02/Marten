@@ -1148,3 +1148,113 @@ test("one import shares a fallback category and applies rules to each new row", 
     }
   });
 });
+
+test("routine SimpleFIN sync skips workspace account scans and reuses mapped account reads", async () => {
+  const { t, userId, connectionId } = await fixture({ connected: true });
+  const today = new Date().toISOString().slice(0, 10);
+  const logoUrl = `data:image/png;base64,${"A".repeat(150_000)}`;
+  const mappedIds = await t.run(async (ctx) => {
+    const ids = [];
+    for (let i = 0; i < 5; i++) {
+      const accountId = await ctx.db.insert("accounts", {
+        userId,
+        name: `Fictional SimpleFIN ${i}`,
+        institution: "Fixture Bank",
+        mask: `100${i}`,
+        kind: "cash",
+        subtype: "checking",
+        balanceCents: 100_000 + i * 100,
+        currency: "USD",
+        hidden: false,
+        excludeNetWorth: false,
+        closed: false,
+        manual: false,
+        simplefinConnectionId: connectionId!,
+        simplefinAccountId: `acct-sf-${i}`,
+        bankProvider: "simplefin",
+        simplefinImportFromDate: "2026-09-01",
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("balances", {
+        userId,
+        accountId,
+        date: today,
+        balanceCents: 100_000 + i * 100,
+      });
+      ids.push(accountId);
+    }
+    const plaidItemId = await ctx.db.insert("plaidItems", {
+      userId,
+      plaidItemId: "plaid-item-fixture",
+      accessToken: "sealed-fixture-token",
+      institutionId: "ins_fixture",
+      institution: "Fixture Plaid Bank",
+      environment: "sandbox",
+      status: "connected",
+      products: ["transactions"],
+    });
+    for (let i = 0; i < 15; i++) {
+      await ctx.db.insert("accounts", {
+        userId,
+        name: `Fictional Plaid ${i}`,
+        institution: "Fixture Plaid Bank",
+        mask: `200${i}`,
+        kind: "cash",
+        subtype: "checking",
+        balanceCents: 50_000,
+        currency: "USD",
+        hidden: false,
+        excludeNetWorth: false,
+        closed: false,
+        manual: false,
+        itemId: plaidItemId,
+        plaidAccountId: `plaid-acct-${i}`,
+        logoUrl,
+        updatedAt: Date.now(),
+      });
+    }
+    return ids;
+  });
+
+  const preparedAccounts = mappedIds.map((accountId, i) => ({
+    selection: {
+      externalAccountId: `acct-sf-${i}`,
+      targetAccountId: accountId,
+      kind: "cash" as const,
+    },
+    account: {
+      externalId: `acct-sf-${i}`,
+      name: `Fictional SimpleFIN ${i}`,
+      institution: "Fixture Bank",
+      mask: `100${i}`,
+      kind: "cash" as const,
+      subtype: "checking",
+      balanceCents: 100_000 + i * 100,
+      currency: "USD" as const,
+      lastUpdated: day("2026-09-10"),
+    },
+    fromDate: "2026-09-01",
+  }));
+
+  const { begin, metrics } = await t.run(async (ctx) => {
+    const result = await ctx.runMutation(internal.simplefinInternal.begin, {
+      userId,
+      accounts: preparedAccounts,
+      reconnect: false,
+      expectedVersion: 0,
+    });
+    return {
+      begin: result,
+      metrics: await ctx.meta.getTransactionMetrics(),
+    };
+  });
+
+  expect(begin.mappings).toHaveLength(5);
+  expect(begin.mappings.map((m) => m.accountId)).toEqual(mappedIds);
+  // 1 user + 1 profile + 1 connection + 1 connection patch + 5 mapped accounts
+  // + 5 account patches + 5 balance snapshots = 19 reads across 13 queries
+  // (no upfront workspace accounts scan and no redundant db.get on targetAccountId).
+  expect(metrics.documentsRead.used).toBe(19);
+  expect(metrics.databaseQueries.used).toBe(13);
+  expect(metrics.bytesRead.used).toBeLessThan(20_000);
+});

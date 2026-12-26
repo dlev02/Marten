@@ -357,12 +357,7 @@ export const begin = internalMutation({
       fromDate: string;
     }[] = [];
     const selectedTargets = new Set<string>();
-    let ownedAccountCount = (
-      await ctx.db
-        .query("accounts")
-        .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-        .take(201)
-    ).length;
+    let ownedAccountCount: number | undefined;
     const today = new Date().toISOString().slice(0, 10);
     const incomingIds = new Set(args.accounts.map((row) => row.account.externalId));
     for (const { selection, account: incoming, fromDate } of args.accounts) {
@@ -380,7 +375,9 @@ export const begin = internalMutation({
         )
         .unique();
       const target = selection.targetAccountId
-        ? await ctx.db.get(selection.targetAccountId)
+        ? selection.targetAccountId === existing?._id
+          ? existing
+          : await ctx.db.get(selection.targetAccountId)
         : existing;
       if (
         selection.targetAccountId &&
@@ -391,10 +388,19 @@ export const begin = internalMutation({
         throw new ConvexError(
           "This bank account is already imported. Use its existing Marten account.",
         );
-      if (!target && ownedAccountCount >= 200)
-        throw new ConvexError(
-          "This workspace supports up to 200 accounts. Map an existing account before importing another.",
-        );
+      if (!target) {
+        if (ownedAccountCount === undefined) {
+          const ownedAccounts = await ctx.db
+            .query("accounts")
+            .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+            .take(201);
+          ownedAccountCount = ownedAccounts.length;
+        }
+        if (ownedAccountCount >= 200)
+          throw new ConvexError(
+            "This workspace supports up to 200 accounts. Map an existing account before importing another.",
+          );
+      }
       if (target && selectedTargets.has(target._id))
         throw new ConvexError(
           "Map each bank account to a different Marten account.",
@@ -536,7 +542,7 @@ export const begin = internalMutation({
         accountId,
         fromDate: data.simplefinImportFromDate,
       });
-      if (!target) ownedAccountCount++;
+      if (!target && ownedAccountCount !== undefined) ownedAccountCount++;
     }
     return { connectionId, version, mappings };
   },
