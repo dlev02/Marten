@@ -1,5 +1,11 @@
 # Verification record
 
+## December 26 — Transaction amount filters
+
+- I ran `npm test` (480 tests across 62 files), `npm run lint`, and `npm run build`. All passed.
+- I used agent-browser in Chromium with local Vite preview and the development Convex backend (`stoic-narwhal-224`). In /demo → Transactions with Summary open, rapid Min amount entry of `1000` sent one `transactions:list` and one `transactions:summary` subscription for 100000 cents over the WebSocket. No subscriptions appeared for `1`, `10`, or `100`. The input showed all four digits while the prior summary remained visible, followed by one loading transition and 12 matches.
+- I also checked Max amount `1050` on desktop and distinct minimums `1001` and `1002` on phone to avoid cache reuse. Each produced one list and one summary subscription and one loading transition. Across light and dark at 1440×900 and 390×844, Clear filters restored the cached 250-transaction summary in 16–34 ms. Clear search and filters restored it in 30 ms from an empty search result. I saw no page or console errors or horizontal overflow. I did not test Safari or measure backend row reads.
+
 ## December 26 — Skip unneeded merchant lookups and widen rule preview pages
 
 - **Transaction metrics (`convex-test`, `ctx.meta.getTransactionMetrics()`)**:
