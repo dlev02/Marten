@@ -170,6 +170,51 @@ export const investmentEventKey = (row: {
   name: string;
 }) =>
   [row.date, row.amountCents, row.type, row.subtype, row.name].join("|");
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  )
+    return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+      return false;
+    return a.every((item, index) => sameValue(item, b[index]));
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(aRecord), ...Object.keys(bRecord)]);
+  for (const key of keys)
+    if (!sameValue(aRecord[key], bRecord[key])) return false;
+  return true;
+}
+
+/** True when patching `existing` with `patch` would leave every patched field unchanged. */
+export function samePatchFields(
+  existing: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): boolean {
+  for (const key of Object.keys(patch))
+    if (!sameValue(existing[key], patch[key])) return false;
+  return true;
+}
+
+/** True when replacing `existing` with `next` would leave every non-system field unchanged. */
+export function sameDocumentFields(
+  existing: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  const keys = new Set([...Object.keys(existing), ...Object.keys(next)]);
+  for (const key of keys) {
+    if (key === "_id" || key === "_creationTime") continue;
+    if (!sameValue(existing[key], next[key])) return false;
+  }
+  return true;
+}
 export function responseArray(response: unknown, field: string) {
   const value = record(response)[field];
   if (!Array.isArray(value))

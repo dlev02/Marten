@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, type MutationCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { excludedAccountIds, redundantAliases } from "./lib/accountSync";
 import {
   investmentEventKey,
@@ -8,6 +8,8 @@ import {
   normalizedInvestmentEvent,
   normalizedPosition,
   normalizedSecurity,
+  sameDocumentFields,
+  samePatchFields,
 } from "./lib/investmentData";
 import { date } from "./lib/access";
 
@@ -124,6 +126,9 @@ export const commit = internalMutation({
       activeAccountIds.has(row.accountId),
     );
 
+    const existingSecurityDocs = new Map(
+      existingSecurities.map((row) => [row.providerSecurityId, row]),
+    );
     const securities = new Map(
       existingSecurities.map((row) => [row.providerSecurityId, row._id]),
     );
@@ -139,9 +144,11 @@ export const commit = internalMutation({
         "Investment securities have reached Marten's storage limit. Previous data has been kept.",
       );
     for (const row of distinctSecurities.values()) {
-      const existing = securities.get(row.providerSecurityId);
-      if (existing) await ctx.db.patch(existing, row);
-      else
+      const existing = existingSecurityDocs.get(row.providerSecurityId);
+      if (existing) {
+        if (!samePatchFields(existing, row))
+          await ctx.db.patch(existing._id, row);
+      } else
         securities.set(
           row.providerSecurityId,
           await ctx.db.insert("investmentSecurities", {
@@ -230,7 +237,7 @@ export const commit = internalMutation({
       );
     // Activity kept while an account was stopped, or merged into it, comes back
     // from the bank. Take those rows over instead of saving a second copy.
-    const reclaimed = new Map<string, Id<"investmentTransactions">>();
+    const reclaimed = new Map<string, Doc<"investmentTransactions">>();
     const unsaved = [...incoming.values()].filter(
       (row) => !oldEvents.has(row.providerTransactionId),
     );
@@ -268,7 +275,7 @@ export const commit = internalMutation({
           if (reclaimed.has(event.providerTransactionId)) continue;
           for (const row of free)
             if (same(event, row)) {
-              reclaimed.set(event.providerTransactionId, row._id);
+              reclaimed.set(event.providerTransactionId, row);
               free.delete(row);
               break;
             }
@@ -312,17 +319,23 @@ export const commit = internalMutation({
         removed: false,
       };
       const previous =
-        oldEvents.get(event.providerTransactionId)?._id ??
+        oldEvents.get(event.providerTransactionId) ??
         reclaimed.get(event.providerTransactionId);
-      if (previous) await ctx.db.replace(previous, row);
-      else await ctx.db.insert("investmentTransactions", row);
+      if (previous) {
+        if (!sameDocumentFields(previous, row))
+          await ctx.db.replace(previous._id, row);
+      } else await ctx.db.insert("investmentTransactions", row);
     }
     for (const row of previousEvents) {
       if (incoming.has(row.providerTransactionId)) continue;
-      await ctx.db.patch(row._id, {
-        canceled: canceled.has(row.providerTransactionId),
-        removed: row.removed || (row.date >= args.from && row.date <= args.to),
-      });
+      const nextCanceled = canceled.has(row.providerTransactionId);
+      const nextRemoved =
+        row.removed || (row.date >= args.from && row.date <= args.to);
+      if (nextCanceled !== row.canceled || nextRemoved !== row.removed)
+        await ctx.db.patch(row._id, {
+          canceled: nextCanceled,
+          removed: nextRemoved,
+        });
     }
     const state = await ctx.db
       .query("investmentSyncStates")
