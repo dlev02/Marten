@@ -57,7 +57,7 @@ const bridgeConnections = schema
  * The workspace metadata is read in slices so each client subscription only
  * re-runs when its own tables change: a bank sync that bumps balances or a
  * merchant's transaction count no longer re-sends categories, rules and the
- * profile. `readWorkspace` still assembles the whole shape for agents.
+ * profile. `readWorkspace` still assembles the whole shape for reports and tests.
  */
 const limitMessage =
   "This workspace exceeds the supported item limit. Contact support before adding more items.";
@@ -97,7 +97,7 @@ async function readProfile(ctx: UserRead) {
     avatarUrl: photoStorageId ? await ctx.storage.getUrl(photoStorageId) : null,
   };
 }
-async function readAccounts(ctx: UserRead) {
+export async function readAccounts(ctx: UserRead) {
   const accounts = await ctx.db
     .query("accounts")
     .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
@@ -176,23 +176,31 @@ async function readMerchants(ctx: UserRead) {
     })),
   );
 }
+export async function readRules(ctx: UserRead) {
+  const rules = await ctx.db
+    .query("rules")
+    .withIndex("by_userId_and_order", (q) => q.eq("userId", ctx.userId))
+    .take(201);
+  checkLimit(rules, 200);
+  return rules;
+}
+export async function readRecurring(ctx: UserRead) {
+  const recurring = await ctx.db
+    .query("recurring")
+    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+    .take(501);
+  checkLimit(recurring, 500);
+  return recurring;
+}
 async function readPlanning(ctx: UserRead) {
   const [rules, recurring, savedReports] = await Promise.all([
-    ctx.db
-      .query("rules")
-      .withIndex("by_userId_and_order", (q) => q.eq("userId", ctx.userId))
-      .take(201),
-    ctx.db
-      .query("recurring")
-      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-      .take(501),
+    readRules(ctx),
+    readRecurring(ctx),
     ctx.db
       .query("savedReports")
       .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
       .take(101),
   ]);
-  checkLimit(rules, 200);
-  checkLimit(recurring, 500);
   checkLimit(savedReports, 100);
   return { rules, recurring, savedReports };
 }

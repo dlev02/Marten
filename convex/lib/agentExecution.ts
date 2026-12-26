@@ -9,7 +9,13 @@ import {
   agentToolSchemas,
   type AgentToolName,
 } from "./agentTools";
-import { readTaxonomy, readWorkspace, saveAccountForUser } from "../workspace";
+import {
+  readAccounts,
+  readRecurring,
+  readRules,
+  readTaxonomy,
+  saveAccountForUser,
+} from "../workspace";
 import {
   listTransactionsForUser,
   updateOne,
@@ -219,27 +225,37 @@ function compactRow(
   };
 }
 
+type NamedTable = "accounts" | "merchants" | "categories" | "tags";
+
 /** Resolves display names for ids on a page with one cached lookup per distinct id. */
 function nameResolver(ctx: UserRead) {
   const cache = new Map<string, Promise<string | null>>();
   const lookup = (
-    id: string,
-    table: "accounts" | "merchants" | "categories" | "tags",
-  ) => {
-    let pending = cache.get(id);
+    id: string | undefined,
+    table: NamedTable,
+  ): Promise<string | null> => {
+    if (!id) return Promise.resolve(null);
+    const key = `${table}:${id}`;
+    let pending = cache.get(key);
     if (!pending) {
-      pending = ctx.db
-        .get(ctx.db.normalizeId(table, id)!)
-        .then((row) =>
-          row && "userId" in row && row.userId === ctx.userId && "name" in row
-            ? row.name
-            : null,
-        );
-      cache.set(id, pending);
+      const normalized = ctx.db.normalizeId(table, id);
+      pending = normalized
+        ? ctx.db
+            .get(normalized)
+            .then((row) =>
+              row &&
+              "userId" in row &&
+              row.userId === ctx.userId &&
+              "name" in row
+                ? row.name
+                : null,
+            )
+        : Promise.resolve(null);
+      cache.set(key, pending);
     }
     return pending;
   };
-  return async function describe(tx: Doc<"transactions">) {
+  async function describe(tx: Doc<"transactions">) {
     const [accountName, merchantName, categoryName, tagNames] =
       await Promise.all([
         lookup(tx.accountId, "accounts"),
@@ -256,7 +272,8 @@ function nameResolver(ctx: UserRead) {
       direction:
         tx.amountCents > 0 ? "outflow" : tx.amountCents < 0 ? "inflow" : "zero",
     };
-  };
+  }
+  return Object.assign(describe, { lookup });
 }
 
 export function netWorthCents(accounts: Doc<"accounts">[]) {
@@ -320,10 +337,10 @@ export async function executeAgentRead(
   switch (name) {
     case "get_accounts": {
       agentToolSchemas[name].parse(input);
-      const data = await readWorkspace(ctx);
+      const accounts = await readAccounts(ctx);
       return {
-        accounts: data.accounts,
-        netWorthCents: netWorthCents(data.accounts),
+        accounts,
+        netWorthCents: netWorthCents(accounts),
         netWorthRule: NET_WORTH_RULE,
         complete: true,
         freshness: "Cached balances; updatedAt is supplied per account.",
@@ -505,30 +522,40 @@ export async function executeAgentRead(
     }
     case "get_rules": {
       agentToolSchemas[name].parse(input);
-      const data = await readWorkspace(ctx);
-      const nameOf = (
-        rows: { _id: string; name: string }[],
-        id: string | undefined,
-      ) => rows.find((row) => row._id === id)?.name ?? null;
+      const rules = await readRules(ctx);
+      const { lookup } = nameResolver(ctx);
       return {
-        rules: data.rules.map((rule) => ({
-          ...rule,
-          conditions: rule.conditions.map((condition) => ({
-            ...condition,
-            ...(condition.field === "account"
-              ? { accountName: nameOf(data.accounts, condition.value) }
-              : condition.field === "category"
-                ? { categoryName: nameOf(data.categories, condition.value) }
-                : {}),
-          })),
-          actionNames: {
-            merchant: nameOf(data.merchants, rule.actions.merchantId),
-            category: nameOf(data.categories, rule.actions.categoryId),
-            tags: (rule.actions.tagIds ?? []).map((tag) =>
-              nameOf(data.tags, tag),
-            ),
-          },
-        })),
+        rules: await Promise.all(
+          rules.map(async (rule) => {
+            const [conditions, merchant, category, tags] = await Promise.all([
+              Promise.all(
+                rule.conditions.map(async (condition) => ({
+                  ...condition,
+                  ...(condition.field === "account"
+                    ? { accountName: await lookup(condition.value, "accounts") }
+                    : condition.field === "category"
+                      ? {
+                          categoryName: await lookup(
+                            condition.value,
+                            "categories",
+                          ),
+                        }
+                      : {}),
+                })),
+              ),
+              lookup(rule.actions.merchantId, "merchants"),
+              lookup(rule.actions.categoryId, "categories"),
+              Promise.all(
+                (rule.actions.tagIds ?? []).map((tag) => lookup(tag, "tags")),
+              ),
+            ]);
+            return {
+              ...rule,
+              conditions,
+              actionNames: { merchant, category, tags },
+            };
+          }),
+        ),
         complete: true,
         order: "Rules run top to bottom on new imports when enabled.",
       };
@@ -539,17 +566,30 @@ export async function executeAgentRead(
     }
     case "list_recurring": {
       agentToolSchemas[name].parse(input);
-      const data = await readWorkspace(ctx);
-      const nameOf = (rows: { _id: string; name: string }[], id: string) =>
-        rows.find((row) => row._id === id)?.name ?? null;
+      const [accounts, recurring] = await Promise.all([
+        readAccounts(ctx),
+        readRecurring(ctx),
+      ]);
+      const accountNameById = new Map(
+        accounts.map((account) => [account._id, account.name]),
+      );
+      const { lookup } = nameResolver(ctx);
       return {
-        recurring: data.recurring.map((schedule) => ({
-          ...schedule,
-          merchantName: nameOf(data.merchants, schedule.merchantId),
-          accountName: nameOf(data.accounts, schedule.accountId),
-          categoryName: nameOf(data.categories, schedule.categoryId),
-        })),
-        statements: data.accounts
+        recurring: await Promise.all(
+          recurring.map(async (schedule) => {
+            const [merchantName, categoryName] = await Promise.all([
+              lookup(schedule.merchantId, "merchants"),
+              lookup(schedule.categoryId, "categories"),
+            ]);
+            return {
+              ...schedule,
+              merchantName,
+              accountName: accountNameById.get(schedule.accountId) ?? null,
+              categoryName,
+            };
+          }),
+        ),
+        statements: accounts
           .filter((account) => account.dueDate || account.statementReminder)
           .map((account) => ({
             accountId: account._id,
