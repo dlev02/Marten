@@ -1,5 +1,11 @@
 # Verification record
 
+## December 26 — Dashboard spending without Cash Flow
+
+- I measured `transactions.reportSummary` with `ctx.meta.getTransactionMetrics()` in `convex-test` using 50 fictional purchases per month from April through September. Dropping the timeline reduced reads from 303 documents / 131,935 bytes to 53 documents / 22,435 bytes. Both queries returned 50 September purchases, $2,100 in spending and identical category breakdowns.
+- I checked `/demo` in Chromium with `agent-browser` against local Vite preview at 1440×900, 820×1180 and 390×844 in light and dark themes. The demo used fictional data over a live development Convex WebSocket. I observed the six-month arguments with category grouping and only `from` and `to` after hiding Cash Flow in Customize. I checked December's empty spending panel and set the browser clock to September for populated data. Spending stayed at $3,851 through hiding and restoring Cash Flow, with no console or page errors.
+- `npm test` (474 tests across 62 files), `npm run lint` and `npm run build` passed.
+
 ## December 26 — Reminder delivery early exit and mutation-first email sweep
 
 - **Automated checks**: `npm test` (62 files, 474 tests, including 18 tests in `convex/reminders.test.ts`), `npm run lint` (`tsc -b --force` + ESLint `--max-warnings 0`), and `npm run build` all passed after merging `origin/main` (combining with merchant-scoped `automaticPaymentsForUser`).
