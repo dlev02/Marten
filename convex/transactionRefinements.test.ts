@@ -924,3 +924,59 @@ test("rule preview and apply skip unneeded merchant reads and preview supports 5
     }),
   ).rejects.toThrow("Apply to at most 100");
 });
+
+test("account source filters read only matching transactions for list and summary", async () => {
+  const f = await fixture();
+  const csvIds = await f.t.run(async (ctx) => {
+    const ids: Id<"transactions">[] = [];
+    // Fill the filtered page scan limit so scanning all sources would
+    // leave the page incomplete even though the ten CSV rows fit.
+    const plaidCount = 2000;
+    for (let i = 0; i < plaidCount + 10; i++) {
+      const source = i < plaidCount ? "plaid" : "csv";
+      const id = await ctx.db.insert("transactions", {
+        ...f.fields,
+        userId: f.userId,
+        source,
+        date: `2026-09-${10 + (i % 10)}`,
+        updatedAt: 0,
+        editedFields: [],
+        searchText: "fictional subscription",
+      });
+      if (source === "csv") ids.push(id);
+    }
+    return ids;
+  });
+
+  for (const source of ["csv", "unknown"]) {
+    const args = { accountId: f.accountId, source };
+    // One account ownership read plus the matching transactions.
+    const ids = source === "csv" ? csvIds : [];
+    for (const sort of ["newest", "oldest"] as const) {
+      await f.alice.run(async (ctx) => {
+        const result = await ctx.runQuery(api.transactions.list, {
+          ...args,
+          sort,
+          paginationOpts: { cursor: null, numItems: 50 },
+        });
+        expect(result.isDone).toBe(true);
+        expect(result.page.map((tx) => tx._id)).toEqual(
+          sort === "oldest" ? ids : [...ids].reverse(),
+        );
+        const metrics = await ctx.meta.getTransactionMetrics();
+        expect(metrics.documentsRead.used).toBe(1 + ids.length);
+      });
+    }
+    await f.alice.run(async (ctx) => {
+      const result = await ctx.runQuery(api.transactions.summary, args);
+      expect(result).toEqual({
+        count: ids.length,
+        totalCents: ids.length * f.fields.amountCents,
+        unreviewed: ids.length,
+        complete: true,
+      });
+      const metrics = await ctx.meta.getTransactionMetrics();
+      expect(metrics.documentsRead.used).toBe(1 + ids.length);
+    });
+  }
+});
