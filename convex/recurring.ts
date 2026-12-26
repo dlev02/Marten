@@ -30,9 +30,19 @@ import {
 } from "./lib/recurringDetection";
 
 const recurringInput = v.object(fields);
+export type RecurringInput = Infer<typeof recurringInput>;
+
+export function schedulesForUser(ctx: UserRead) {
+  return ctx.db
+    .query("recurring")
+    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+    .take(500);
+}
+
 export async function saveRecurringForUser(
   ctx: UserMutationCtx,
-  { id, ...value }: { id?: Id<"recurring"> } & Infer<typeof recurringInput>,
+  { id, ...value }: { id?: Id<"recurring"> } & RecurringInput,
+  existingCount?: number,
 ) {
   await Promise.all([
     owned(ctx, value.merchantId),
@@ -61,12 +71,8 @@ export async function saveRecurringForUser(
     await ctx.db.patch(id, value);
     return id;
   }
-  const existing = await ctx.db
-    .query("recurring")
-    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-    .take(500);
-  if (existing.length >= 500)
-    throw new ConvexError("Use up to 500 recurring schedules.");
+  const count = existingCount ?? (await schedulesForUser(ctx)).length;
+  if (count >= 500) throw new ConvexError("Use up to 500 recurring schedules.");
   return await ctx.db.insert("recurring", { userId: ctx.userId, ...value });
 }
 export const save = userMutation({

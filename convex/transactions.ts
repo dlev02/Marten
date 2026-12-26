@@ -40,7 +40,11 @@ import {
 import type { Id } from "./_generated/dataModel";
 import { entries, normalize } from "./lib/finance";
 import { chartColors } from "./lib/chartDefaults";
-import { saveRecurringForUser } from "./recurring";
+import {
+  type RecurringInput,
+  saveRecurringForUser,
+  schedulesForUser,
+} from "./recurring";
 import {
   deleteMerchantAliases,
   findMerchantByName,
@@ -771,7 +775,15 @@ export async function updateOne(
   id: Id<"transactions">,
   patch: Partial<TransactionFields>,
 ) {
-  const tx = await owned(ctx, id);
+  return updateOwnedTransaction(ctx, await owned(ctx, id), patch);
+}
+
+async function updateOwnedTransaction(
+  ctx: UserWrite,
+  tx: Doc<"transactions">,
+  patch: Partial<TransactionFields>,
+) {
+  const id = tx._id;
   if (
     (tx.source === "plaid" ||
       tx.source === "simplefin" ||
@@ -912,6 +924,9 @@ export const bulkUpdate = userMutation({
         throw new ConvexError("Choose up to 100 tags.");
       for (const id of tagChange.ids) await owned(ctx, id);
     }
+    const schedules: RecurringInput[] = recurringFrequency
+      ? await schedulesForUser(ctx)
+      : [];
     for (const id of new Set(ids)) {
       const tx = await owned(ctx, id);
       const changes = { ...patch };
@@ -922,17 +937,13 @@ export const bulkUpdate = userMutation({
             : tagChange.mode === "remove"
               ? tx.tagIds.filter((id) => !tagChange.ids.includes(id))
               : [...new Set(tagChange.ids)];
-      await updateOne(ctx, id, changes);
+      await updateOwnedTransaction(ctx, tx, changes);
       if (recurringFrequency) {
         const next = { ...tx, ...changes };
         if (next.pending || next.hidden || next.removedFromBank)
           throw new ConvexError(
             "Choose visible, posted transactions to create recurring schedules.",
           );
-        const schedules = await ctx.db
-          .query("recurring")
-          .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-          .take(500);
         if (
           !schedules.some(
             (schedule) =>
@@ -940,8 +951,8 @@ export const bulkUpdate = userMutation({
               schedule.frequency === recurringFrequency &&
               matchesRecurringCriteria(schedule, next),
           )
-        )
-          await saveRecurringForUser(ctx, {
+        ) {
+          const schedule: RecurringInput = {
             merchantId: next.merchantId,
             accountId: next.accountId,
             categoryId: next.categoryId,
@@ -952,7 +963,10 @@ export const bulkUpdate = userMutation({
             active: true,
             source: "manual",
             note: "",
-          });
+          };
+          await saveRecurringForUser(ctx, schedule, schedules.length);
+          schedules.push(schedule);
+        }
       }
     }
     return new Set(ids).size;

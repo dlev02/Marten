@@ -558,6 +558,17 @@ export const deleteRule = userMutation({
     return null;
   },
 });
+function merchantNameLookup(ctx: UserRead) {
+  const names = new Map<Id<"merchants">, string>();
+  return async (id: Id<"merchants">) => {
+    const cached = names.get(id);
+    if (cached !== undefined) return cached;
+    const { name } = await owned(ctx, id);
+    names.set(id, name);
+    return name;
+  };
+}
+
 export const previewRule = userQuery({
   args: { ...ruleFields, paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(schema.doc("transactions")),
@@ -571,6 +582,7 @@ export const previewRule = userQuery({
       .order("desc")
       .paginate(args.paginationOpts);
     const matching = [];
+    const merchantName = merchantNameLookup(ctx);
     for (const tx of rows.page)
       if (
         !tx.removedFromBank &&
@@ -578,7 +590,7 @@ export const previewRule = userQuery({
         matchesRule(
           { ...args, enabled: true },
           tx,
-          (await owned(ctx, tx.merchantId)).name,
+          await merchantName(tx.merchantId),
         )
       )
         matching.push(tx);
@@ -604,11 +616,12 @@ export async function applyRuleForUser(
       .order("desc")
       .paginate(args.paginationOpts);
     let updated = 0;
+    const merchantName = merchantNameLookup(ctx);
     for (const tx of rows.page) {
       if (
         tx.removedFromBank ||
         !ruleSplitsFit(tx.amountCents, rule.actions.splits) ||
-        !matchesRule(rule, tx, (await owned(ctx, tx.merchantId)).name)
+        !matchesRule(rule, tx, await merchantName(tx.merchantId))
       )
         continue;
       const next = { ...tx, ...rule.actions };
