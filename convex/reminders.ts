@@ -6,12 +6,12 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import {
   internalMutation,
+  internalQuery,
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { userMutation, userQuery } from "./lib/access";
-import { recurringDates } from "./lib/finance";
 import {
   addCalendarDays,
   defaultReminderPreferences,
@@ -240,9 +240,10 @@ export const verifyCode = internalMutation({
   },
 });
 
-async function collectDue(
+async function collectUnclaimedDue(
   ctx: MutationCtx,
   userId: Id<"users">,
+  channel: "browser" | "email",
   preferences: Doc<"reminderPreferences"> | null,
 ) {
   const timing = preferences ?? defaultReminderPreferences;
@@ -265,45 +266,84 @@ async function collectDue(
     throw new ConvexError(
       "Your reminder data exceeds the supported workspace size.",
     );
-  const openAccountIds = new Set(
-    accounts.filter((account) => !account.closed).map((account) => account._id),
-  );
-  const hasDueRecurring = schedules.some(
-    (schedule) =>
-      schedule.active &&
-      schedule.amountCents > 0 &&
-      openAccountIds.has(schedule.accountId) &&
-      recurringDates(schedule.nextDate, schedule.frequency, today, through)
-        .length > 0,
-  );
-  let paid = new Set<string>();
-  if (hasDueRecurring) {
-    const [payments, automatic] = await Promise.all([
-      ctx.db
-        .query("recurringPayments")
-        .withIndex("by_userId_and_date", (q) =>
-          q.eq("userId", userId).gte("date", today).lte("date", through),
-        )
-        .take(1001),
-      automaticPaymentsForUser({ ...ctx, userId }, today, through, schedules),
-    ]);
-    if (payments.length > 1000)
-      throw new ConvexError(
-        "Your reminder data exceeds the supported workspace size.",
-      );
-    paid = new Set(
-      mergePaymentStatus(automatic, payments)
-        .filter((p) => p.paid)
-        .map((p) => `${p.recurringId}:${p.date}`),
-    );
-  }
-  return dueReminders({
+  const candidates = dueReminders({
     accounts,
     schedules,
-    paid,
+    paid: new Set(),
     timing,
     now,
   });
+  if (candidates.length === 0) return [];
+  const existing = await Promise.all(
+    candidates.map((candidate) =>
+      ctx.db
+        .query("reminderDeliveries")
+        .withIndex("by_userId_and_channel_and_occurrenceKey", (q) =>
+          q
+            .eq("userId", userId)
+            .eq("channel", channel)
+            .eq("occurrenceKey", candidate.occurrenceKey),
+        )
+        .unique(),
+    ),
+  );
+  const unclaimed = candidates.filter((_, index) => !existing[index]);
+  if (unclaimed.length === 0) return [];
+
+  const unclaimedRecurringIds = new Set<string>();
+  for (const candidate of unclaimed) {
+    if (!candidate.occurrenceKey.startsWith("recurring:")) continue;
+    unclaimedRecurringIds.add(
+      candidate.occurrenceKey.slice(
+        "recurring:".length,
+        candidate.occurrenceKey.lastIndexOf(":"),
+      ),
+    );
+  }
+  if (unclaimedRecurringIds.size === 0) return unclaimed;
+
+  // Include every active schedule sharing an account and merchant with an
+  // unclaimed recurring candidate so one-to-one automatic matching stays exact.
+  const relevantAccountMerchants = new Set(
+    schedules
+      .filter((schedule) => unclaimedRecurringIds.has(schedule._id))
+      .map((schedule) => `${schedule.accountId}:${schedule.merchantId}`),
+  );
+  const schedulesForPaidCheck = schedules.filter(
+    (schedule) =>
+      schedule.active &&
+      relevantAccountMerchants.has(
+        `${schedule.accountId}:${schedule.merchantId}`,
+      ),
+  );
+  const [payments, automatic] = await Promise.all([
+    ctx.db
+      .query("recurringPayments")
+      .withIndex("by_userId_and_date", (q) =>
+        q.eq("userId", userId).gte("date", today).lte("date", through),
+      )
+      .take(1001),
+    automaticPaymentsForUser(
+      { ...ctx, userId },
+      today,
+      through,
+      schedulesForPaidCheck,
+    ),
+  ]);
+  if (payments.length > 1000)
+    throw new ConvexError(
+      "Your reminder data exceeds the supported workspace size.",
+    );
+  const paid = new Set(
+    mergePaymentStatus(automatic, payments)
+      .filter((p) => p.paid)
+      .map((p) => `${p.recurringId}:${p.date}`),
+  );
+  return unclaimed.filter(
+    (candidate) =>
+      !candidate.occurrenceKey.startsWith("recurring:") ||
+      !paid.has(candidate.occurrenceKey.slice("recurring:".length)),
+  );
 }
 
 async function claim(
@@ -324,22 +364,13 @@ async function claim(
       preferences.verifiedEmail !== user.email)
   )
     return null;
-  const candidates = await collectDue(ctx, userId, preferences);
+  const due = await collectUnclaimedDue(ctx, userId, channel, preferences);
+  if (due.length === 0) return null;
   const ids: Id<"reminderDeliveries">[] = [];
   let firstDue = "";
-  for (const candidate of candidates) {
-    const existing = await ctx.db
-      .query("reminderDeliveries")
-      .withIndex("by_userId_and_channel_and_occurrenceKey", (q) =>
-        q
-          .eq("userId", userId)
-          .eq("channel", channel)
-          .eq("occurrenceKey", candidate.occurrenceKey),
-      )
-      .unique();
+  for (const candidate of due) {
     // A durable claim gives at-most-once attempts even if the sender/tab dies.
     // Ambiguous delivery is surfaced in settings, never blindly re-sent.
-    if (existing) continue;
     if (!firstDue) firstDue = candidate.dueDate;
     ids.push(
       await ctx.db.insert("reminderDeliveries", {
@@ -352,9 +383,13 @@ async function claim(
       }),
     );
   }
-  return ids.length
-    ? { ids, batchId, count: ids.length, firstDue, email: user.email ?? null }
-    : null;
+  return {
+    ids,
+    batchId,
+    count: ids.length,
+    firstDue,
+    email: user.email ?? null,
+  };
 }
 
 export const claimBrowser = userMutation({
@@ -378,6 +413,41 @@ export const claimEmail = internalMutation({
     deliveryBatch.extend({ email: v.union(v.string(), v.null()) }),
   ),
   handler: (ctx, { userId, batchId }) => claim(ctx, userId, "email", batchId),
+});
+export const emailRecipient = internalQuery({
+  args: { userId: v.id("users") },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { userId }) => {
+    const [user, preferences] = await Promise.all([
+      recipient(ctx, userId),
+      preferencesFor(ctx, userId),
+    ]);
+    if (
+      !user?.email ||
+      !preferences?.emailEnabled ||
+      preferences.verifiedEmail !== user.email
+    )
+      return null;
+    return user.email;
+  },
+});
+export const dispatchEmail = internalMutation({
+  args: { userId: v.id("users") },
+  returns: v.null(),
+  handler: async (ctx, { userId }) => {
+    if (!process.env.AUTH_BREVO_KEY || !process.env.AUTH_EMAIL_FROM)
+      return null;
+    const batch = await claim(ctx, userId, "email", crypto.randomUUID());
+    if (!batch?.email) return null;
+    await ctx.scheduler.runAfter(0, internal.reminderDelivery.deliverBatch, {
+      userId,
+      batchId: batch.batchId,
+      deliveryIds: batch.ids,
+      count: batch.count,
+      firstDue: batch.firstDue,
+    });
+    return null;
+  },
 });
 const finishArgs = {
   ids: v.array(v.id("reminderDeliveries")),
@@ -441,7 +511,7 @@ export const sweep = internalMutation({
     for (const row of page.page) {
       if (localReminderTime(now, row.timeZone).minutes < row.timeMinutes)
         continue;
-      await ctx.scheduler.runAfter(0, internal.reminderDelivery.sendDue, {
+      await ctx.scheduler.runAfter(0, internal.reminders.dispatchEmail, {
         userId: row.userId,
       });
     }
