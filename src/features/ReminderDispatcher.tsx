@@ -8,8 +8,8 @@ import {
   browserReminderEnabled,
   browserReminderInterval,
   markBrowserRemindersChecked,
+  nextBrowserReminderCheckDelay,
   setBrowserReminderEnabled,
-  shouldCheckBrowserReminders,
   showBrowserReminder,
   useBrowserReminderEnabled,
 } from "../lib/browserReminders";
@@ -26,16 +26,23 @@ export function ReminderDispatcher() {
     if (!enabled || !userId || demo) return;
     let active = true;
     let checking = false;
+    let timer: number;
+    const wake = () => void check();
+    const reconnect = () => void check(true);
     const check = async (reconnected = false) => {
+      if (!active) return;
+      window.clearTimeout(timer);
+      const now = Date.now();
+      const delay = reconnected ? 0 : nextBrowserReminderCheckDelay(userId, now);
+      // Keep the shared deadline even if the tab that last checked closes.
+      timer = window.setTimeout(wake, delay || browserReminderInterval);
       if (
-        !active ||
+        delay > 0 ||
         checking ||
         !browserNotificationsAvailable() ||
         Notification.permission !== "granted"
       )
         return;
-      const now = Date.now();
-      if (!reconnected && !shouldCheckBrowserReminders(userId, now)) return;
       markBrowserRemindersChecked(userId, now);
       checking = true;
       try {
@@ -72,14 +79,11 @@ export function ReminderDispatcher() {
       }
     };
     void check();
-    const wake = () => void check();
-    const reconnect = () => void check(true);
-    const interval = window.setInterval(wake, browserReminderInterval);
     window.addEventListener("online", reconnect);
     window.addEventListener("focus", wake);
     return () => {
       active = false;
-      window.clearInterval(interval);
+      window.clearTimeout(timer);
       window.removeEventListener("online", reconnect);
       window.removeEventListener("focus", wake);
     };

@@ -2,7 +2,10 @@
 
 ## December 26 — Browser reminder checks
 
-- All 448 tests, lint and production build passed. A temporary simulated-clock
+- All 449 tests, lint and production build passed. With simulated tabs opened
+  at minutes 0 and 4, closing the first after its minute-5 check and focusing
+  the second at minute 9 left one timer that fired at minute 10.
+- A temporary simulated-clock
   check with three dispatcher instances sharing storage recorded 96 claims in
   eight hours, skipped a repeat focus, retried on reconnect and stopped after
   cleanup. Native notification delivery and Safari were not exercised.

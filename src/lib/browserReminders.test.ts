@@ -3,8 +3,8 @@ import {
   browserReminderEnabled,
   markBrowserRemindersChecked,
   requestBrowserReminders,
+  nextBrowserReminderCheckDelay,
   setBrowserReminderEnabled,
-  shouldCheckBrowserReminders,
   showBrowserReminder,
 } from "./browserReminders";
 
@@ -111,12 +111,21 @@ test("a failed browser display reports failure to the dispatcher", async () => {
 
 test("tabs share a five-minute reminder check window per user", () => {
   const now = Date.now();
-  expect(shouldCheckBrowserReminders("alice", now)).toBe(true);
+  expect(nextBrowserReminderCheckDelay("alice", now)).toBe(0);
   markBrowserRemindersChecked("alice", now);
-  expect(shouldCheckBrowserReminders("alice", now + 299_999)).toBe(false);
-  expect(shouldCheckBrowserReminders("bob", now)).toBe(true);
-  expect(shouldCheckBrowserReminders("alice", now + 300_000)).toBe(true);
-  expect(shouldCheckBrowserReminders("alice", now - 1)).toBe(true);
+  expect(nextBrowserReminderCheckDelay("alice", now + 299_999)).toBe(1);
+  expect(nextBrowserReminderCheckDelay("bob", now)).toBe(0);
+  expect(nextBrowserReminderCheckDelay("alice", now + 300_000)).toBe(0);
+  expect(nextBrowserReminderCheckDelay("alice", now - 1)).toBe(0);
+});
+
+test("a tab waking at minute nine retries at minute ten after the other tab closes", () => {
+  const minute = 60_000;
+  markBrowserRemindersChecked("alice", 5 * minute);
+  const wake = 9 * minute;
+  const delay = nextBrowserReminderCheckDelay("alice", wake);
+  expect(delay).toBe(minute);
+  expect(nextBrowserReminderCheckDelay("alice", wake + delay)).toBe(0);
 });
 
 test("restricted storage does not prevent reminder checks", () => {
@@ -126,5 +135,5 @@ test("restricted storage does not prevent reminder checks", () => {
   vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked });
   const now = Date.now();
   expect(() => markBrowserRemindersChecked("alice", now)).not.toThrow();
-  expect(shouldCheckBrowserReminders("alice", now)).toBe(true);
+  expect(nextBrowserReminderCheckDelay("alice", now)).toBe(0);
 });

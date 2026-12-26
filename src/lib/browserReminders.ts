@@ -5,14 +5,16 @@ const key = (userId: string) => `marten-browser-reminders:${userId}`;
 const checkedKey = (userId: string) => `marten-browser-reminder-checked:${userId}`;
 export const browserReminderInterval = 5 * 60_000;
 
-export function shouldCheckBrowserReminders(userId: string, now: number) {
+export function nextBrowserReminderCheckDelay(userId: string, now: number) {
   try {
     const last = localStorage.getItem(checkedKey(userId));
-    if (last === null) return true;
+    if (last === null) return 0;
     const elapsed = now - Number(last);
-    return !(elapsed >= 0 && elapsed < browserReminderInterval);
+    return elapsed >= 0 && elapsed < browserReminderInterval
+      ? browserReminderInterval - elapsed
+      : 0;
   } catch {
-    return true;
+    return 0;
   }
 }
 
