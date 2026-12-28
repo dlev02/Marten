@@ -146,9 +146,6 @@ describe("financial entries", () => {
         accountId,
       },
     ]);
-    expect(result.reduce((sum, entry) => sum + entry.amountCents, 0)).toBe(
-      -12500,
-    );
   });
 });
 

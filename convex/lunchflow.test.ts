@@ -173,7 +173,6 @@ describe("Lunch Flow data contract", () => {
 describe("Lunch Flow owned import lifecycle", () => {
   test("coexists with SimpleFIN, preserves edits on retry, fences disconnect, and forgets only its credential", async () => {
     const { t, userId, owner, other, remote } = await fixture();
-    vi.stubEnv("CREDENTIALS_KEY", btoa("a".repeat(32)));
     await t.run((ctx) =>
       ctx.db.insert("simplefinConnections", {
         userId,

@@ -534,20 +534,15 @@ describe("agent consent and owned data", () => {
       after: { _id: Id<"forecastScenarios">; revision: number };
     }>("save_forecast", { name: "Reviewed assumptions", inputs: forecast });
     expect(saved.after.revision).toBe(1);
-    await f.call("save_forecast", {
-      id: saved.after._id,
-      expectedRevision: 1,
-      name: "Updated",
-      inputs: forecast,
-    });
-    await expect(
+    const update = (name: string) =>
       f.call("save_forecast", {
         id: saved.after._id,
         expectedRevision: 1,
-        name: "Stale",
+        name,
         inputs: forecast,
-      }),
-    ).rejects.toThrow("changed elsewhere");
+      });
+    await update("Updated");
+    await expect(update("Stale")).rejects.toThrow("changed elsewhere");
     expect(
       (await f.t.run((ctx) => ctx.db.get(saved.after._id)))?.revision,
     ).toBe(2);
@@ -1558,18 +1553,16 @@ describe("expanded agent tool surface", () => {
     expect(report.summary.income).toBe(0);
     const inputs = { ...forecast, investmentCents: 0, retirementCents: 0 };
     const flat = await f.call<Row>("run_forecast", { inputs });
-    const modeled = await f.call<Row>("run_forecast", {
-      inputs: { ...inputs, annualReturnPct: 6 },
-    });
+    const growing = { ...inputs, annualReturnPct: 6 };
+    const modeled = await f.call<Row>("run_forecast", { inputs: growing });
     expect(modeled.warnings).toEqual([]);
     expect(modeled.returnAssumptionApplies).toBe(true);
     expect(modeled.endAssetsCents).toBeGreaterThan(flat.endAssetsCents);
     const v2 = {
-      ...inputs,
+      ...growing,
       schemaVersion: 2,
       monthlyContributionCents: 0,
       retirementContributionCents: 0,
-      annualReturnPct: 6,
     };
     const saved = await f.call<Row>("save_forecast", {
       name: "Payroll contributions",

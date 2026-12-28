@@ -1,3 +1,4 @@
+import { addCalendarDays } from "./finance";
 import { ConvexError, v, type Infer } from "convex/values";
 import { accountKind } from "../validators";
 import { resolveProviderMerchant } from "./merchantNames";
@@ -40,8 +41,8 @@ export const simplefinTransaction = v.object({
   merchant: v.string(),
   category: v.string(),
 });
-export type SimplefinAccount = Infer<typeof simplefinAccount>;
-export type SimplefinTransaction = Infer<typeof simplefinTransaction>;
+type SimplefinAccount = Infer<typeof simplefinAccount>;
+type SimplefinTransaction = Infer<typeof simplefinTransaction>;
 export type SimplefinSelection = Infer<typeof simplefinSelection>;
 
 export class SimplefinFailure extends Error {
@@ -85,7 +86,7 @@ export function simplefinError(error: unknown): string {
 const MAX_BODY = 10_000_000;
 const TIMEOUT_MS = 30000;
 /** The bridge recommends at most 45 days per request and may cap longer ranges. */
-export const WINDOW_DAYS = 45;
+const WINDOW_DAYS = 45;
 /** Repeat imports re-read a few days so late-posting records are not missed. */
 export const OVERLAP_DAYS = 5;
 
@@ -143,7 +144,7 @@ export function decodeSetupToken(token: string): string {
     throw new SimplefinFailure("SETUP_TOKEN");
   return url.href;
 }
-export type AccessCredentials = {
+type AccessCredentials = {
   /** Origin plus base path, without credentials or a trailing slash. */
   base: string;
   authorization: string;
@@ -210,7 +211,7 @@ export async function claimAccessUrl(claimUrl: string): Promise<string> {
   parseAccessUrl(body);
   return body;
 }
-export type AccountsQuery = {
+type AccountsQuery = {
   startDate?: string;
   endDate?: string;
   accountIds?: string[];
@@ -256,7 +257,7 @@ export async function simplefinAccounts(
   }
 }
 
-export type ProviderObject = Record<string, unknown>;
+type ProviderObject = Record<string, unknown>;
 function object(value: unknown): ProviderObject {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new SimplefinFailure("INVALID_RESPONSE");
@@ -373,7 +374,7 @@ export function parseSimplefinHoldings(
     };
   });
 }
-export type AccountSet = { errors: string[]; accounts: ParsedAccount[] };
+type AccountSet = { errors: string[]; accounts: ParsedAccount[] };
 /** Validates the documented account-set shape; nothing else is trusted. */
 export function parseAccountSet(value: unknown): AccountSet {
   const set = object(value);
@@ -524,7 +525,7 @@ function parseMcc(value: unknown): string {
         : "";
   return /^\d{4}$/.test(code) ? code : "";
 }
-export function mccCategory(mcc: string): string {
+function mccCategory(mcc: string): string {
   const code = Number(mcc);
   if (!Number.isInteger(code)) return "";
   if (code === 5411 || code === 5422 || code === 5499) return "Groceries";
@@ -649,21 +650,11 @@ export function importWindows(fromDate: string, toDate: string) {
   const windows: { from: string; to: string }[] = [];
   let cursor = fromDate;
   while (cursor <= toDate) {
-    const end = new Date(`${cursor}T00:00:00Z`);
-    end.setUTCDate(end.getUTCDate() + WINDOW_DAYS - 1);
-    const to =
-      end.toISOString().slice(0, 10) < toDate
-        ? end.toISOString().slice(0, 10)
-        : toDate;
+    const end = addCalendarDays(cursor, WINDOW_DAYS - 1);
+    const to = end < toDate ? end : toDate;
     windows.push({ from: cursor, to });
-    const next = new Date(`${to}T00:00:00Z`);
-    next.setUTCDate(next.getUTCDate() + 1);
-    cursor = next.toISOString().slice(0, 10);
+    cursor = addCalendarDays(to, 1);
   }
   return windows;
 }
-export function shiftDate(date: string, days: number) {
-  const value = new Date(`${date}T00:00:00Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
-}
+export { addCalendarDays as shiftDate };

@@ -135,6 +135,11 @@ async function connect(
   expect(response.status).toBe(200);
   return (await response.json()) as Tokens;
 }
+async function connectedFixture() {
+  const f = await fixture();
+  return { f, tokens: await connect(f) };
+}
+
 async function token(
   f: Fixture,
   clientId: string,
@@ -209,8 +214,7 @@ describe("discovery for unattended clients", () => {
     });
   });
   test("requesting every advertised scope still defaults to read-only", async () => {
-    const f = await fixture();
-    const tokens = await connect(f);
+    const { f, tokens } = await connectedFixture();
     expect(tokens.scope).toBe("finance:read offline_access");
     expect(tokens.refresh_token).toMatch(/^marten_refresh_/);
     const write = await call(f, tokens.access_token, "update_account", {
@@ -295,8 +299,7 @@ describe("grant lifetimes", () => {
     ).toEqual([]);
   });
   test("the hourly sweep removes expired and replay-window token rows", async () => {
-    const f = await fixture();
-    const tokens = await connect(f);
+    const { f, tokens } = await connectedFixture();
     await refresh(f, tokens.refresh_token);
     const count = async () =>
       (await f.t.run((ctx) => ctx.db.query("agentTokens").collect())).length;
@@ -310,8 +313,7 @@ describe("grant lifetimes", () => {
 
 describe("pending account deletion", () => {
   test("stops existing tokens, refresh, consent and key creation", async () => {
-    const f = await fixture();
-    const tokens = await connect(f);
+    const { f, tokens } = await connectedFixture();
     await f.t.run((ctx) =>
       ctx.db.patch(f.seed.alice.profileId, { deletionRequestedAt: now }),
     );

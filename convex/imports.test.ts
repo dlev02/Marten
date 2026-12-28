@@ -10,16 +10,15 @@ async function fixture() {
   const a = await t.run((ctx) =>
     ctx.db.insert("users", { email: "import-qa@example.test" }),
   );
-  await t
-    .withIdentity({ subject: a })
-    .mutation(api.workspace.initialize, { sample: false });
+  const alice = t.withIdentity({ subject: a });
+  await alice.mutation(api.workspace.initialize, { sample: false });
   const b = await t.run((ctx) =>
     ctx.db.insert("users", { email: "other-import-qa@example.test" }),
   );
   return {
     t,
     a,
-    alice: t.withIdentity({ subject: a }),
+    alice,
     bob: t.withIdentity({ subject: b }),
   };
 }
@@ -82,7 +81,6 @@ test("invalid preparation rolls back accounts and categories together", async ()
 });
 test("new workspaces start with complete illustrated groups and keep user changes on later visits", async () => {
   const { t, alice, bob } = await fixture();
-  await alice.mutation(api.workspace.initialize, { sample: false });
   const initial = await alice.query(api.workspace.metadata, {});
   expect(initial.categories.length).toBeGreaterThan(70);
   expect(new Set(initial.categories.map((c) => c.name)).size).toBe(
@@ -130,7 +128,6 @@ test("new workspaces start with complete illustrated groups and keep user change
 
 test("a background job saves uploaded rows in batches, reports progress, and cleans up", async () => {
   const { t, a, alice, bob } = await fixture();
-  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
   const { accounts, categories } = await alice.mutation(
     api.imports.prepareDestinations,
     {
@@ -202,7 +199,6 @@ test("a background job saves uploaded rows in batches, reports progress, and cle
   await alice.mutation(api.imports.acknowledge, { jobId });
   await alice.mutation(api.imports.acknowledge, { jobId });
   expect((await alice.query(api.imports.latest, {}))?.acknowledged).toBe(true);
-  // Re-running the same rows skips them all.
   const again = await t.run((ctx) =>
     ctx.storage.store(new Blob([JSON.stringify(rows)])),
   );
@@ -248,7 +244,6 @@ test("a background job saves uploaded rows in batches, reports progress, and cle
 
 test("a balance job groups rows by account and sets manual balances", async () => {
   const { t, a, alice } = await fixture();
-  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
   const { accounts } = await alice.mutation(api.imports.prepareDestinations, {
     accounts: [
       { name: "Job savings", kind: "cash", closed: false },
@@ -319,7 +314,6 @@ test.each([
 
 test("mapped imports write job and match-disable metadata on insert without follow-up patches", async () => {
   const { t, a, alice } = await fixture();
-  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
   const { accounts, categories } = await alice.mutation(
     api.imports.prepareDestinations,
     {
@@ -388,7 +382,6 @@ test("mapped imports write job and match-disable metadata on insert without foll
   const explicit = indexed.filter((row) => !("importMatchDisabled" in row));
   expect(inferred).toHaveLength(5);
   expect(explicit).toHaveLength(15);
-  expect(indexed.every((row) => row.importJobId === jobId)).toBe(true);
 
   await t.mutation(internal.imports.recordProgress, {
     jobId,

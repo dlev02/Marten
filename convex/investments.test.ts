@@ -167,7 +167,6 @@ describe("investment ingestion", () => {
       holdings: [{ ...snapshot.holdings[0], valueCents: 14000 }],
     });
     expect(await t.run((ctx) => ctx.db.get(first._id))).toMatchObject({
-      _id: first._id,
       valueCents: 14000,
       basisCents: null,
     });
@@ -363,7 +362,6 @@ describe("investment ingestion", () => {
       });
       const baseSecurities = [snapshot.securities[0], secondSecurity];
 
-      // Initial sync seeds 2 securities, 1 holding, and 3 events (1 older + 2 in window).
       await t.mutation(internal.investmentInternal.commit, {
         ...lease,
         securities: baseSecurities,
@@ -373,7 +371,6 @@ describe("investment ingestion", () => {
         to: "2026-09-11",
       });
 
-      // Repeat sync with identical securities, holding, and events (olderEvent outside [from, to]).
       now += 30_000;
       const unchangedMetrics = await t.run(async (ctx) => {
         await ctx.runMutation(internal.investmentInternal.commit, {

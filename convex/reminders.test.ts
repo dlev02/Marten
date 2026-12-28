@@ -141,7 +141,67 @@ async function fixture(demo = false) {
 }
 const uuid = (suffix = "1") =>
   `00000000-0000-4000-8000-${suffix.padStart(12, "0")}`;
-async function verify(f: Awaited<ReturnType<typeof fixture>>) {
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function seedTransactions(
+  f: Fixture,
+  count: number,
+  amountCents: number,
+  date: string,
+) {
+  await f.t.run(async (ctx) => {
+    for (let i = 0; i < count; i++) {
+      await ctx.db.insert("transactions", {
+        userId: f.userId,
+        accountId: f.accountId,
+        merchantId: f.merchantId,
+        categoryId: f.categoryId,
+        originalName: `Sample Tx ${i}`,
+        amountCents: amountCents + i,
+        date,
+        pending: false,
+        reviewed: true,
+        hidden: false,
+        splits: [],
+        tagIds: [],
+        notes: "",
+        source: "manual",
+        searchText: `sample tx ${i}`,
+        updatedAt: now,
+        editedFields: [],
+      });
+    }
+  });
+}
+
+function measureEmailClaim(f: Fixture, suffix: string) {
+  return f.t.run(async (ctx) => {
+    const result = await ctx.runMutation(internal.reminders.claimEmail, {
+      userId: f.userId,
+      batchId: uuid(suffix),
+    });
+    const metrics = await ctx.meta.getTransactionMetrics();
+    return {
+      result,
+      documentsRead: metrics.documentsRead.used,
+      bytesRead: metrics.bytesRead.used,
+    };
+  });
+}
+
+function scheduledAfter(f: Fixture, operation: "sweep" | "dispatchEmail") {
+  return f.t.run(async (ctx) => {
+    if (operation === "sweep")
+      await ctx.runMutation(internal.reminders.sweep, { cursor: null });
+    else
+      await ctx.runMutation(internal.reminders.dispatchEmail, {
+        userId: f.userId,
+      });
+    return ctx.db.system.query("_scheduled_functions").collect();
+  });
+}
+
+async function verify(f: Fixture) {
   await f.alice.action(api.reminderDelivery.requestVerification, {});
   const code =
     mail[mail.length - 1].textContent.match(/code is (\d{8})\./)?.[1];
@@ -527,49 +587,17 @@ describe("local calendar boundaries", () => {
   test("sweep and claims skip transaction scans before local delivery time and still deliver statements when no recurring schedule is due", async () => {
     const f = await fixture();
     await verify(f);
-    await f.t.run(async (ctx) => {
-      for (let i = 0; i < 25; i++) {
-        await ctx.db.insert("transactions", {
-          userId: f.userId,
-          accountId: f.accountId,
-          merchantId: f.merchantId,
-          categoryId: f.categoryId,
-          originalName: `Sample Tx ${i}`,
-          amountCents: 1200 + i,
-          date: "2026-09-10",
-          pending: false,
-          reviewed: true,
-          hidden: false,
-          splits: [],
-          tagIds: [],
-          notes: "",
-          source: "manual",
-          searchText: `sample tx ${i}`,
-          updatedAt: now,
-          editedFields: [],
-        });
-      }
-    });
+    await seedTransactions(f, 25, 1200, "2026-09-10");
 
-    // (a) Before local delivery time (08:55 Chicago < 09:00): sweep schedules zero
+    // Before local delivery time (08:55 Chicago < 09:00): sweep schedules zero
     // dispatchEmail mutations, and both claimEmail and claimBrowser return null without reading transactions.
     now = Date.parse("2026-09-11T13:55:00Z");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const beforeSweep = await f.t.run(async (ctx) => {
-        await ctx.runMutation(internal.reminders.sweep, { cursor: null });
-        return ctx.db.system.query("_scheduled_functions").collect();
-      });
+      const beforeSweep = await scheduledAfter(f, "sweep");
       expect(beforeSweep).toEqual([]);
 
-      const emailBefore = await f.t.run(async (ctx) => {
-        const result = await ctx.runMutation(internal.reminders.claimEmail, {
-          userId: f.userId,
-          batchId: uuid("10"),
-        });
-        const metrics = await ctx.meta.getTransactionMetrics();
-        return { result, documentsRead: metrics.documentsRead.used };
-      });
+      const emailBefore = await measureEmailClaim(f, "10");
       expect(emailBefore.result).toBeNull();
       expect(emailBefore.documentsRead).toBe(3);
 
@@ -585,10 +613,7 @@ describe("local calendar boundaries", () => {
 
       // Once local delivery time arrives (09:00 Chicago), sweep schedules dispatchEmail.
       now = Date.parse("2026-09-11T14:00:00Z");
-      const atDeliverySweep = await f.t.run(async (ctx) => {
-        await ctx.runMutation(internal.reminders.sweep, { cursor: null });
-        return ctx.db.system.query("_scheduled_functions").collect();
-      });
+      const atDeliverySweep = await scheduledAfter(f, "sweep");
       expect(atDeliverySweep).toHaveLength(1);
       expect(atDeliverySweep[0].name).toBe("reminders:dispatchEmail");
     } finally {
@@ -596,19 +621,12 @@ describe("local calendar boundaries", () => {
       vi.useRealTimers();
     }
 
-    // (b) When no recurring schedules fall in the reminder window, statement reminders
+    // When no recurring schedules fall in the reminder window, statement reminders
     // still fire normally without scanning transactions.
     await f.t.run((ctx) =>
       ctx.db.patch(f.recurringId, { nextDate: "2026-10-14" }),
     );
-    const statementOnly = await f.t.run(async (ctx) => {
-      const result = await ctx.runMutation(internal.reminders.claimEmail, {
-        userId: f.userId,
-        batchId: uuid("12"),
-      });
-      const metrics = await ctx.meta.getTransactionMetrics();
-      return { result, documentsRead: metrics.documentsRead.used };
-    });
+    const statementOnly = await measureEmailClaim(f, "12");
     expect(statementOnly.result).toMatchObject({
       count: 1,
       firstDue: "2026-09-13",
@@ -618,29 +636,7 @@ describe("local calendar boundaries", () => {
   test("repeat claims skip paid-status transaction scans after reminders are already claimed", async () => {
     const f = await fixture();
     await verify(f);
-    await f.t.run(async (ctx) => {
-      for (let i = 0; i < 500; i++) {
-        await ctx.db.insert("transactions", {
-          userId: f.userId,
-          accountId: f.accountId,
-          merchantId: f.merchantId,
-          categoryId: f.categoryId,
-          originalName: `Sample Tx ${i}`,
-          amountCents: 2000 + i,
-          date: "2026-09-12",
-          pending: false,
-          reviewed: true,
-          hidden: false,
-          splits: [],
-          tagIds: [],
-          notes: "",
-          source: "manual",
-          searchText: `sample tx ${i}`,
-          updatedAt: now,
-          editedFields: [],
-        });
-      }
-    });
+    await seedTransactions(f, 500, 2000, "2026-09-12");
 
     const firstEmail = await f.t.mutation(internal.reminders.claimEmail, {
       userId: f.userId,
@@ -663,18 +659,7 @@ describe("local calendar boundaries", () => {
       status: "sent",
     });
 
-    const repeatEmail = await f.t.run(async (ctx) => {
-      const result = await ctx.runMutation(internal.reminders.claimEmail, {
-        userId: f.userId,
-        batchId: uuid("22"),
-      });
-      const metrics = await ctx.meta.getTransactionMetrics();
-      return {
-        result,
-        documentsRead: metrics.documentsRead.used,
-        bytesRead: metrics.bytesRead.used,
-      };
-    });
+    const repeatEmail = await measureEmailClaim(f, "22");
     expect(repeatEmail.result).toBeNull();
     expect(repeatEmail.documentsRead).toBeLessThan(20);
     expect(repeatEmail.bytesRead).toBeLessThan(10_000);
@@ -701,18 +686,7 @@ describe("local calendar boundaries", () => {
       dueDate: "2026-09-14",
       statementCents: 5000,
     });
-    const statementAfterClaimedRecurring = await f.t.run(async (ctx) => {
-      const result = await ctx.runMutation(internal.reminders.claimEmail, {
-        userId: f.userId,
-        batchId: uuid("24"),
-      });
-      const metrics = await ctx.meta.getTransactionMetrics();
-      return {
-        result,
-        documentsRead: metrics.documentsRead.used,
-        bytesRead: metrics.bytesRead.used,
-      };
-    });
+    const statementAfterClaimedRecurring = await measureEmailClaim(f, "24");
     expect(statementAfterClaimedRecurring.result).toMatchObject({
       count: 1,
       firstDue: "2026-09-14",
@@ -725,18 +699,10 @@ describe("local calendar boundaries", () => {
     await verify(f);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const scheduled = await f.t.run(async (ctx) => {
-        await ctx.runMutation(internal.reminders.dispatchEmail, {
-          userId: f.userId,
-        });
-        return ctx.db.system.query("_scheduled_functions").collect();
-      });
+      const scheduled = await scheduledAfter(f, "dispatchEmail");
       expect(scheduled).toHaveLength(1);
       expect(scheduled[0].name).toBe("reminderDelivery:deliverBatch");
       expect(JSON.stringify(scheduled[0].args)).not.toContain("@");
-      expect(JSON.stringify(scheduled[0].args)).not.toContain(
-        "reminder-alice@example.test",
-      );
 
       const batchArgs = scheduled[0].args[0] as {
         userId: typeof f.userId;
@@ -762,12 +728,7 @@ describe("local calendar boundaries", () => {
       }
 
       // A repeat dispatchEmail when everything is already claimed schedules 0 new actions.
-      const afterRepeat = await f.t.run(async (ctx) => {
-        await ctx.runMutation(internal.reminders.dispatchEmail, {
-          userId: f.userId,
-        });
-        return ctx.db.system.query("_scheduled_functions").collect();
-      });
+      const afterRepeat = await scheduledAfter(f, "dispatchEmail");
       expect(afterRepeat).toHaveLength(1);
 
       // Removing Brevo env between sweep and dispatchEmail prevents claiming or scheduling.
@@ -775,23 +736,13 @@ describe("local calendar boundaries", () => {
         ctx.db.patch(f.recurringId, { nextDate: "2026-09-12" }),
       );
       vi.stubEnv("AUTH_BREVO_KEY", "");
-      const withMissingEnv = await f.t.run(async (ctx) => {
-        await ctx.runMutation(internal.reminders.dispatchEmail, {
-          userId: f.userId,
-        });
-        return ctx.db.system.query("_scheduled_functions").collect();
-      });
+      const withMissingEnv = await scheduledAfter(f, "dispatchEmail");
       expect(withMissingEnv).toHaveLength(1);
 
       // Re-enable env, dispatch a new batch, then opt out before deliverBatch runs:
       // deliverBatch cancels the claimed delivery instead of emailing.
       vi.stubEnv("AUTH_BREVO_KEY", "fictional-provider-key");
-      const secondDispatch = await f.t.run(async (ctx) => {
-        await ctx.runMutation(internal.reminders.dispatchEmail, {
-          userId: f.userId,
-        });
-        return ctx.db.system.query("_scheduled_functions").collect();
-      });
+      const secondDispatch = await scheduledAfter(f, "dispatchEmail");
       expect(secondDispatch).toHaveLength(2);
       const secondArgs = secondDispatch[1].args[0] as typeof batchArgs;
       await f.alice.mutation(api.reminders.saveSettings, {

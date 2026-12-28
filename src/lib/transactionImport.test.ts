@@ -542,7 +542,6 @@ describe("Monarch Money exports", () => {
     });
     const keys = await Promise.all(preview.valid.map(importRowKey));
     expect(new Set(keys).size).toBe(4);
-    // Choices made in the preview override the automatic matches.
     const chosen = previewImport(
       { rows, date1904: false },
       {

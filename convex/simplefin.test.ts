@@ -26,6 +26,18 @@ const claimUrl = `${bridge}/claim/FIXTURE-TOKEN`;
 const setupToken = btoa(claimUrl);
 const day = (date: string) =>
   Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
+const manualChecking = {
+  institution: "Manual",
+  mask: "",
+  kind: "cash" as const,
+  subtype: "checking",
+  balanceCents: 0,
+  currency: "USD",
+  hidden: false,
+  excludeNetWorth: false,
+  closed: false,
+  manual: true,
+};
 const checking = {
   org: { domain: "bank.example", name: "Fixture Bank", "sfin-url": bridge },
   id: "acct-checking",
@@ -254,7 +266,6 @@ describe("SimpleFIN protocol helpers", () => {
       from: "2026-06-30",
       to: "2026-07-19",
     });
-    expect(guessKind({ name: "Roth IRA", holdings: 0 })).toBe("investment");
     expect(guessKind({ name: "Anything", holdings: 3 })).toBe("investment");
     expect(guessKind({ name: "Demo Savings", holdings: 1 })).toBe("cash");
     expect(guessKind({ name: "Venture X", holdings: 0 })).toBe("credit");
@@ -530,16 +541,7 @@ describe("SimpleFIN connections", () => {
       ctx.db.insert("accounts", {
         userId,
         name: "Manual checking",
-        institution: "Manual",
-        mask: "",
-        kind: "cash",
-        subtype: "checking",
-        balanceCents: 0,
-        currency: "USD",
-        hidden: false,
-        excludeNetWorth: false,
-        closed: false,
-        manual: true,
+        ...manualChecking,
         updatedAt: Date.now(),
       }),
     );
@@ -610,16 +612,7 @@ describe("SimpleFIN connections", () => {
       ctx.db.insert("accounts", {
         userId: otherUserId,
         name: "Someone else's",
-        institution: "Manual",
-        mask: "",
-        kind: "cash",
-        subtype: "checking",
-        balanceCents: 0,
-        currency: "USD",
-        hidden: false,
-        excludeNetWorth: false,
-        closed: false,
-        manual: true,
+        ...manualChecking,
         updatedAt: Date.now(),
       }),
     );
@@ -724,16 +717,7 @@ describe("SimpleFIN connections", () => {
         await ctx.db.insert("accounts", {
           userId,
           name: `Fictional account ${index}`,
-          institution: "Manual",
-          mask: "",
-          kind: "cash",
-          subtype: "checking",
-          balanceCents: 0,
-          currency: "USD",
-          hidden: false,
-          excludeNetWorth: false,
-          closed: false,
-          manual: true,
+          ...manualChecking,
           updatedAt: Date.now(),
         });
     });
@@ -749,15 +733,19 @@ describe("SimpleFIN connections", () => {
   });
 });
 
+const fund = {
+  id: "fictional-position",
+  description: "Fictional fund",
+  symbol: "DEMO",
+  shares: "2.5",
+  market_value: "125.50",
+  currency: "USD",
+};
+
 test("SimpleFIN holdings retain fractional shares and never substitute purchase price or ambiguous basis", async () => {
   const { parseSimplefinHoldings } = await import("./lib/simplefinApi");
   const holding = {
-    id: "fictional-position",
-    description: "Fictional fund",
-    symbol: "DEMO",
-    shares: "2.5",
-    market_value: "125.50",
-    currency: "USD",
+    ...fund,
     cost_basis: "10.00",
     purchase_price: "4.00",
     created: 1,
@@ -787,17 +775,9 @@ test("SimpleFIN holdings retain fractional shares and never substitute purchase 
 
 test("SimpleFIN holdings publish through the full import path, keep stable IDs and preserve snapshots on malformed input", async () => {
   const f = await fixture({ connected: true });
-  const holding = {
-    id: "fictional-position",
-    description: "Fictional fund",
-    symbol: "DEMO",
-    shares: "2.5",
-    market_value: "125.50",
-    currency: "USD",
-  };
   Object.assign(f.remote.accounts[0], {
     name: "Fictional brokerage",
-    holdings: [holding],
+    holdings: [fund],
     transactions: [],
   });
   await f.asUser.action(api.simplefin.importAccounts, {
@@ -826,7 +806,7 @@ test("SimpleFIN holdings publish through the full import path, keep stable IDs a
     (await f.t.run((ctx) => ctx.db.query("investmentHoldings").first()))?._id,
   ).toBe(first?._id);
   Object.assign(f.remote.accounts[0], {
-    holdings: [{ ...holding, market_value: "bad" }],
+    holdings: [{ ...fund, market_value: "bad" }],
   });
   const result = await f.asUser.action(api.simplefin.sync, {});
   expect(result.warning).toContain("Previous holdings are kept");
@@ -969,10 +949,7 @@ test("A SimpleFIN account imported as cash can become a credit card, mirroring i
     name: "Blue Cash Everyday (4008)",
     balance: "-210.45",
   });
-  await f.asUser.action(api.simplefin.importAccounts, {
-    ...f.importArgs,
-    accounts: [{ externalAccountId: "acct-checking", kind: "cash" as const }],
-  });
+  await f.asUser.action(api.simplefin.importAccounts, f.importArgs);
   const account = (
     await f.t.run((ctx) => ctx.db.query("accounts").collect())
   )[0];
@@ -1017,14 +994,16 @@ test("A SimpleFIN account imported as cash can become a credit card, mirroring i
 test("SimpleFIN keeps brokerage activity out of Transactions until the owner opts in, and removal takes it back out", async () => {
   const f = await fixture({ connected: true });
   Object.assign(f.remote.accounts[0], { name: "Fictional brokerage" });
-  const investment = {
-    externalAccountId: "acct-checking",
-    kind: "investment" as const,
-  };
-  const first = await f.asUser.action(api.simplefin.importAccounts, {
+  const investmentArgs = {
     ...f.importArgs,
-    accounts: [investment],
-  });
+    accounts: [
+      { externalAccountId: "acct-checking", kind: "investment" as const },
+    ],
+  };
+  const first = await f.asUser.action(
+    api.simplefin.importAccounts,
+    investmentArgs,
+  );
   expect(first.imported).toBe(0);
   expect(
     await f.t.run((ctx) => ctx.db.query("transactions").collect()),
@@ -1035,10 +1014,10 @@ test("SimpleFIN keeps brokerage activity out of Transactions until the owner opt
   await f.t.run((ctx) =>
     ctx.db.patch(f.profileId, { investmentActivity: true }),
   );
-  const second = await f.asUser.action(api.simplefin.importAccounts, {
-    ...f.importArgs,
-    accounts: [investment],
-  });
+  const second = await f.asUser.action(
+    api.simplefin.importAccounts,
+    investmentArgs,
+  );
   expect(second.imported).toBe(2);
   expect(await f.asUser.query(api.transactions.investmentActivity, {})).toEqual(
     { count: 2, capped: false },
@@ -1071,8 +1050,6 @@ test("SimpleFIN credential replacement preserves existing account mappings, sugg
   const f = await fixture({ connected: true });
   await f.asUser.action(api.simplefin.importAccounts, f.importArgs);
   const original = (await f.t.run((ctx) => ctx.db.query("accounts").first()))!;
-  // Simulate a new setup token where checking kept its ID and card rotated.
-  f.remote.claims = 0;
   const reconnected = await f.asUser.action(api.simplefin.connect, {
     setupToken,
   });

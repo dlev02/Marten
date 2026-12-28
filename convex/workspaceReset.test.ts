@@ -232,9 +232,7 @@ test("clearing a workspace empties everything owned, keeps the sign-in and prefe
         table,
       ).toHaveLength(0);
     expect(await ctx.storage.getUrl(seeded.storageId)).toBeNull();
-    // The neighbour's account is untouched.
     expect(await ctx.db.query("accounts").collect()).toHaveLength(1);
-    // Defaults are back and the profile is no longer a sample workspace.
     const categories = (await ctx.db.query("categories").collect()).filter(
       (row) => row.userId === seeded.userId,
     );
@@ -250,7 +248,7 @@ test("clearing a workspace empties everything owned, keeps the sign-in and prefe
     expect(await ctx.db.query("reminderPreferences").collect()).toHaveLength(1);
     expect(await ctx.db.query("agentPreferences").collect()).toHaveLength(1);
   });
-  // A second reset still has the restored defaults to clear.
+  // The restored categories mean a second reset still needs another batch.
   expect(
     await asUser.mutation(api.workspace.clearWorkspace, {
       confirmation: "CLEAR",

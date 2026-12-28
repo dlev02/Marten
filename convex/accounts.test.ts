@@ -1227,26 +1227,19 @@ describe("net worth history", () => {
     });
     const { oldItemId, newItemId, oldAccountId, newAccountId } = await t.run(
       async (ctx) => {
-        const oldItemId = await ctx.db.insert("plaidItems", {
-          userId: users.alice,
-          plaidItemId: "item-old",
-          accessToken: "tok-old",
-          institutionId: "ins-1",
-          institution: "Sample Bank",
-          environment: "sandbox",
-          status: "connected",
-          products: ["transactions"],
-        });
-        const newItemId = await ctx.db.insert("plaidItems", {
-          userId: users.alice,
-          plaidItemId: "item-new",
-          accessToken: "tok-new",
-          institutionId: "ins-1",
-          institution: "Sample Bank",
-          environment: "sandbox",
-          status: "connected",
-          products: ["transactions"],
-        });
+        const insertItem = (suffix: string) =>
+          ctx.db.insert("plaidItems", {
+            userId: users.alice,
+            plaidItemId: `item-${suffix}`,
+            accessToken: `tok-${suffix}`,
+            institutionId: "ins-1",
+            institution: "Sample Bank",
+            environment: "sandbox",
+            status: "connected",
+            products: ["transactions"],
+          });
+        const oldItemId = await insertItem("old");
+        const newItemId = await insertItem("new");
         const oldAccountId = await ctx.db.insert("accounts", {
           ...accountFields,
           userId: users.alice,
@@ -1280,9 +1273,7 @@ describe("net worth history", () => {
         targetId: newAccountId,
       }),
     ).rejects.toThrow("Stop syncing the older account first");
-    // Disconnect the older Plaid item.
     await t.run((ctx) => ctx.db.patch(oldItemId, { status: "disconnected" }));
-    // Add an account-scoped rule pointing at oldAccountId.
     const ruleId = await alice.mutation(api.settings.saveRule, {
       name: "Old checking rule",
       enabled: true,
@@ -1293,9 +1284,6 @@ describe("net worth history", () => {
       ],
       actions: { categoryId: catB._id },
     });
-    // Seed: (1) matching duplicate purchase with user notes on oldAccount,
-    // (2) unique older purchase on oldAccount, (3) stale pending row on oldAccount,
-    // (4) two identical $5.00 same-day coffees on newAccount + one $5.00 coffee on oldAccount (ambiguous -> preserved!).
     await t.run(async (ctx) => {
       const base = {
         userId: users.alice,

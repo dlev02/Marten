@@ -12,6 +12,11 @@ import {
 } from "./lib/transactions";
 import { mergePaymentStatus } from "./lib/recurringPayments";
 const modules = import.meta.glob("./**/*.ts");
+const subscriptionCondition = {
+  field: "merchant",
+  operator: "contains",
+  value: "subscription",
+} as const;
 async function fixture() {
   const t = convexTest(schema, modules);
   const ids = await t.run(async (ctx) => {
@@ -301,13 +306,7 @@ test("bulk schedules and rule matching reuse reads across repeated transactions"
     enabled: true,
     order: 0,
     match: "all" as const,
-    conditions: [
-      {
-        field: "merchant" as const,
-        operator: "contains" as const,
-        value: "subscription",
-      },
-    ],
+    conditions: [subscriptionCondition],
     actions: { reviewed: true },
   };
   const id = await f.alice.mutation(api.settings.saveRule, rule);
@@ -398,9 +397,7 @@ test("transaction creation caches verified reads without skipping input or rule 
     enabled: true,
     order: 0,
     match: "all",
-    conditions: [
-      { field: "merchant", operator: "contains", value: "subscription" },
-    ],
+    conditions: [subscriptionCondition],
     actions: {
       categoryId: extra.rewrittenCategoryId,
       merchantId: extra.rewrittenMerchantId,
@@ -419,17 +416,8 @@ test("transaction creation caches verified reads without skipping input or rule 
   // merchant name, and unchanged references (including repeated split category)
   // are not re-read on the second validation pass.
   const richFields = {
-    accountId: f.accountId,
-    categoryId: f.categoryId,
-    merchantId: f.merchantId,
-    date: "2026-09-10",
-    amountCents: 500,
-    originalName: "FICTIONAL SUBSCRIPTION",
-    notes: "original",
+    ...f.fields,
     tagIds: [f.tagA, f.tagB],
-    hidden: false,
-    reviewed: false,
-    pending: false,
     splits: [
       { categoryId: f.categoryId, amountCents: 300 },
       { categoryId: extra.splitCategoryId, amountCents: 200 },
@@ -453,9 +441,7 @@ test("transaction creation caches verified reads without skipping input or rule 
     enabled: true,
     order: 0,
     match: "all",
-    conditions: [
-      { field: "merchant", operator: "contains", value: "subscription" },
-    ],
+    conditions: [subscriptionCondition],
     actions: { reviewed: true },
   });
   await f.alice.run(async (ctx) => {
@@ -823,19 +809,14 @@ test("rule preview and apply skip unneeded merchant reads and preview supports 5
       const day = String((i % 28) + 1).padStart(2, "0");
       txIds.push(
         await ctx.db.insert("transactions", {
+          ...f.fields,
           userId: f.userId,
-          accountId: f.accountId,
-          categoryId: f.categoryId,
           merchantId: merchantIds[m],
           date: `2026-09-${day}`,
           amountCents: 1000 + i,
           originalName: i < 2 ? `TARGET ENTRY ${i}` : `OTHER ENTRY ${i}`,
           notes: "",
           tagIds: [],
-          hidden: false,
-          reviewed: false,
-          pending: false,
-          splits: [],
           source: "manual",
           updatedAt: 0,
           editedFields: [],
@@ -893,18 +874,17 @@ test("rule preview and apply skip unneeded merchant reads and preview supports 5
 
   // 2. match: "all" with ONLY merchant conditions still matches (guards against
   // passing an empty non-merchant subset to matchesRule).
+  const shopCondition = {
+    field: "merchant",
+    operator: "equals",
+    value: "Shop 0",
+  } as const;
   const merchantOnlyRule = {
     name: "Merchant only",
     enabled: true,
     order: 1,
     match: "all" as const,
-    conditions: [
-      {
-        field: "merchant" as const,
-        operator: "equals" as const,
-        value: "Shop 0",
-      },
-    ],
+    conditions: [shopCondition],
     actions: { hidden: true },
   };
   await f.alice.run(async (ctx) => {
@@ -930,11 +910,7 @@ test("rule preview and apply skip unneeded merchant reads and preview supports 5
         operator: "contains" as const,
         value: "TARGET ENTRY",
       },
-      {
-        field: "merchant" as const,
-        operator: "equals" as const,
-        value: "Shop 0",
-      },
+      shopCondition,
     ],
     actions: { hidden: true },
   };
@@ -977,11 +953,7 @@ test("rule preview and apply skip unneeded merchant reads and preview supports 5
         operator: "contains" as const,
         value: "OTHER ENTRY",
       },
-      {
-        field: "merchant" as const,
-        operator: "equals" as const,
-        value: "Shop 0",
-      },
+      shopCondition,
     ],
     actions: { hidden: false },
   };
@@ -1004,19 +976,14 @@ test("rule preview and apply skip unneeded merchant reads and preview supports 5
   await f.t.run(async (ctx) => {
     for (let i = 60; i < 500; i++) {
       await ctx.db.insert("transactions", {
+        ...f.fields,
         userId: f.userId,
-        accountId: f.accountId,
-        categoryId: f.categoryId,
         merchantId: merchantIds[i % merchantIds.length],
         date: "2026-08-15",
         amountCents: 2000 + i,
         originalName: `BULK ENTRY ${i}`,
         notes: "",
         tagIds: [],
-        hidden: false,
-        reviewed: false,
-        pending: false,
-        splits: [],
         source: "manual",
         updatedAt: 0,
         editedFields: [],

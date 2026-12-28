@@ -1,10 +1,12 @@
 /// <reference types="vite/client" />
 import rateLimiterTest from "@convex-dev/rate-limiter/test";
-import { convexTest } from "convex-test";
+import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { api, internal } from "./_generated/api";
 import { getConnectionIssues } from "../src/features/accounts/connectionIssues";
+import type { Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import schema from "./schema";
 import { entries } from "./lib/finance";
 import {
@@ -13,6 +15,7 @@ import {
   defaultBankCategory,
   plaidRequest,
   verifyWebhook,
+  type BankAccount,
   type BankTransaction,
   type PlaidAccount,
   type PlaidTransaction,
@@ -29,6 +32,65 @@ const incoming: BankTransaction = {
   pending: true,
   category: "FOOD_AND_DRINK",
 };
+type TestBackend = TestConvex<typeof schema>;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+function configurePlaid() {
+  vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
+  vi.stubEnv("PLAID_SECRET", "fictional-secret");
+  vi.stubEnv("PLAID_ENV", "sandbox");
+}
+
+const checking: BankAccount = {
+  accountId: "sample-account",
+  name: "Sample checking",
+  mask: "0000",
+  kind: "cash",
+  subtype: "checking",
+  balanceCents: 500000,
+  currency: "USD",
+};
+
+function insertItem(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  plaidItemId: string,
+  accessToken: string,
+) {
+  return ctx.db.insert("plaidItems", {
+    userId,
+    plaidItemId,
+    accessToken,
+    institutionId: "sample-institution",
+    institution: "Sample Bank",
+    products: ["transactions"],
+    environment: "sandbox",
+    status: "connected",
+    syncVersion: 0,
+  });
+}
+
+async function acquire(t: TestBackend, itemId: Id<"plaidItems">) {
+  const lease = await t.mutation(internal.plaidInternal.acquire, { itemId });
+  if (!lease?.syncVersion) throw new Error("Expected sync lease");
+  return { itemId, version: lease.syncVersion };
+}
+
+function seedPending(
+  t: TestBackend,
+  sync: Awaited<ReturnType<typeof acquire>>,
+) {
+  return t.mutation(internal.plaidInternal.ingestTransactions, {
+    ...sync,
+    transactions: [incoming],
+  });
+}
+
 async function fixture() {
   vi.stubEnv("CREDENTIALS_KEY", btoa("p".repeat(32)));
   const t = convexTest(schema, modules);
@@ -56,37 +118,18 @@ async function fixture() {
       allowPending: true,
       widgets: [],
     });
-    const itemId = await ctx.db.insert("plaidItems", {
+    const itemId = await insertItem(
+      ctx,
       userId,
-      plaidItemId: "sample-item",
-      accessToken: "fictional-private-token",
-      institutionId: "sample-institution",
-      institution: "Sample Bank",
-      products: ["transactions"],
-      environment: "sandbox",
-      status: "connected",
-      syncVersion: 0,
-    });
+      "sample-item",
+      "fictional-private-token",
+    );
     return { userId, otherUserId, profileId, itemId };
   });
-  const lease = await t.mutation(internal.plaidInternal.acquire, {
-    itemId: seed.itemId,
-  });
-  if (!lease?.syncVersion) throw new Error("Expected sync lease");
-  const sync = { itemId: seed.itemId, version: lease.syncVersion };
+  const sync = await acquire(t, seed.itemId);
   await t.mutation(internal.plaidInternal.updateAccounts, {
     ...sync,
-    accounts: [
-      {
-        accountId: "sample-account",
-        name: "Sample checking",
-        mask: "0000",
-        kind: "cash",
-        subtype: "checking",
-        balanceCents: 500000,
-        currency: "USD",
-      },
-    ],
+    accounts: [checking],
   });
   return {
     t,
@@ -260,10 +303,7 @@ describe("Plaid ingestion", () => {
   });
   test("pending-to-posted keeps the row, notes, tags, manual identity, review choice, and receipt", async () => {
     const { t, sync, userId, asUser } = await fixture();
-    await t.mutation(internal.plaidInternal.ingestTransactions, {
-      ...sync,
-      transactions: [incoming],
-    });
+    await seedPending(t, sync);
     const pending = (
       await t.run((ctx) => ctx.db.query("transactions").collect())
     )[0];
@@ -371,10 +411,7 @@ describe("Plaid ingestion", () => {
         },
       ],
     });
-    await t.mutation(internal.plaidInternal.ingestTransactions, {
-      ...sync,
-      transactions: [incoming],
-    });
+    await seedPending(t, sync);
     const rows = await t.run((ctx) => ctx.db.query("transactions").collect());
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -402,10 +439,7 @@ describe("Plaid ingestion", () => {
   });
   test("a changed posted amount keeps allocations reconciled and flags review", async () => {
     const { t, sync, asUser } = await fixture();
-    await t.mutation(internal.plaidInternal.ingestTransactions, {
-      ...sync,
-      transactions: [incoming],
-    });
+    await seedPending(t, sync);
     const pending = (
       await t.run((ctx) => ctx.db.query("transactions").collect())
     )[0];
@@ -552,17 +586,7 @@ describe("Plaid ingestion", () => {
     );
     await t.mutation(internal.plaidInternal.updateAccounts, {
       ...sync,
-      accounts: [
-        {
-          accountId: "sample-account",
-          name: "Provider name",
-          mask: "0000",
-          kind: "cash",
-          subtype: "checking",
-          balanceCents: 510000,
-          currency: "USD",
-        },
-      ],
+      accounts: [{ ...checking, name: "Provider name", balanceCents: 510000 }],
     });
     expect(await t.run((ctx) => ctx.db.get(account._id))).toMatchObject({
       name: "My account",
@@ -614,10 +638,7 @@ describe("Plaid ingestion", () => {
 
   test("disconnect fences running writes and preserves existing records", async () => {
     const { t, sync, itemId, userId } = await fixture();
-    await t.mutation(internal.plaidInternal.ingestTransactions, {
-      ...sync,
-      transactions: [incoming],
-    });
+    await seedPending(t, sync);
     await t.mutation(internal.plaidInternal.disconnectStart, {
       itemId,
       userId,
@@ -655,36 +676,12 @@ describe("Plaid ingestion", () => {
     });
     await t.mutation(internal.plaidInternal.disconnectFinish, { itemId });
     const replacementId = await t.run((ctx) =>
-      ctx.db.insert("plaidItems", {
-        userId,
-        plaidItemId: "sample-reconnected-item",
-        accessToken: "fictional-new-token",
-        institutionId: "sample-institution",
-        institution: "Sample Bank",
-        products: ["transactions"],
-        environment: "sandbox",
-        status: "connected",
-        syncVersion: 0,
-      }),
+      insertItem(ctx, userId, "sample-reconnected-item", "fictional-new-token"),
     );
-    const lease = await t.mutation(internal.plaidInternal.acquire, {
-      itemId: replacementId,
-    });
-    if (!lease?.syncVersion) throw new Error("Expected replacement lease");
+    const replacement = await acquire(t, replacementId);
     await t.mutation(internal.plaidInternal.updateAccounts, {
-      itemId: replacementId,
-      version: lease.syncVersion,
-      accounts: [
-        {
-          accountId: "sample-account",
-          name: "Provider name",
-          mask: "0000",
-          kind: "cash",
-          subtype: "checking",
-          balanceCents: 520000,
-          currency: "USD",
-        },
-      ],
+      ...replacement,
+      accounts: [{ ...checking, name: "Provider name", balanceCents: 520000 }],
     });
     const accounts = await t.run((ctx) => ctx.db.query("accounts").collect());
     expect(accounts).toHaveLength(1);
@@ -756,11 +753,6 @@ describe("Plaid ingestion", () => {
 });
 
 describe("Plaid sync orchestration", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
   const account: PlaidAccount = {
     account_id: "sample-account",
     name: "Sample checking",
@@ -790,16 +782,11 @@ describe("Plaid sync orchestration", () => {
       detailed: "FOOD_AND_DRINK_RESTAURANT",
     },
   };
-  function configure() {
-    vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
-    vi.stubEnv("PLAID_SECRET", "fictional-secret");
-    vi.stubEnv("PLAID_ENV", "sandbox");
-  }
   test.each(["PENDING_EXPIRATION", "PENDING_DISCONNECT"])(
     "%s survives catch-up and manual syncs until Link update succeeds",
     async (code) => {
       vi.useFakeTimers();
-      configure();
+      configurePlaid();
       const { t, asUser, itemId } = await fixture();
       await t.mutation(internal.plaidInternal.webhook, {
         plaidItemId: "sample-item",
@@ -885,7 +872,7 @@ describe("Plaid sync orchestration", () => {
 
   test("Link repair survives a rate-limited refresh and the next sweep", async () => {
     vi.useFakeTimers();
-    configure();
+    configurePlaid();
     const { t, itemId, asUser, asOther } = await fixture();
     await t.mutation(internal.plaidInternal.webhook, {
       plaidItemId: "sample-item",
@@ -927,7 +914,7 @@ describe("Plaid sync orchestration", () => {
   ])(
     "a %s reporting %s keeps the advance notice through a clean retry",
     async (source, errorCode) => {
-      configure();
+      configurePlaid();
       const { t, asUser, itemId } = await fixture();
       const plaidItemId = "sample-item";
       await t.mutation(internal.plaidInternal.webhook, {
@@ -989,7 +976,7 @@ describe("Plaid sync orchestration", () => {
           errorCode: "ITEM_LOGIN_REQUIRED",
         });
       } else {
-        configure();
+        configurePlaid();
         vi.stubGlobal("fetch", async () =>
           Response.json({ error_code: "ITEM_LOGIN_REQUIRED" }, { status: 400 }),
         );
@@ -1009,17 +996,14 @@ describe("Plaid sync orchestration", () => {
     "%s clears the notice and fences the previous sync",
     async (repair) => {
       vi.useFakeTimers();
-      configure();
+      configurePlaid();
       const { t, itemId, userId } = await fixture();
       const plaidItemId = "sample-item";
       await t.mutation(internal.plaidInternal.webhook, {
         plaidItemId,
         code: "PENDING_DISCONNECT",
       });
-      const lease = await t.mutation(internal.plaidInternal.acquire, {
-        itemId,
-      });
-      if (!lease?.syncVersion) throw new Error("Expected sync lease");
+      const lease = await acquire(t, itemId);
       vi.stubGlobal("fetch", async () =>
         Response.json({ accounts: [], item: { products: [] } }),
       );
@@ -1041,7 +1025,7 @@ describe("Plaid sync orchestration", () => {
       }
       await t.finishAllScheduledFunctions(vi.runAllTimers);
       const item = await t.run((ctx) => ctx.db.get(itemId));
-      expect(item?.syncVersion).toBeGreaterThan(lease.syncVersion);
+      expect(item?.syncVersion).toBeGreaterThan(lease.version);
       expect(item?.syncedAt).toBeDefined();
       expect(item?.status).toBe("connected");
       expect(item?.attention).toBeUndefined();
@@ -1057,11 +1041,9 @@ describe("Plaid sync orchestration", () => {
       error: "Temporarily unavailable",
       attention: "wait",
     });
-    const lease = await t.mutation(internal.plaidInternal.acquire, { itemId });
-    if (!lease?.syncVersion) throw new Error("Expected sync lease");
+    const retry = await acquire(t, itemId);
     await t.mutation(internal.plaidInternal.finish, {
-      itemId,
-      version: lease.syncVersion,
+      ...retry,
       products: ["transactions"],
     });
     const item = await t.run((ctx) => ctx.db.get(itemId));
@@ -1071,7 +1053,7 @@ describe("Plaid sync orchestration", () => {
   });
 
   test("requests 730 days for a new Transactions Link without adding initialization parameters to update mode", async () => {
-    configure();
+    configurePlaid();
     const { asUser, itemId } = await fixture();
     const requests: Record<string, unknown>[] = [];
     vi.stubGlobal(
@@ -1124,7 +1106,7 @@ describe("Plaid sync orchestration", () => {
     expect(requests[2].transactions).toBeUndefined();
   });
   test("initializes Transactions with 730 days when it was only consented during an investments-first Link", async () => {
-    configure();
+    configurePlaid();
     const { t, itemId, sync } = await fixture();
     await t.mutation(internal.plaidInternal.finish, {
       ...sync,
@@ -1188,7 +1170,7 @@ describe("Plaid sync orchestration", () => {
     });
   });
   test("restarts the entire pagination loop and discards unstable pages before committing the cursor", async () => {
-    configure();
+    configurePlaid();
     const { t, itemId, sync } = await fixture();
     await t.mutation(internal.plaidInternal.finish, {
       ...sync,
@@ -1247,7 +1229,7 @@ describe("Plaid sync orchestration", () => {
     });
   });
   test("failed transaction fetch preserves the committed cursor and still updates cached balances", async () => {
-    configure();
+    configurePlaid();
     const { t, itemId, sync } = await fixture();
     await t.mutation(internal.plaidInternal.finish, {
       ...sync,
@@ -1288,10 +1270,6 @@ describe("Plaid sync orchestration", () => {
 });
 
 describe("anonymous bank access boundaries", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
   test("blocks new/update Link, exchange, and sync before any provider request even if the profile says personal", async () => {
     const { t, userId, itemId, asUser } = await fixture();
     await t.run((ctx) => ctx.db.patch(userId, { isAnonymous: true }));
@@ -1347,14 +1325,8 @@ describe("anonymous bank access boundaries", () => {
 });
 
 describe("PLAID_ALLOWED_EMAILS", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
   function configure(allowed?: string) {
-    vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
-    vi.stubEnv("PLAID_SECRET", "fictional-secret");
-    vi.stubEnv("PLAID_ENV", "sandbox");
+    configurePlaid();
     if (allowed !== undefined) vi.stubEnv("PLAID_ALLOWED_EMAILS", allowed);
   }
   test("keeps Plaid open to everyone when the allowlist is unset", async () => {
@@ -1453,15 +1425,9 @@ describe("PLAID_ALLOWED_EMAILS", () => {
 });
 
 describe("webhook verification", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
   let webhookKeySeq = 0;
   async function signedWebhook(ageSeconds = 0, expired = false) {
-    vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
-    vi.stubEnv("PLAID_SECRET", "fictional-secret");
-    vi.stubEnv("PLAID_ENV", "sandbox");
+    configurePlaid();
     const kid = `sample-webhook-key-${++webhookKeySeq}`;
     const { privateKey, publicKey } = await generateKeyPair("ES256");
     const jwk = await exportJWK(publicKey);
@@ -1733,17 +1699,15 @@ describe("connecting an imported manual account", () => {
       ...sync,
       accounts: [
         {
+          ...checking,
           accountId: "sample-account-rotated",
-          name: "Sample checking",
-          mask: "0000",
-          kind: "cash",
-          subtype: "checking",
           balanceCents: 510000,
-          currency: "USD",
         },
       ],
     });
-    const afterRotate = await t.run((ctx) => ctx.db.query("accounts").collect());
+    const afterRotate = await t.run((ctx) =>
+      ctx.db.query("accounts").collect(),
+    );
     expect(afterRotate).toHaveLength(1);
     expect(afterRotate[0]).toMatchObject({
       _id: originalAccount._id,
@@ -1779,33 +1743,16 @@ describe("connecting an imported manual account", () => {
       userId,
     });
     const newItemId = await t.run((ctx) =>
-      ctx.db.insert("plaidItems", {
-        userId,
-        plaidItemId: "sample-item-2",
-        accessToken: "fictional-private-token-2",
-        institutionId: "sample-institution",
-        institution: "Sample Bank",
-        products: ["transactions"],
-        environment: "sandbox",
-        status: "connected",
-        syncVersion: 0,
-      }),
+      insertItem(ctx, userId, "sample-item-2", "fictional-private-token-2"),
     );
-    const lease2 = await t.mutation(internal.plaidInternal.acquire, {
-      itemId: newItemId,
-    });
+    const nextSync = await acquire(t, newItemId);
     await t.mutation(internal.plaidInternal.updateAccounts, {
-      itemId: newItemId,
-      version: lease2!.syncVersion,
+      ...nextSync,
       accounts: [
         {
+          ...checking,
           accountId: "sample-account-new-item",
-          name: "Sample checking",
-          mask: "0000",
-          kind: "cash",
-          subtype: "checking",
           balanceCents: 520000,
-          currency: "USD",
         },
       ],
     });
@@ -1938,17 +1885,7 @@ test("same-day Plaid sync writes a snapshot only for a missing or changed balanc
     t.run(async (ctx) => {
       await ctx.runMutation(internal.plaidInternal.updateAccounts, {
         ...sync,
-        accounts: [
-          {
-            accountId: "sample-account",
-            name: "Sample checking",
-            mask: "0000",
-            kind: "cash",
-            subtype: "checking",
-            balanceCents,
-            currency: "USD",
-          },
-        ],
+        accounts: [{ ...checking, balanceCents }],
       });
       const metrics = await ctx.meta.getTransactionMetrics();
       return metrics.documentsWritten.used;
@@ -2012,13 +1949,9 @@ test("Plaid counts restored purchases once and retires their stray pending twins
 test("routine Plaid refresh reads only this Item and falls back for a disconnected exact match", async () => {
   const { t, userId, itemId, sync } = await fixture();
   const accounts = Array.from({ length: 4 }, (_, i) => ({
+    ...checking,
     accountId: i ? `current-${i}` : "sample-account",
-    name: "Sample checking",
     mask: String(i).padStart(4, "0"),
-    kind: "cash" as const,
-    subtype: "checking",
-    balanceCents: 500000,
-    currency: "USD",
   }));
   const logoUrl = "data:image/png;base64," + "A".repeat(150 * 1024);
   await t.mutation(internal.plaidInternal.updateAccounts, {
@@ -2098,15 +2031,7 @@ test("rejects cross-account plaidTransactionId collision instead of inserting a 
   await t.mutation(internal.plaidInternal.updateAccounts, {
     ...sync,
     accounts: [
-      {
-        accountId: "sample-account",
-        name: "Sample checking",
-        mask: "0000",
-        kind: "cash",
-        subtype: "checking",
-        balanceCents: 500000,
-        currency: "USD",
-      },
+      checking,
       {
         accountId: "sample-savings",
         name: "Sample savings",
@@ -2147,9 +2072,7 @@ test("rejects cross-account plaidTransactionId collision instead of inserting a 
 });
 
 test("plaidRequest forbids redirects and wraps non-JSON responses in PlaidFailure", async () => {
-  vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
-  vi.stubEnv("PLAID_SECRET", "fictional-secret");
-  vi.stubEnv("PLAID_ENV", "sandbox");
+  configurePlaid();
   const fetchMock = vi.fn(
     async (_url: string, init?: RequestInit) => {
       expect(init?.redirect).toBe("error");

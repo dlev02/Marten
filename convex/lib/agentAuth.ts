@@ -19,11 +19,6 @@ export const AGENT_REFRESH_GRACE_MS = 120_000;
 export const AGENT_REFRESH_GRACE_REUSES = 3;
 /** Used refresh tokens are kept this long so later replay still revokes. */
 export const AGENT_USED_REFRESH_RETAIN_MS = DAY;
-/**
- * Every tool call reads its grant; rewriting the grant on every call made
- * parallel calls conflict. Last use (and the idle deadline) move at most
- * this often, and on each token refresh.
- */
 export const AGENT_GRANT_TOUCH_MS = 60 * 60_000;
 
 export type GrantLifetime = "idle" | "fixed" | "untilRevoked";
