@@ -56,13 +56,12 @@ async function fixture() {
     const url = new URL(input);
     expect(url.origin).toBe("https://lunchflow.app");
     expect(init?.redirect).toBe("error");
-    expect((init?.headers as Record<string, string>)["x-api-key"]).toBe(
-      "fictional-api-key",
-    );
-    if (remote.fail)
-      return new Response("DO NOT EXPOSE THIS BODY fictional-api-key", {
+    const apiKey = (init?.headers as Record<string, string>)["x-api-key"];
+    if (remote.fail || apiKey === "rejected-api-key")
+      return new Response("DO NOT EXPOSE THIS BODY rejected-api-key", {
         status: 401,
       });
+    expect(apiKey).toBe("fictional-api-key");
     if (url.pathname.endsWith("/balance"))
       return Response.json({
         balance: { amount: remote.amount, currency: "USD" },
@@ -264,17 +263,15 @@ describe("Lunch Flow owned import lifecycle", () => {
     const before = await owner.query(api.simplefin.status, {
       provider: "lunchflow",
     });
-    remote.fail = true;
     await expect(
       owner.action(api.simplefin.connect, {
         provider: "lunchflow",
-        setupToken: "fictional-api-key",
+        setupToken: "rejected-api-key",
       }),
     ).rejects.toThrow("rejected");
     expect(
       await owner.query(api.simplefin.status, { provider: "lunchflow" }),
     ).toEqual(before);
-    remote.fail = false;
     remote.transactions = [{ ...transaction, currency: "EUR" }];
     await expect(
       owner.action(api.simplefin.importAccounts, {

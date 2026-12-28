@@ -12,6 +12,7 @@ import {
   LUNCHFLOW_NOTICE,
 } from "./lib/lunchflowApi";
 import { suggestExistingAccount } from "./lib/importedAccounts";
+import { releaseConnectionInvestments } from "./lib/accountSync";
 import { replayTwins } from "./lib/transactions";
 import { ConvexError, v, type Infer } from "convex/values";
 import { env, internalAction, type ActionCtx } from "./_generated/server";
@@ -76,8 +77,9 @@ async function isPersonalWorkspace(
   try {
     await requirePersonalWorkspace(ctx, userId);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof ConvexError) return false;
+    throw error;
   }
 }
 export const status = userQuery({
@@ -150,7 +152,6 @@ type PreviewResult = Infer<typeof previewResult>;
 type ImportContext = {
   connection: Doc<"simplefinConnections">;
   accounts: Doc<"accounts">[];
-  allowPending: boolean;
   investmentActivity: boolean;
 };
 /** Loads the caller's connection and opens the stored access URL for requests. */
@@ -243,8 +244,9 @@ export const connect = userAction({
       throw new ConvexError(
         "Bank connections need a valid server sealing key. Contact the server operator.",
       );
-    await ctx.runMutation(internal.simplefinInternal.reserveConnect, {
+    await ctx.runMutation(internal.providerSecurity.reserve, {
       userId: ctx.userId,
+      operation: "simplefinConnect",
     });
     const previewCtx: PreviewContext = await ctx.runQuery(
       internal.simplefinInternal.previewContext,
@@ -354,15 +356,10 @@ type ImportResult = Infer<typeof importResult>;
 async function fetchRange(
   accessUrl: string,
   accountIds: string[],
-  fromDate: string,
-  toDate: string,
+  windows: { from: string; to: string }[],
 ) {
-  const windows = importWindows(fromDate, toDate);
-  if (windows.length > MAX_WINDOWS)
-    throw new ConvexError(
-      "Choose a start date within the last five years. Older history can be imported by CSV.",
-    );
   const merged = new Map<string, ParsedAccount>();
+  const skippedIdsByAccount = new Map<string, Set<string>>();
   const errors = new Set<string>();
   for (const window of windows) {
     const set = parseAccountSet(
@@ -374,6 +371,11 @@ async function fetchRange(
     );
     for (const error of set.errors) errors.add(error);
     for (const account of set.accounts) {
+      if (account.skippedUnsupportedIds?.length) {
+        const skipped = skippedIdsByAccount.get(account.id) ?? new Set<string>();
+        for (const id of account.skippedUnsupportedIds) skipped.add(id);
+        skippedIdsByAccount.set(account.id, skipped);
+      }
       const previous = merged.get(account.id);
       if (!previous) {
         merged.set(account.id, account);
@@ -387,6 +389,10 @@ async function fetchRange(
         transactions: [...byId.values()],
       });
     }
+  }
+  for (const [accountId, skipped] of skippedIdsByAccount) {
+    const account = merged.get(accountId);
+    if (account) account.skippedUnsupportedIds = [...skipped];
   }
   return { accounts: merged, errors: [...errors] };
 }
@@ -435,26 +441,45 @@ async function runImport(
     throw new ConvexError(
       "Choose an import start date between January 1, 2000 and today.",
     );
-  // Repeat imports re-read a short overlap; use the earliest eligible floor
-  // so adding a newer account never silences corrections on older accounts.
+  // Repeat imports re-read a short overlap from each account's own last sync
+  // date so omitting an account on a partial import never drops its history.
   const accountFrom = (selection: SimplefinSelection) =>
     requestedFrom ??
     existing.find(
       (account) => account.simplefinAccountId === selection.externalAccountId,
     )?.simplefinImportFromDate ??
     toDate;
-  const earliestFloor = selections
-    .map(accountFrom)
+  const accountSyncStart = (selection: SimplefinSelection) => {
+    if (requestedFrom) return requestedFrom;
+    const saved = existing.find(
+      (account) => account.simplefinAccountId === selection.externalAccountId,
+    );
+    const floor = saved?.simplefinImportFromDate ?? toDate;
+    const accountDate = saved?.lastSyncedAt
+      ? new Date(saved.lastSyncedAt).toISOString().slice(0, 10)
+      : undefined;
+    const covered =
+      accountDate && connection.toDate
+        ? accountDate < connection.toDate
+          ? accountDate
+          : connection.toDate
+        : (accountDate ?? connection.toDate ?? floor);
+    const overlap = shiftDate(covered, -OVERLAP_DAYS);
+    return overlap < floor ? floor : overlap;
+  };
+  const fetchFrom = selections
+    .map(accountSyncStart)
     .reduce((min, value) => (value < min ? value : min));
-  const overlapStart = shiftDate(connection.toDate ?? toDate, -OVERLAP_DAYS);
-  const fetchFrom = args
-    ? requestedFrom!
-    : overlapStart < earliestFloor
-      ? earliestFloor
-      : overlapStart;
+  const simplefinWindows =
+    provider === "lunchflow" ? null : importWindows(fetchFrom, toDate);
+  if (simplefinWindows && simplefinWindows.length > MAX_WINDOWS)
+    throw new ConvexError(
+      "Choose a start date within the last five years. Older history can be imported by CSV.",
+    );
   let lease:
     | { connectionId: Id<"simplefinConnections">; version: number }
     | undefined;
+  let notedProviderIssue = false;
   try {
     const remote =
       provider === "lunchflow"
@@ -472,8 +497,7 @@ async function runImport(
         : await fetchRange(
             accessUrl,
             selections.map((row) => row.externalAccountId),
-            fetchFrom,
-            toDate,
+            simplefinWindows!,
           );
     const prepared = selections.map((selection) => {
       const row = remote.accounts.get(selection.externalAccountId);
@@ -481,6 +505,7 @@ async function runImport(
         const saved = existing.find(
           (account) => account.simplefinAccountId === selection.externalAccountId,
         );
+        notedProviderIssue = true;
         throw new ConvexError(
           saved
             ? `${saved.name}${saved.mask ? ` ··${saved.mask}` : ""} is no longer available in ${providerName(provider)}. Open it in Accounts to stop syncing it, or review your accounts again.`
@@ -528,7 +553,6 @@ async function runImport(
       mappings: {
         externalId: string;
         accountId: Id<"accounts">;
-        fromDate: string;
       }[];
     } = await ctx.runMutation(internal.simplefinInternal.begin, {
       userId: ctx.userId,
@@ -603,6 +627,7 @@ async function runImport(
       ...lease,
       fromDate: importedFrom,
       toDate,
+      accountIds: begun.mappings.map((mapping) => mapping.accountId),
       warning,
       providerErrors: remote.errors,
     });
@@ -630,7 +655,10 @@ async function runImport(
         error: message,
         attention,
       });
-    else
+    else if (
+      connection.status !== "syncing" &&
+      (notedProviderIssue || !(error instanceof ConvexError))
+    )
       await ctx.runMutation(internal.simplefinInternal.note, {
         connectionId: connection._id,
         expectedVersion: connection.syncVersion,
@@ -679,23 +707,38 @@ export const remove = userMutation({
   handler: async (ctx, { provider }) => {
     const connection = await savedConnection(ctx, ctx.userId, provider);
     if (!connection) return null;
-    const accounts = await ctx.db
-      .query("accounts")
-      .withIndex("by_simplefinConnectionId", (q) =>
-        q.eq("simplefinConnectionId", connection._id),
-      )
-      .take(101);
-    for (const account of accounts)
-      await ctx.db.patch(account._id, {
-        simplefinConnectionId: undefined,
-        bankProvider: undefined,
-        connectionProvider: undefined,
-        simplefinAccountId: undefined,
-        simplefinImportFromDate: undefined,
-        simplefinUpdatedAt: undefined,
-        manual: true,
-        updatedAt: Date.now(),
-      });
+    const now = Date.now();
+    for (;;) {
+      const accounts = await ctx.db
+        .query("accounts")
+        .withIndex("by_simplefinConnectionId", (q) =>
+          q.eq("simplefinConnectionId", connection._id),
+        )
+        .take(100);
+      if (!accounts.length) break;
+      const investmentIds = accounts
+        .filter((account) => account.kind === "investment")
+        .map((account) => account._id);
+      if (investmentIds.length)
+        await releaseConnectionInvestments(
+          ctx,
+          ctx.userId,
+          connection._id,
+          investmentIds,
+        );
+      for (const account of accounts)
+        await ctx.db.patch(account._id, {
+          simplefinConnectionId: undefined,
+          bankProvider: undefined,
+          connectionProvider: undefined,
+          simplefinAccountId: undefined,
+          simplefinImportFromDate: undefined,
+          simplefinUpdatedAt: undefined,
+          manual: true,
+          updatedAt: now,
+        });
+      if (accounts.length < 100) break;
+    }
     await ctx.db.delete(connection._id);
     return null;
   },

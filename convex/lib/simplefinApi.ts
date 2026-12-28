@@ -194,24 +194,13 @@ async function readBody(response: Response): Promise<string> {
   }
   return body + decoder.decode();
 }
-async function timedFetch(input: string, init: RequestInit) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    return await fetch(input, {
-      ...init,
-      redirect: "error",
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 /** Exchanges a claim URL for an access URL. This succeeds at most once per token. */
 export async function claimAccessUrl(claimUrl: string): Promise<string> {
-  const response = await timedFetch(claimUrl, {
+  const response = await fetch(claimUrl, {
     method: "POST",
     headers: { "Content-Length": "0" },
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (response.status === 403) throw new SimplefinFailure("CLAIMED");
   if (response.status === 402) throw new SimplefinFailure("PAYMENT");
@@ -245,12 +234,14 @@ export async function simplefinAccounts(
   if (query.balancesOnly) params.set("balances-only", "1");
   for (const id of query.accountIds ?? []) params.append("account", id);
   const suffix = [...params].length ? `?${params.toString()}` : "";
-  const response = await timedFetch(`${credentials.base}/accounts${suffix}`, {
+  const response = await fetch(`${credentials.base}/accounts${suffix}`, {
     method: "GET",
     headers: {
       Authorization: credentials.authorization,
       Accept: "application/json",
     },
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (response.status === 401 || response.status === 403)
     throw new SimplefinFailure("AUTH");
@@ -283,9 +274,7 @@ export function decimalCents(value: unknown): number {
     typeof value === "number" && Number.isFinite(value)
       ? value.toFixed(2)
       : string(value, 40);
-  const match = /^([+-])?(\d+)(?:\.(\d+))?$/.test(text)
-    ? text.match(/^([+-])?(\d+)(?:\.(\d+))?$/)!
-    : null;
+  const match = text.match(/^([+-])?(\d+)(?:\.(\d+))?$/);
   if (!match) throw new SimplefinFailure("INVALID_RESPONSE");
   const sign = match[1] === "-" ? -1 : 1;
   const whole = Number(match[2]);
@@ -332,6 +321,7 @@ export type ParsedAccount = {
   holdingPositions?: SimplefinHolding[] | null;
   holdingsWarning?: string;
   transactions: ParsedTransaction[];
+  skippedUnsupportedIds?: string[];
 };
 export const simplefinHolding = v.object({
   id: v.string(),
@@ -387,14 +377,15 @@ export type AccountSet = { errors: string[]; accounts: ParsedAccount[] };
 /** Validates the documented account-set shape; nothing else is trusted. */
 export function parseAccountSet(value: unknown): AccountSet {
   const set = object(value);
-  const errorList = set.errors ?? set.errlist;
-  const errors = rows(
-    Array.isArray(errorList) ? errorList.map((row) => ({ message: row })) : [],
-    50,
-  ).map((row) =>
-    typeof row.message === "string"
-      ? row.message.slice(0, 300)
-      : string(object(row.message).message, 300),
+  const rawErrors = set.errors ?? set.errlist;
+  if (rawErrors !== undefined && rawErrors !== null && !Array.isArray(rawErrors))
+    throw new SimplefinFailure("INVALID_RESPONSE");
+  const errorList = rawErrors ?? [];
+  if (errorList.length > 50) throw new SimplefinFailure("RESPONSE_LIMIT");
+  const errors = errorList.map((row) =>
+    typeof row === "string"
+      ? row.slice(0, 300)
+      : string(object(row).message, 300),
   );
   const accounts: ParsedAccount[] = [];
   const seen = new Set<string>();
@@ -419,6 +410,7 @@ export function parseAccountSet(value: unknown): AccountSet {
     }
     const available = row["available-balance"];
     const transactions: ParsedTransaction[] = [];
+    const skippedUnsupportedIds: string[] = [];
     const ids = new Set<string>();
     for (const tx of rows(row.transactions, 20000)) {
       const txId = string(tx.id, 200);
@@ -429,6 +421,7 @@ export function parseAccountSet(value: unknown): AccountSet {
       try {
         amountCents = decimalCents(tx.amount);
       } catch {
+        if (tx.pending !== true) skippedUnsupportedIds.push(txId);
         continue;
       }
       // Extra data is provider-specific and optional; malformed hints must not
@@ -474,6 +467,7 @@ export function parseAccountSet(value: unknown): AccountSet {
       holdingPositions,
       holdingsWarning,
       transactions,
+      ...(skippedUnsupportedIds.length ? { skippedUnsupportedIds } : {}),
     });
   }
   return { errors, accounts };
@@ -600,7 +594,10 @@ export function normalizeSimplefinAccount(
             : selection.kind === "loan"
               ? "loan"
               : "other",
-    balanceCents: debt ? -account.balanceCents : account.balanceCents,
+    balanceCents:
+      debt && account.balanceCents !== 0
+        ? -account.balanceCents
+        : account.balanceCents,
     currency: "USD",
     ...(account.logoUrl ? { logoUrl: account.logoUrl } : {}),
     ...(account.connectionProvider
@@ -622,7 +619,7 @@ export function normalizeSimplefinTransactions(
 ) {
   const transactions: SimplefinTransaction[] = [];
   let skippedPending = 0,
-    skippedUnsupported = 0;
+    skippedUnsupported = account.skippedUnsupportedIds?.length ?? 0;
   for (const row of account.transactions) {
     if (row.pending) {
       skippedPending++;
@@ -639,7 +636,7 @@ export function normalizeSimplefinTransactions(
       externalId: row.id,
       externalAccountId: account.id,
       date,
-      amountCents: -row.amountCents,
+      amountCents: row.amountCents === 0 ? 0 : -row.amountCents,
       name,
       merchant: resolveProviderMerchant(row.payee, name),
       category: mccCategory(row.mcc) || row.category || "",

@@ -19,7 +19,11 @@ import {
   simplefinTransaction,
   simplefinHolding,
 } from "./lib/simplefinApi";
-import { providerRateLimiter } from "./lib/providerLimits";
+import {
+  resolveDefaultCategory,
+  splitDriftMessage,
+  type CategoryCache,
+} from "./lib/accountSync";
 import {
   applyRules,
   loadRuleContext,
@@ -41,6 +45,7 @@ import { samePatchFields } from "./lib/investmentData";
 import { findMerchantByName } from "./lib/merchantAliases";
 
 const LEASE_MS = 120000;
+const MAX_BRIDGE_ACCOUNTS = 25;
 const fenceArgs = {
   connectionId: v.id("simplefinConnections"),
   version: v.number(),
@@ -123,7 +128,6 @@ export const context = internalQuery({
   returns: v.object({
     connection: schema.doc("simplefinConnections"),
     accounts: v.array(schema.doc("accounts")),
-    allowPending: v.boolean(),
     investmentActivity: v.boolean(),
   }),
   handler: async (ctx, { userId, provider }) => {
@@ -143,7 +147,6 @@ export const context = internalQuery({
     return {
       connection,
       accounts,
-      allowPending: profile?.allowPending ?? false,
       investmentActivity: profile?.investmentActivity ?? false,
     };
   },
@@ -190,22 +193,6 @@ export const previewContext = internalQuery({
         .filter((row) => row.status === "disconnected")
         .map((row) => row._id),
     };
-  },
-});
-/** Reserves one connect attempt before a token is claimed. */
-export const reserveConnect = internalMutation({
-  args: { userId: v.id("users"), provider: v.optional(bankProvider) },
-  returns: v.null(),
-  handler: async (ctx, { userId }) => {
-    await requirePersonalWorkspace(ctx, userId);
-    const limited = await providerRateLimiter.limit(ctx, "simplefinConnect", {
-      key: userId,
-    });
-    if (!limited.ok)
-      throw new ConvexError(
-        "Too many bank connection attempts. Wait a few minutes and try again.",
-      );
-    return null;
   },
 });
 /** Saves a freshly claimed access URL (already sealed by the action). */
@@ -268,6 +255,12 @@ export const note = internalMutation({
       connection.syncVersion !== expectedVersion
     )
       return null;
+    if (
+      error !== undefined &&
+      connection.status === "syncing" &&
+      (connection.syncLease ?? 0) > Date.now()
+    )
+      return null;
     await ctx.db.patch(connectionId, {
       ...(error !== undefined
         ? {
@@ -292,7 +285,7 @@ export const due = internalQuery({
     const rows = await ctx.db
       .query("simplefinConnections")
       .withIndex("by_status_and_syncedAt", (q) =>
-        q.eq("status", "connected").lt("syncedAt", before),
+        q.eq("status", "connected").gt("syncedAt", 0).lt("syncedAt", before),
       )
       .take(50);
     return rows.map((row) => ({ userId: row.userId, provider: row.provider }));
@@ -317,7 +310,6 @@ export const begin = internalMutation({
       v.object({
         externalId: v.string(),
         accountId: v.id("accounts"),
-        fromDate: v.string(),
       }),
     ),
   }),
@@ -354,10 +346,10 @@ export const begin = internalMutation({
     const mappings: {
       externalId: string;
       accountId: Id<"accounts">;
-      fromDate: string;
     }[] = [];
     const selectedTargets = new Set<string>();
     let ownedAccountCount: number | undefined;
+    let mappedAccountCount: number | undefined;
     const today = new Date().toISOString().slice(0, 10);
     const incomingIds = new Set(args.accounts.map((row) => row.account.externalId));
     for (const { selection, account: incoming, fromDate } of args.accounts) {
@@ -388,6 +380,24 @@ export const begin = internalMutation({
         throw new ConvexError(
           "This bank account is already imported. Use its existing Marten account.",
         );
+      const addsConnectionAccount =
+        !existing && target?.simplefinConnectionId !== connectionId;
+      if (addsConnectionAccount) {
+        if (mappedAccountCount === undefined) {
+          mappedAccountCount = (
+            await ctx.db
+              .query("accounts")
+              .withIndex("by_simplefinConnectionId", (q) =>
+                q.eq("simplefinConnectionId", connectionId),
+              )
+              .take(MAX_BRIDGE_ACCOUNTS + 1)
+          ).length;
+        }
+        if (mappedAccountCount >= MAX_BRIDGE_ACCOUNTS)
+          throw new ConvexError(
+            `This connection supports up to ${MAX_BRIDGE_ACCOUNTS} mapped accounts. Stop syncing an unused account before importing another.`,
+          );
+      }
       if (!target) {
         if (ownedAccountCount === undefined) {
           const ownedAccounts = await ctx.db
@@ -493,7 +503,6 @@ export const begin = internalMutation({
         syncDetached: undefined,
         detachedItemId: undefined,
         detachedProvider: undefined,
-        lastSyncedAt: Date.now(),
         presentInLastSync: true,
         updatedAt: Date.now(),
       };
@@ -540,23 +549,14 @@ export const begin = internalMutation({
       mappings.push({
         externalId: incoming.externalId,
         accountId,
-        fromDate: data.simplefinImportFromDate,
       });
       if (!target && ownedAccountCount !== undefined) ownedAccountCount++;
+      if (addsConnectionAccount && mappedAccountCount !== undefined)
+        mappedAccountCount++;
     }
     return { connectionId, version, mappings };
   },
 });
-type CategoryCache = {
-  categories?: Omit<Doc<"categories">, "_creationTime">[];
-  groups?: Omit<Doc<"groups">, "_creationTime">[];
-};
-
-/**
- * Providers may omit categories. A merchant category code, or an obvious
- * transfer/income description, chooses a starting category when the user
- * already has one by that name; everything else starts uncategorized.
- */
 async function defaultCategory(
   ctx: MutationCtx,
   cache: CategoryCache,
@@ -578,63 +578,14 @@ async function defaultCategory(
     : income
       ? "income"
       : "expense";
-  const categories = (cache.categories ??= await ctx.db
-    .query("categories")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(501));
-  if (categories.length > 500)
-    throw new ConvexError(
-      "This workspace has too many categories to safely apply bank import rules.",
-    );
-  const groups = (cache.groups ??= await ctx.db
-    .query("groups")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(101));
-  if (groups.length > 100)
-    throw new ConvexError("This workspace has too many category groups.");
-  const byName = (name: string, groupKind: typeof kind) =>
-    categories.find(
-      (c) =>
-        c.enabled &&
-        normalize(c.name) === normalize(name) &&
-        groups.some((g) => g._id === c.groupId && g.kind === groupKind),
-    );
-  if (kind === "expense" && hint) {
-    const hinted =
-      byName(hint, "expense") ??
-      (hint === "Fuel" ? byName("Gas", "expense") : undefined);
-    if (hinted) return hinted._id;
-  }
+  const hints =
+    kind === "expense" && hint
+      ? hint === "Fuel"
+        ? [hint, "Gas"]
+        : [hint]
+      : undefined;
   const name = transfer ? "Transfers" : income ? "Income" : "Uncategorized";
-  const found = byName(name, kind);
-  if (found) return found._id;
-  let groupId = groups.find((g) => g.kind === kind)?._id;
-  if (!groupId) {
-    const group = {
-      userId,
-      name:
-        kind === "expense"
-          ? "Expenses"
-          : kind === "income"
-            ? "Income"
-            : "Transfers",
-      kind,
-      order: groups.length,
-    };
-    groupId = await ctx.db.insert("groups", group);
-    groups.push({ ...group, _id: groupId });
-  }
-  const category = {
-    userId,
-    groupId,
-    name,
-    emoji: transfer ? "↔" : "•",
-    order: categories.length,
-    enabled: true,
-  };
-  const categoryId = await ctx.db.insert("categories", category);
-  categories.push({ ...category, _id: categoryId });
-  return categoryId;
+  return resolveDefaultCategory(ctx, cache, userId, { kind, name, hints });
 }
 export const ingest = internalMutation({
   args: {
@@ -692,7 +643,7 @@ export const ingest = internalMutation({
       if (existing) {
         if (
           existing.userId !== connection.userId ||
-          existing.source !== (connection.provider ?? "simplefin")
+          (existing.source !== source && existing.source !== "plaid")
         )
           throw new ConvexError(
             "This bank transaction identity is unavailable.",
@@ -753,11 +704,12 @@ export const ingest = internalMutation({
           await ctx.db.insert("activity", {
             userId: connection.userId,
             transactionId: existing._id,
-            message: `bank changed the posted amount from ${(existing.amountCents / 100).toFixed(2)} to ${(fields.amountCents / 100).toFixed(2)} USD. Your split allocations are saved for review; reports use the updated total until reconciled.`,
+            message: splitDriftMessage(existing.amountCents, fields.amountCents),
           });
         }
         await ctx.db.patch(existing._id, {
           ...fields,
+          source,
           referenceCommit: ctx.db.vars.commitTs,
           splitDraft,
           removedFromBank: false,
@@ -1042,9 +994,30 @@ export const ingestHoldings = internalMutation({
         await ctx.db.delete(before.holding._id);
         await ctx.db.delete(before.security._id);
       }
-    // Positions kept from before this connection stood in until this snapshot.
-    for (const holding of saved)
-      if (!holding.simplefinConnectionId) await ctx.db.delete(holding._id);
+    // Positions kept from an earlier connection stood in until this snapshot.
+    const orphanSecurityIds = new Set<Id<"investmentSecurities">>();
+    for (const holding of saved) {
+      if (holding.simplefinConnectionId === connection._id) continue;
+      await ctx.db.delete(holding._id);
+      if (holding.simplefinConnectionId)
+        orphanSecurityIds.add(holding.securityId);
+    }
+    for (const securityId of orphanSecurityIds) {
+      const security = await ctx.db.get(securityId);
+      if (
+        !security ||
+        security.userId !== connection.userId ||
+        !security.simplefinConnectionId ||
+        security.simplefinConnectionId === connection._id
+      )
+        continue;
+      const stillUsed = await ctx.db
+        .query("investmentHoldings")
+        .withIndex("by_userId", (q) => q.eq("userId", connection.userId))
+        .filter((q) => q.eq(q.field("securityId"), securityId))
+        .first();
+      if (!stillUsed) await ctx.db.delete(securityId);
+    }
     return null;
   },
 });
@@ -1053,26 +1026,55 @@ export const finish = internalMutation({
     ...fenceArgs,
     fromDate: v.string(),
     toDate: v.string(),
+    accountIds: v.optional(v.array(v.id("accounts"))),
     warning: v.string(),
     providerErrors: v.array(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const connection = await fenced(ctx, args);
+    const now = Date.now();
+    const syncedIds = args.accountIds ?? [];
+    const syncedSet = new Set<string>(syncedIds);
+    for (const accountId of syncedIds) {
+      const account = await ctx.db.get(accountId);
+      if (
+        account &&
+        account.userId === connection.userId &&
+        account.simplefinConnectionId === connection._id
+      )
+        await ctx.db.patch(accountId, { lastSyncedAt: now });
+    }
+    let coveredTo = args.toDate;
+    if (syncedIds.length) {
+      const connectionAccounts = await ctx.db
+        .query("accounts")
+        .withIndex("by_simplefinConnectionId", (q) =>
+          q.eq("simplefinConnectionId", connection._id),
+        )
+        .take(101);
+      for (const account of connectionAccounts) {
+        if (account.closed || syncedSet.has(account._id)) continue;
+        const accountDate = account.lastSyncedAt
+          ? new Date(account.lastSyncedAt).toISOString().slice(0, 10)
+          : (account.simplefinImportFromDate ?? connection.toDate);
+        if (accountDate && accountDate < coveredTo) coveredTo = accountDate;
+      }
+    }
     await ctx.db.patch(connection._id, {
       status: "connected",
-      syncedAt: Date.now(),
+      syncedAt: now,
       syncLease: undefined,
       fromDate:
         connection.fromDate && connection.fromDate < args.fromDate
           ? connection.fromDate
           : args.fromDate,
-      toDate: args.toDate,
+      toDate: coveredTo,
       warning: args.warning,
       providerErrors: args.providerErrors,
       error: undefined,
       attention: undefined,
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
     return null;
   },

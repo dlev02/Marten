@@ -35,12 +35,6 @@ export function configuration() {
  * Signup email is self-asserted; a restricted deployment must also require
  * Convex Auth's mailbox-verification timestamp, never a client-supplied flag.
  */
-export function plaidAllowedFor(
-  email: string | undefined,
-  emailVerificationTime: number | undefined,
-): boolean {
-  return plaidAccessFor(email, emailVerificationTime) === "allowed";
-}
 export function plaidAccessFor(
   email: string | undefined,
   emailVerificationTime: number | undefined,
@@ -169,12 +163,20 @@ export async function plaidRequest<T>(
         secret: env.PLAID_SECRET,
         ...requestBody,
       }),
+      redirect: "error",
       signal: AbortSignal.timeout(30000),
     });
   } catch {
     throw new PlaidFailure("NETWORK_ERROR");
   }
-  const data: unknown = await response.json();
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch (error) {
+    throw new PlaidFailure(
+      error instanceof SyntaxError ? "UNKNOWN" : "NETWORK_ERROR",
+    );
+  }
   if (!response.ok) {
     const code =
       data &&

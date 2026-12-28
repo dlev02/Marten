@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
@@ -56,6 +57,7 @@ const snapshot = {
 
 async function fixture() {
   const t = convexTest(schema, modules);
+  rateLimiterTest.register(t);
   const data = await t.run(async (ctx) => {
     const userId = await ctx.db.insert("users", {
       email: "investor@example.test",
@@ -249,7 +251,10 @@ describe("investment ingestion", () => {
   });
 
   test("rejects expired/superseded leases and live writes into the sample workspace", async () => {
-    const { t, lease, profileId } = await fixture();
+    const now = new Date("2026-09-11T12:00:00Z").getTime();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const { t, lease, profileId, itemId } = await fixture();
     await expect(
       t.mutation(internal.investmentInternal.commit, {
         ...lease,
@@ -257,10 +262,81 @@ describe("investment ingestion", () => {
         version: 2,
       }),
     ).rejects.toThrow("superseded");
+    await t.run((ctx) => ctx.db.patch(itemId, { syncLease: now - 1 }));
+    await expect(
+      t.mutation(internal.investmentInternal.commit, { ...lease, ...snapshot }),
+    ).rejects.toThrow("superseded");
+    await t.run((ctx) => ctx.db.patch(itemId, { syncLease: now + 120000 }));
     await t.run((ctx) => ctx.db.patch(profileId, { demo: true }));
     await expect(
       t.mutation(internal.investmentInternal.commit, { ...lease, ...snapshot }),
     ).rejects.toThrow("personal workspace");
+    await t.run((ctx) =>
+      ctx.db.patch(profileId, { demo: false, deletionRequestedAt: now }),
+    );
+    await expect(
+      t.mutation(internal.investmentInternal.commit, { ...lease, ...snapshot }),
+    ).rejects.toThrow("personal workspace");
+    await t.mutation(internal.investmentInternal.fail, {
+      ...lease,
+      error: "Should not persist during deletion",
+    });
+    expect(
+      await t.run((ctx) => ctx.db.query("investmentSyncStates").collect()),
+    ).toHaveLength(0);
+    await t.run((ctx) =>
+      ctx.db.patch(profileId, {
+        deletionRequestedAt: undefined,
+        clearingAt: now,
+      }),
+    );
+    await expect(
+      t.mutation(internal.investmentInternal.commit, { ...lease, ...snapshot }),
+    ).rejects.toThrow("personal workspace");
+  });
+
+  test("ignores removed historical cancellation events outside the fetched window", async () => {
+    const { t, lease } = await fixture();
+    const oldTarget = {
+      ...snapshot.events[0],
+      providerTransactionId: "event-target",
+      date: "2024-01-10",
+    };
+    const oldRemovedCancel = {
+      ...snapshot.events[0],
+      providerTransactionId: "event-removed-cancel",
+      cancelTransactionId: "event-target",
+      date: "2024-02-01",
+    };
+    await t.mutation(internal.investmentInternal.commit, {
+      ...lease,
+      ...snapshot,
+      from: "2024-01-01",
+      to: "2026-09-11",
+      events: [oldTarget, oldRemovedCancel],
+    });
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query("investmentTransactions").collect();
+      const target = rows.find((r) => r.providerTransactionId === "event-target")!;
+      const cancel = rows.find(
+        (r) => r.providerTransactionId === "event-removed-cancel",
+      )!;
+      await ctx.db.patch(target._id, { canceled: false });
+      await ctx.db.patch(cancel._id, { removed: true });
+    });
+    await t.mutation(internal.investmentInternal.commit, {
+      ...lease,
+      ...snapshot,
+      from: "2024-09-11",
+      to: "2026-09-11",
+      events: [],
+    });
+    const rows = await t.run((ctx) =>
+      ctx.db.query("investmentTransactions").collect(),
+    );
+    expect(
+      rows.find((r) => r.providerTransactionId === "event-target")?.canceled,
+    ).toBe(false);
   });
 
   test("skips unchanged security and event writes on repeat syncs while keeping holding syncedAt fresh", async () => {
@@ -506,14 +582,14 @@ describe("investment reads", () => {
     const { user, otherAccountId } = await fixture();
     await expect(
       user.query(api.investments.overview, { accountId: otherAccountId }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("This item is unavailable.");
     await expect(
       user.query(api.investments.history, {
         accountId: otherAccountId,
         from: snapshot.from,
         to: snapshot.to,
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("This item is unavailable.");
     await expect(
       user.query(api.investments.activity, {
         accountId: otherAccountId,
@@ -521,10 +597,10 @@ describe("investment reads", () => {
         to: snapshot.to,
         paginationOpts: { numItems: 10, cursor: null },
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("This item is unavailable.");
     await expect(
       user.mutation(api.investments.sync, { accountId: otherAccountId }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("This item is unavailable.");
   });
 
   test("history waits for complete selected-account coverage and uses the pre-range baseline", async () => {
@@ -601,6 +677,8 @@ describe("investment reads", () => {
 
 describe("complete provider pagination", () => {
   async function providerFixture(failSecond = false) {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-11T12:00:00Z"));
     const result = await fixture();
     vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
     vi.stubEnv("PLAID_SECRET", "fictional-secret");

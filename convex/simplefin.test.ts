@@ -853,21 +853,31 @@ test("SimpleFIN enriches only untouched uncategorized rows when a hint arrives l
     description: "FICTIONAL PURCHASE",
     pending: false,
   }));
-  const fuelId = await t.run(async (ctx) => {
+  const { fuelId, groceriesId } = await t.run(async (ctx) => {
     const groupId = await ctx.db.insert("groups", {
       userId,
       name: "Everyday",
       kind: "expense",
       order: 0,
     });
-    return ctx.db.insert("categories", {
-      userId,
-      groupId,
-      name: "Fuel",
-      emoji: "•",
-      order: 0,
-      enabled: true,
-    });
+    return {
+      fuelId: await ctx.db.insert("categories", {
+        userId,
+        groupId,
+        name: "Fuel",
+        emoji: "•",
+        order: 0,
+        enabled: true,
+      }),
+      groceriesId: await ctx.db.insert("categories", {
+        userId,
+        groupId,
+        name: "Groceries",
+        emoji: "•",
+        order: 1,
+        enabled: true,
+      }),
+    };
   });
   await asUser.action(api.simplefin.importAccounts, importArgs);
   const before = await t.run((ctx) => ctx.db.query("transactions").collect());
@@ -882,7 +892,7 @@ test("SimpleFIN enriches only untouched uncategorized rows when a hint arrives l
         { categoryId: row(3).categoryId, amountCents: 500 },
       ],
     });
-    await ctx.db.patch(row(4)._id, { categoryId: fuelId });
+    await ctx.db.patch(row(4)._id, { categoryId: groceriesId });
   });
   for (const tx of remote.accounts[0].transactions)
     Object.assign(tx, { mcc: "5541" });
@@ -891,7 +901,7 @@ test("SimpleFIN enriches only untouched uncategorized rows when a hint arrives l
   expect(after).toHaveLength(5);
   for (let i = 0; i < 5; i++) {
     expect(after.find((tx) => tx._id === row(i)._id)?.categoryId).toBe(
-      i === 0 || i === 4 ? fuelId : row(i).categoryId,
+      i === 0 ? fuelId : i === 4 ? groceriesId : row(i).categoryId,
     );
   }
 });
@@ -1257,4 +1267,407 @@ test("routine SimpleFIN sync skips workspace account scans and reuses mapped acc
   expect(metrics.documentsRead.used).toBe(19);
   expect(metrics.databaseQueries.used).toBe(13);
   expect(metrics.bytesRead.used).toBeLessThan(20_000);
+});
+
+test("zero balances and amounts stay positive zero and malformed amounts increment skippedUnsupported", () => {
+  const parsed = parseAccountSet({
+    accounts: [
+      {
+        ...checking,
+        id: "card-zero",
+        name: "Zero Card 1234",
+        balance: "0.00",
+        transactions: [
+          {
+            id: "zero-tx",
+            posted: day("2026-09-08"),
+            amount: "0.00",
+            description: "ZERO ADJUSTMENT",
+            pending: false,
+          },
+          {
+            id: "bad-amt",
+            posted: day("2026-09-08"),
+            amount: "not-a-number",
+            description: "MALFORMED",
+            pending: false,
+          },
+          {
+            id: "bad-pending",
+            posted: day("2026-09-08"),
+            amount: "bad",
+            description: "PENDING",
+            pending: true,
+          },
+        ],
+      },
+    ],
+  }).accounts[0];
+  const account = normalizeSimplefinAccount(parsed, {
+    externalAccountId: "card-zero",
+    kind: "credit",
+  });
+  expect(Object.is(account.balanceCents, 0)).toBe(true);
+  const normalized = normalizeSimplefinTransactions(
+    parsed,
+    "2026-09-01",
+    "2026-09-30",
+  );
+  expect(normalized.transactions).toHaveLength(1);
+  expect(Object.is(normalized.transactions[0].amountCents, 0)).toBe(true);
+  expect(normalized.skippedUnsupported).toBe(1);
+});
+
+test("due() excludes never-synced connections with undefined syncedAt", async () => {
+  const { t, userId, connectionId: rawConnectionId } = await fixture();
+  const connectionId = rawConnectionId!;
+  const staleId = await t.run(async (ctx) => {
+    const otherUser = await ctx.db.insert("users", {
+      email: "stale@example.test",
+    });
+    return ctx.db.insert("simplefinConnections", {
+      userId: otherUser,
+      accessUrl: "https://u:p@bridge.simplefin.org/simplefin",
+      host: "bridge.simplefin.org",
+      status: "connected",
+      syncVersion: 0,
+      syncedAt: Date.now() - 48 * 60 * 60 * 1000,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+  });
+  const due = await t.query(internal.simplefinInternal.due, {
+    before: Date.now() - 20 * 60 * 60 * 1000,
+  });
+  expect(due.some((row) => row.userId === userId)).toBe(false);
+  const stale = await t.run((ctx) => ctx.db.get(staleId));
+  expect(due.some((row) => row.userId === stale!.userId)).toBe(true);
+  expect(
+    (await t.run((ctx) => ctx.db.get(connectionId)))?.syncedAt,
+  ).toBeUndefined();
+});
+
+test("bridge remove clears connection IDs on holdings/securities and ingestHoldings replaces prior bridge holdings", async () => {
+  const { t, userId, asUser, connectionId: rawConnectionId, importArgs } = await fixture();
+  const connectionId = rawConnectionId!;
+  const oldConnId = await t.run((ctx) =>
+    ctx.db.insert("simplefinConnections", {
+      userId,
+      provider: "lunchflow",
+      accessUrl: "sealed-old",
+      host: "lunchflow.app",
+      status: "disconnected",
+      syncVersion: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  );
+  const accountId = await t.run((ctx) =>
+    ctx.db.insert("accounts", {
+      userId,
+      simplefinConnectionId: oldConnId,
+      simplefinAccountId: "acct-checking",
+      name: "Brokerage",
+      institution: "Fixture Bank",
+      mask: "4321",
+      kind: "investment",
+      subtype: "brokerage",
+      balanceCents: 10000,
+      currency: "USD",
+      hidden: false,
+      excludeNetWorth: false,
+      closed: false,
+      manual: false,
+      updatedAt: Date.now(),
+    }),
+  );
+  const oldSecId = await t.run((ctx) =>
+    ctx.db.insert("investmentSecurities", {
+      userId,
+      simplefinConnectionId: oldConnId,
+      providerSecurityId: "old-sec",
+      name: "Old Fund",
+      ticker: "OLD",
+      type: "other",
+      currency: "USD",
+      isCashEquivalent: false,
+      closePrice: null,
+      closePriceDate: null,
+      cusip: null,
+      isin: null,
+    }),
+  );
+  await t.run((ctx) =>
+    ctx.db.insert("investmentHoldings", {
+      userId,
+      simplefinConnectionId: oldConnId,
+      accountId,
+      securityId: oldSecId,
+      quantity: 1,
+      valueCents: 10000,
+      basisCents: null,
+      price: 100,
+      currency: "USD",
+      priceDate: null,
+      syncedAt: Date.now(),
+    }),
+  );
+  // Remove the old Lunch Flow connection: holding/security stay but connection ID is cleared.
+  await asUser.mutation(api.simplefin.remove, { provider: "lunchflow" });
+  expect(
+    (await t.run((ctx) => ctx.db.query("investmentHoldings").first()))
+      ?.simplefinConnectionId,
+  ).toBeUndefined();
+  expect(
+    (await t.run((ctx) => ctx.db.query("investmentSecurities").first()))
+      ?.simplefinConnectionId,
+  ).toBeUndefined();
+
+  // Re-attach a stale holding from another bridge connection directly and confirm ingestHoldings clears both.
+  const otherConnId = await t.run((ctx) =>
+    ctx.db.insert("simplefinConnections", {
+      userId,
+      provider: "lunchflow",
+      accessUrl: "sealed-other",
+      host: "lunchflow.app",
+      status: "disconnected",
+      syncVersion: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  );
+  const otherSecId = await t.run((ctx) =>
+    ctx.db.insert("investmentSecurities", {
+      userId,
+      simplefinConnectionId: otherConnId,
+      providerSecurityId: "other-sec",
+      name: "Other Fund",
+      ticker: "OTH",
+      type: "other",
+      currency: "USD",
+      isCashEquivalent: false,
+      closePrice: null,
+      closePriceDate: null,
+      cusip: null,
+      isin: null,
+    }),
+  );
+  await t.run((ctx) =>
+    ctx.db.insert("investmentHoldings", {
+      userId,
+      simplefinConnectionId: otherConnId,
+      accountId,
+      securityId: otherSecId,
+      quantity: 2,
+      valueCents: 5000,
+      basisCents: null,
+      price: 25,
+      currency: "USD",
+      priceDate: null,
+      syncedAt: Date.now(),
+    }),
+  );
+  await asUser.action(api.simplefin.importAccounts, {
+    ...importArgs,
+    accounts: [
+      {
+        externalAccountId: "acct-checking",
+        targetAccountId: accountId,
+        kind: "investment",
+      },
+    ],
+  });
+  await t.run((ctx) =>
+    ctx.db.patch(connectionId, {
+      status: "syncing",
+      syncLease: Date.now() + 60_000,
+    }),
+  );
+  const conn = await t.run((ctx) => ctx.db.get(connectionId));
+  await t.mutation(internal.simplefinInternal.ingestHoldings, {
+    connectionId,
+    version: conn!.syncVersion,
+    accountId,
+    holdings: [
+      {
+        id: "new-sec",
+        symbol: "NEW",
+        name: "New Fund",
+        quantity: 3,
+        valueCents: 15000,
+        price: 50,
+        currency: "USD",
+      },
+    ],
+  });
+  const holdings = await t.run((ctx) =>
+    ctx.db.query("investmentHoldings").collect(),
+  );
+  expect(holdings).toHaveLength(1);
+  expect(holdings[0].simplefinConnectionId).toBe(connectionId);
+  expect(await t.run((ctx) => ctx.db.get(otherSecId))).toBeNull();
+});
+
+test("ingest re-adopts an owned transaction after an intervening Plaid switch", async () => {
+  const { t, asUser, connectionId: rawConnectionId, importArgs } = await fixture();
+  const connectionId = rawConnectionId!;
+  await asUser.action(api.simplefin.importAccounts, importArgs);
+  const tx = (await t.run((ctx) => ctx.db.query("transactions").collect())).find(
+    (row) => row.simplefinTransactionId === "tx-1",
+  )!;
+  await t.run((ctx) =>
+    ctx.db.patch(tx._id, {
+      source: "plaid",
+      plaidTransactionId: "plaid-1",
+      notes: "Survived round-trip",
+    }),
+  );
+  const conn = await t.run((ctx) => ctx.db.get(connectionId));
+  await t.run((ctx) =>
+    ctx.db.patch(connectionId, {
+      status: "syncing",
+      syncLease: Date.now() + 60_000,
+    }),
+  );
+  const result = await t.mutation(internal.simplefinInternal.ingest, {
+    connectionId,
+    version: conn!.syncVersion,
+    accountId: tx.accountId,
+    transactions: [
+      {
+        externalId: "tx-1",
+        externalAccountId: "acct-checking",
+        date: tx.date,
+        amountCents: tx.amountCents,
+        name: tx.originalName,
+        merchant: "Coffee",
+        category: "",
+      },
+    ],
+  });
+  expect(result).toEqual({ imported: 0, updated: 1 });
+  expect(await t.run((ctx) => ctx.db.get(tx._id))).toMatchObject({
+    source: "simplefin",
+    notes: "Survived round-trip",
+  });
+});
+
+test("local validation errors and active sync leases do not flip connection status to error", async () => {
+  const { t, asUser, connectionId: rawConnectionId, importArgs } = await fixture();
+  const connectionId = rawConnectionId!;
+  await asUser.action(api.simplefin.importAccounts, importArgs);
+  // 5-year range validation happens before provider try block.
+  await expect(
+    asUser.action(api.simplefin.importAccounts, {
+      ...importArgs,
+      fromDate: "2001-01-01",
+    }),
+  ).rejects.toThrow("five years");
+  expect((await t.run((ctx) => ctx.db.get(connectionId)))?.status).toBe(
+    "connected",
+  );
+  // Active syncing lease cannot be overwritten to error by note().
+  await t.run((ctx) =>
+    ctx.db.patch(connectionId, {
+      status: "syncing",
+      syncLease: Date.now() + 60_000,
+    }),
+  );
+  await t.mutation(internal.simplefinInternal.note, {
+    connectionId,
+    error: "Late failure",
+    attention: "wait",
+  });
+  expect((await t.run((ctx) => ctx.db.get(connectionId)))?.status).toBe(
+    "syncing",
+  );
+});
+
+test("partial import keeps omitted account coverage and connection.toDate unadvanced", async () => {
+  const { t, asUser, connectionId: rawConnectionId, remote } = await fixture();
+  const connectionId = rawConnectionId!;
+  remote.accounts.push({
+    ...checking,
+    id: "acct-savings",
+    name: "Savings 9876",
+    transactions: [],
+  });
+  await asUser.action(api.simplefin.importAccounts, {
+    fromDate: "2026-09-01",
+    accounts: [
+      { externalAccountId: "acct-checking", kind: "cash" },
+      { externalAccountId: "acct-savings", kind: "cash" },
+    ],
+  });
+  const oldTime = Date.parse("2026-09-01T12:00:00Z");
+  await t.run(async (ctx) => {
+    const accounts = await ctx.db.query("accounts").collect();
+    for (const account of accounts)
+      await ctx.db.patch(account._id, { lastSyncedAt: oldTime });
+    await ctx.db.patch(connectionId, { toDate: "2026-09-01" });
+  });
+  await asUser.action(api.simplefin.importAccounts, {
+    fromDate: "2026-09-10",
+    accounts: [{ externalAccountId: "acct-checking", kind: "cash" }],
+  });
+  const afterAccounts = await t.run((ctx) => ctx.db.query("accounts").collect());
+  const checkingAfter = afterAccounts.find(
+    (a) => a.simplefinAccountId === "acct-checking",
+  )!;
+  const savingsAfter = afterAccounts.find(
+    (a) => a.simplefinAccountId === "acct-savings",
+  )!;
+  expect(checkingAfter.lastSyncedAt).toBeGreaterThan(oldTime);
+  expect(savingsAfter.lastSyncedAt).toBe(oldTime);
+  expect((await t.run((ctx) => ctx.db.get(connectionId)))?.toDate).toBe(
+    "2026-09-01",
+  );
+});
+
+test("begin enforces the cumulative 25-account limit per connection", async () => {
+  const { t, userId, connectionId: rawConnectionId } = await fixture();
+  const connectionId = rawConnectionId!;
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 25; i++)
+      await ctx.db.insert("accounts", {
+        userId,
+        simplefinConnectionId: connectionId,
+        simplefinAccountId: `acct-${i}`,
+        name: `Account ${i}`,
+        institution: "Fixture Bank",
+        mask: String(1000 + i),
+        kind: "cash",
+        subtype: "checking",
+        balanceCents: 1000,
+        currency: "USD",
+        hidden: false,
+        excludeNetWorth: false,
+        closed: false,
+        manual: false,
+        updatedAt: Date.now(),
+      });
+  });
+  await expect(
+    t.mutation(internal.simplefinInternal.begin, {
+      userId,
+      reconnect: false,
+      expectedVersion: 0,
+      accounts: [
+        {
+          selection: { externalAccountId: "acct-25", kind: "cash" },
+          account: {
+            externalId: "acct-25",
+            name: "Account 25",
+            institution: "Fixture Bank",
+            mask: "1025",
+            kind: "cash",
+            subtype: "checking",
+            balanceCents: 1000,
+            currency: "USD",
+          },
+          fromDate: "2026-09-01",
+        },
+      ],
+    }),
+  ).rejects.toThrow("up to 25 mapped accounts");
 });

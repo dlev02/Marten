@@ -33,7 +33,12 @@ async function liveLease(
     .query("profiles")
     .withIndex("by_userId", (q) => q.eq("userId", item.userId))
     .unique();
-  if (!profile || profile.demo)
+  if (
+    !profile ||
+    profile.demo ||
+    profile.deletionRequestedAt ||
+    profile.clearingAt
+  )
     throw new ConvexError("Live investments require a personal workspace.");
   return item;
 }
@@ -265,36 +270,44 @@ export const commit = internalMutation({
         (row) => accountFor(row.providerAccountId) === accountId,
       );
       const free = new Set(kept);
+      const byProviderId = new Map<string, Doc<"investmentTransactions">[]>();
+      const byEventKey = new Map<string, Doc<"investmentTransactions">[]>();
+      for (const row of kept) {
+        const providerBucket = byProviderId.get(row.providerTransactionId);
+        if (providerBucket) providerBucket.push(row);
+        else byProviderId.set(row.providerTransactionId, [row]);
+        const key = investmentEventKey(row);
+        const keyBucket = byEventKey.get(key);
+        if (keyBucket) keyBucket.push(row);
+        else byEventKey.set(key, [row]);
+      }
+      for (const bucket of byProviderId.values()) bucket.reverse();
+      for (const bucket of byEventKey.values()) bucket.reverse();
       const claim = (
-        same: (
-          event: (typeof events)[number],
-          row: (typeof kept)[number],
-        ) => boolean,
+        buckets: Map<string, Doc<"investmentTransactions">[]>,
+        keyOf: (event: (typeof events)[number]) => string,
       ) => {
         for (const event of events) {
           if (reclaimed.has(event.providerTransactionId)) continue;
-          for (const row of free)
-            if (same(event, row)) {
-              reclaimed.set(event.providerTransactionId, row);
-              free.delete(row);
-              break;
-            }
+          const bucket = buckets.get(keyOf(event));
+          if (!bucket) continue;
+          while (bucket.length) {
+            const row = bucket.pop()!;
+            if (!free.has(row)) continue;
+            reclaimed.set(event.providerTransactionId, row);
+            free.delete(row);
+            break;
+          }
         }
       };
-      claim(
-        (event, row) =>
-          event.providerTransactionId === row.providerTransactionId,
-      );
-      claim(
-        (event, row) =>
-          investmentEventKey(event) === investmentEventKey(row),
-      );
+      claim(byProviderId, (event) => event.providerTransactionId);
+      claim(byEventKey, (event) => investmentEventKey(event));
     }
     // Cancellation references can cross a page or extend outside this fetched window.
     const canceled = new Set<string>();
     for (const row of [
       ...previousEvents.filter(
-        (row) => row.date < args.from || row.date > args.to,
+        (row) => !row.removed && (row.date < args.from || row.date > args.to),
       ),
       ...incoming.values(),
     ])
@@ -367,6 +380,19 @@ export const fail = internalMutation({
       !item ||
       item.status === "disconnected" ||
       item.syncVersion !== args.version
+    )
+      return null;
+    const user = await ctx.db.get(item.userId);
+    if (!user || user.isAnonymous) return null;
+    const profile = await ctx.db
+      .query("profiles")
+      .withIndex("by_userId", (q) => q.eq("userId", item.userId))
+      .unique();
+    if (
+      !profile ||
+      profile.demo ||
+      profile.deletionRequestedAt ||
+      profile.clearingAt
     )
       return null;
     const state = await ctx.db

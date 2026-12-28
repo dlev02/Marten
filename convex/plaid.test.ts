@@ -11,6 +11,7 @@ import {
   normalizeAccount,
   normalizeTransaction,
   defaultBankCategory,
+  plaidRequest,
   verifyWebhook,
   type BankTransaction,
   type PlaidAccount,
@@ -1456,10 +1457,12 @@ describe("webhook verification", () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
+  let webhookKeySeq = 0;
   async function signedWebhook(ageSeconds = 0, expired = false) {
     vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
     vi.stubEnv("PLAID_SECRET", "fictional-secret");
     vi.stubEnv("PLAID_ENV", "sandbox");
+    const kid = `sample-webhook-key-${++webhookKeySeq}`;
     const { privateKey, publicKey } = await generateKeyPair("ES256");
     const jwk = await exportJWK(publicKey);
     vi.stubGlobal(
@@ -1471,7 +1474,7 @@ describe("webhook verification", () => {
               key: {
                 ...jwk,
                 alg: "ES256",
-                kid: "sample-webhook-key",
+                kid,
                 expired_at: expired ? 1 : null,
               },
             }),
@@ -1488,7 +1491,7 @@ describe("webhook verification", () => {
       b.toString(16).padStart(2, "0"),
     ).join("");
     const jwt = await new SignJWT({ request_body_sha256: hash })
-      .setProtectedHeader({ alg: "ES256", kid: "sample-webhook-key" })
+      .setProtectedHeader({ alg: "ES256", kid })
       .setIssuedAt(Math.floor(Date.now() / 1000) - ageSeconds)
       .sign(privateKey);
     return { body, jwt };
@@ -1691,6 +1694,7 @@ describe("connecting an imported manual account", () => {
         },
       ],
     });
+    expect(prepared.accounts).toHaveLength(2);
     for (const account of prepared.accounts)
       expect(await t.run((ctx) => ctx.db.get(account._id))).toMatchObject({
         manual: true,
@@ -2087,4 +2091,127 @@ test("routine Plaid refresh reads only this Item and falls back for a disconnect
     accounts: [...accounts, { ...accounts[0], accountId: "other-0-0" }],
   });
   expect((await t.run((ctx) => ctx.db.get(disconnected)))?.itemId).toBe(itemId);
+});
+
+test("rejects cross-account plaidTransactionId collision instead of inserting a duplicate", async () => {
+  const { t, userId, sync } = await fixture();
+  await t.mutation(internal.plaidInternal.updateAccounts, {
+    ...sync,
+    accounts: [
+      {
+        accountId: "sample-account",
+        name: "Sample checking",
+        mask: "0000",
+        kind: "cash",
+        subtype: "checking",
+        balanceCents: 500000,
+        currency: "USD",
+      },
+      {
+        accountId: "sample-savings",
+        name: "Sample savings",
+        mask: "1111",
+        kind: "cash",
+        subtype: "savings",
+        balanceCents: 100000,
+        currency: "USD",
+      },
+    ],
+  });
+  await t.mutation(internal.plaidInternal.ingestTransactions, {
+    ...sync,
+    transactions: [{ ...incoming, transactionId: "shared-id", pending: false }],
+  });
+  await expect(
+    t.mutation(internal.plaidInternal.ingestTransactions, {
+      ...sync,
+      transactions: [
+        {
+          ...incoming,
+          accountId: "sample-savings",
+          transactionId: "shared-id",
+          pending: false,
+        },
+      ],
+    }),
+  ).rejects.toThrow("another account");
+  const rows = await t.run((ctx) =>
+    ctx.db
+      .query("transactions")
+      .withIndex("by_userId_and_plaidTransactionId", (q) =>
+        q.eq("userId", userId).eq("plaidTransactionId", "shared-id"),
+      )
+      .collect(),
+  );
+  expect(rows).toHaveLength(1);
+});
+
+test("plaidRequest forbids redirects and wraps non-JSON responses in PlaidFailure", async () => {
+  vi.stubEnv("PLAID_CLIENT_ID", "fictional-client");
+  vi.stubEnv("PLAID_SECRET", "fictional-secret");
+  vi.stubEnv("PLAID_ENV", "sandbox");
+  const fetchMock = vi.fn(
+    async (_url: string, init?: RequestInit) => {
+      expect(init?.redirect).toBe("error");
+      return new Response("<html>bad gateway</html>", { status: 502 });
+    },
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(plaidRequest("/item/get", {})).rejects.toThrow(
+    "Bank sync could not finish",
+  );
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+test("defaultCategory ignores disabled and wrong-kind categories on Plaid ingest", async () => {
+  const { t, userId, sync } = await fixture();
+  const { disabledId, transferGroupId } = await t.run(async (ctx) => {
+    const expenseGroup = await ctx.db.insert("groups", {
+      userId,
+      name: "Expenses",
+      kind: "expense",
+      order: 0,
+    });
+    const transferGroupId = await ctx.db.insert("groups", {
+      userId,
+      name: "Transfers",
+      kind: "transfer",
+      order: 1,
+    });
+    const disabledId = await ctx.db.insert("categories", {
+      userId,
+      groupId: expenseGroup,
+      name: "Groceries",
+      emoji: "•",
+      order: 0,
+      enabled: false,
+    });
+    await ctx.db.insert("categories", {
+      userId,
+      groupId: transferGroupId,
+      name: "groceries",
+      emoji: "•",
+      order: 1,
+      enabled: true,
+    });
+    return { disabledId, transferGroupId };
+  });
+  await t.mutation(internal.plaidInternal.ingestTransactions, {
+    ...sync,
+    transactions: [
+      {
+        ...incoming,
+        transactionId: "grocery-tx",
+        category: "FOOD_AND_DRINK_GROCERIES",
+        pending: false,
+      },
+    ],
+  });
+  const tx = (
+    await t.run((ctx) => ctx.db.query("transactions").collect())
+  )[0];
+  const assigned = await t.run((ctx) => ctx.db.get(tx.categoryId));
+  expect(tx.categoryId).not.toBe(disabledId);
+  expect(assigned?.groupId).not.toBe(transferGroupId);
+  expect(assigned?.enabled).toBe(true);
 });

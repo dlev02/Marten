@@ -235,7 +235,6 @@ export const exchangePublicToken = userAction({
       const result: {
         itemId: Id<"plaidItems">;
         duplicate: boolean;
-        sameItem: boolean;
       } = await ctx.runMutation(internal.plaidInternal.saveItem, {
         userId: ctx.userId,
         plaidItemId: item.item_id,
