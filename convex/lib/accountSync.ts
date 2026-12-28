@@ -280,7 +280,7 @@ export type CategoryCache = {
 };
 
 const MAX_CATEGORIES = 500;
-const MAX_GROUPS = 100;
+const MAX_GROUPS = 200;
 
 export function splitDriftMessage(previousCents: number, nextCents: number) {
   return `The bank changed the amount from ${(previousCents / 100).toFixed(2)} to ${(nextCents / 100).toFixed(2)} USD. Your original split allocations are saved for review. Reports use the posted total until the split is reconciled.`;
