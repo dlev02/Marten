@@ -48,7 +48,13 @@ export function createNotesDraft(
   function flush(): Promise<boolean> {
     clearTimer();
     if (pending) return pending;
-    if (value === savedValue) return Promise.resolve(true);
+    if (value === savedValue) {
+      if (error !== null) {
+        error = null;
+        publish();
+      }
+      return Promise.resolve(true);
+    }
     error = null;
     pending = Promise.resolve().then(async () => {
       try {
@@ -99,6 +105,5 @@ export function createNotesDraft(
       publish();
     },
     flush,
-    clearTimer,
   };
 }

@@ -4,6 +4,7 @@ import { useMutation } from "../../lib/convex";
 import type { FunctionArgs } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
+import { normalize } from "../../../convex/lib/finance";
 import { merchantOptions, useData } from "../../lib/data";
 import { CategoryPicker } from "../../components/folio/CategoryPicker";
 import {
@@ -34,6 +35,7 @@ export function BulkTransactions({
     saveMerchant = useMutation(api.settings.saveMerchant);
   const [merchant, setMerchant] = useState(""),
     [newMerchant, setNewMerchant] = useState(""),
+    [creatingMerchant, setCreatingMerchant] = useState(false),
     [category, setCategory] = useState("");
   const [date, setDate] = useState(""),
     [visibility, setVisibility] = useState(""),
@@ -89,15 +91,14 @@ export function BulkTransactions({
               else if (newMerchant.trim()) {
                 const trimmed = newMerchant.trim();
                 const existing = data.merchants.find(
-                  (m) =>
-                    m.name.trim().toLocaleLowerCase() ===
-                    trimmed.toLocaleLowerCase(),
+                  (m) => normalize(m.name) === normalize(trimmed),
                 );
                 const createdId =
                   existing?._id ??
                   (await saveMerchant({ name: trimmed, color: "#64748b" }));
                 setMerchant(createdId);
                 setNewMerchant("");
+                setCreatingMerchant(false);
                 patch.merchantId = createdId;
               }
               if (category) {
@@ -145,13 +146,15 @@ export function BulkTransactions({
                 onChange={(value) => {
                   if (value === "__draft__") return;
                   setNewMerchant("");
+                  setCreatingMerchant(false);
                   setMerchant(value);
                 }}
                 createLabel="Create merchant"
                 onCreate={(search) => {
-                  if (!search) return;
+                  const trimmed = search.trim();
                   setMerchant("");
-                  setNewMerchant(search);
+                  setNewMerchant(trimmed);
+                  setCreatingMerchant(!trimmed);
                 }}
                 options={[
                   { value: "", label: "No change" },
@@ -161,6 +164,17 @@ export function BulkTransactions({
                   ...merchantOptions(data),
                 ]}
               />
+              {creatingMerchant && (
+                <input
+                  aria-label="New merchant name"
+                  maxLength={120}
+                  autoFocus
+                  value={newMerchant}
+                  onChange={(event) => setNewMerchant(event.target.value)}
+                  placeholder="Enter a new merchant"
+                  required
+                />
+              )}
             </Field>
             <Field
               label="Category"

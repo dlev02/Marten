@@ -5,7 +5,7 @@ import { api } from "../../../convex/_generated/api";
 import { Button, Modal, useToast } from "../../components/folio/ui";
 
 /** A job is shown while it reports progress; a silent one is treated as abandoned. */
-const staleAfter = 15 * 60_000;
+export const staleAfter = 15 * 60_000;
 
 /**
  * Follows a spreadsheet import that runs on the server. Shows a small progress
@@ -35,20 +35,37 @@ export function ImportJobStatus() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId, status, acknowledged]);
   const [dismissed, dismiss] = useState("");
-  const [expired, expire] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const jobUpdatedAt = job?.updatedAt;
+  const isActive = status === "queued" || status === "running";
+  const needsUndoExpiry =
+    !!job?.inserted &&
+    !!job.undoState &&
+    job.undoState !== "done" &&
+    job.undoState !== "running" &&
+    (status === "done" || status === "failed") &&
+    dismissed !== jobId;
+  const staleAt =
+    jobUpdatedAt !== undefined ? jobUpdatedAt + staleAfter : undefined;
+  const isStale = staleAt !== undefined && now >= staleAt;
   useEffect(() => {
-    if (!jobId || status === "running" || status === "queued") return;
-    const timer = setTimeout(() => expire(jobId), 15 * 60_000);
+    if (!jobId || staleAt === undefined) return;
+    if (!isActive && !needsUndoExpiry) return;
+    const remaining = staleAt - Date.now();
+    if (remaining <= 0) {
+      if (now < staleAt) setNow(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => setNow(Date.now()), remaining);
     return () => clearTimeout(timer);
-  }, [jobId, status]);
+  }, [jobId, staleAt, isActive, needsUndoExpiry, now]);
   if (
     job?.inserted &&
     job.undoState &&
     job.undoState !== "done" &&
     (status === "done" || status === "failed") &&
     dismissed !== jobId &&
-    (job.undoState === "running" ||
-      (expired !== jobId && Date.now() - job.updatedAt < staleAfter))
+    (job.undoState === "running" || !isStale)
   )
     return (
       <div className="import-job-status">
@@ -61,12 +78,7 @@ export function ImportJobStatus() {
         </div>
       </div>
     );
-  if (
-    !job ||
-    (job.status !== "queued" && job.status !== "running") ||
-    Date.now() - job.updatedAt > staleAfter
-  )
-    return null;
+  if (!job || !isActive || isStale) return null;
   const percent = Math.min(100, (job.processed / Math.max(1, job.total)) * 100);
   return (
     <div className="import-job-status" role="status" aria-live="polite">

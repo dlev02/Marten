@@ -91,7 +91,7 @@ export function TagPicker({
                 aria-label="Tag name"
                 autoFocus
                 required
-                maxLength={200}
+                maxLength={120}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
               />

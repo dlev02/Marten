@@ -18,17 +18,30 @@ import {
 } from "../../components/folio/ui";
 import "./import.css";
 
+const PAGE_SIZE = 30;
+const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
+
+// Shared with TransactionDrawer within the module boundary.
+// eslint-disable-next-line react-refresh/only-export-components
+export async function prepareReceiptUpload(file: File) {
+  if (file.size > MAX_RECEIPT_BYTES)
+    throw new Error("Choose a receipt up to 5 MB.");
+  return {
+    name: file.name,
+    contentType: file.type,
+    bytes: await file.arrayBuffer(),
+  };
+}
+
 /**
  * Attaches a receipt to a transaction that already exists: choose the file,
  * find the purchase, and save. The transaction drawer is the place to manage
  * receipts afterwards, so the caller opens it once the upload finishes.
  */
 export function AttachReceipt({
-  open,
   onClose,
   onAttached,
 }: {
-  open: boolean;
   onClose: () => void;
   onAttached: (transactionId: Id<"transactions">) => void;
 }) {
@@ -40,9 +53,13 @@ export function AttachReceipt({
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
   const [selected, setSelected] = useState<Id<"transactions"> | null>(null);
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const { busy, run } = useTask();
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(search.trim()), 200);
+    const timer = setTimeout(() => {
+      setDebounced(search.trim());
+      setLimit(PAGE_SIZE);
+    }, 200);
     return () => clearTimeout(timer);
   }, [search]);
   const result = useTransactions({ search: debounced || undefined });
@@ -51,25 +68,38 @@ export function AttachReceipt({
       // Search results arrive by relevance; newest-first is easier to scan.
       result.results
         .filter((tx) => !tx.hidden && !tx.removedFromBank)
-        .sort((a, b) => b.date.localeCompare(a.date))
-        .slice(0, 30),
+        .sort((a, b) => b.date.localeCompare(a.date)),
     [result.results],
   );
+  const visibleCandidates = useMemo(
+    () => candidates.slice(0, limit),
+    [candidates, limit],
+  );
+  const hasMoreLocal = limit < candidates.length;
+  const canLoadMore =
+    hasMoreLocal ||
+    result.status === "CanLoadMore" ||
+    result.status === "LoadingMore";
+  useEffect(() => {
+    if (selected && !visibleCandidates.some((tx) => tx._id === selected))
+      setSelected(null);
+  }, [visibleCandidates, selected]);
   function choose(next?: File) {
     if (!next) return;
     setFile(next);
   }
   async function save() {
-    if (!file || !selected) return;
+    if (
+      !file ||
+      !selected ||
+      !visibleCandidates.some((tx) => tx._id === selected)
+    )
+      return;
     const id = selected;
     const done = await run(async () => {
-      if (file.size > 5 * 1024 * 1024)
-        throw new Error("Choose a receipt up to 5 MB.");
       await upload({
         transactionId: id,
-        name: file.name,
-        contentType: file.type,
-        bytes: await file.arrayBuffer(),
+        ...(await prepareReceiptUpload(file)),
       });
     }, "Receipt attached");
     if (done) {
@@ -84,7 +114,8 @@ export function AttachReceipt({
   }
   return (
     <Modal
-      open={open}
+      open
+      busy={busy}
       onClose={busy ? () => {} : onClose}
       title="Attach a receipt"
       description="Pick the file, then the transaction it belongs to."
@@ -122,7 +153,7 @@ export function AttachReceipt({
           role="listbox"
           aria-label="Matching transactions"
         >
-          {candidates.map((tx) => (
+          {visibleCandidates.map((tx) => (
             <button
               key={tx._id}
               type="button"
@@ -149,12 +180,29 @@ export function AttachReceipt({
               </span>
             </button>
           ))}
-          {!candidates.length && (
+          {!visibleCandidates.length && (
             <p className="import-hint">
-              {result.status === "LoadingFirstPage"
+              {result.status === "LoadingFirstPage" ||
+              result.status === "LoadingMore"
                 ? "Loading transactions…"
-                : "No transactions match. Try a different search."}
+                : result.status === "CanLoadMore"
+                  ? "No visible transactions in this batch."
+                  : "No transactions match. Try a different search."}
             </p>
+          )}
+          {canLoadMore && (
+            <Button
+              tone="quiet"
+              disabled={busy || result.status === "LoadingMore"}
+              onClick={() => {
+                setLimit((current) => current + PAGE_SIZE);
+                if (!hasMoreLocal) result.loadMore(100);
+              }}
+            >
+              {result.status === "LoadingMore"
+                ? "Loading more…"
+                : "Load more transactions"}
+            </Button>
           )}
         </div>
         <div className="modal-actions">

@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
+import { normalize } from "../../../convex/lib/finance";
 import { merchantOptions, useData } from "../../lib/data";
 import { message, parseMoney } from "../../lib/format";
 import { useDirty } from "../../lib/useDirty";
@@ -56,6 +57,7 @@ import {
   useToast,
 } from "../../components/folio/ui";
 import { TagPicker } from "./TagPicker";
+import { prepareReceiptUpload } from "./AttachReceipt";
 import { MerchantEditor } from "../settings/Organization";
 import { useNotesDraft } from "./useNotesDraft";
 import { RecurringEditor, type RecurringDraft } from "../Recurring";
@@ -75,7 +77,6 @@ export function TransactionDrawer({
   previous?: () => void;
   next?: () => void;
 }) {
-  useAmountsHidden();
   const detail = useQuery(api.transactions.detail, id ? { id } : "skip");
   const flushRef = useRef<(() => Promise<boolean>) | null>(null);
   const leavingRef = useRef(false);
@@ -157,6 +158,10 @@ function TransactionFields({
     [saveError, setSaveError] = useState<string | null>(null),
     [splitOpen, setSplitOpen] = useState(false),
     [confirmDelete, setConfirmDelete] = useState(false),
+    [attachmentToDelete, setAttachmentToDelete] = useState<{
+      _id: Id<"attachments">;
+      name: string;
+    } | null>(null),
     [newMerchant, setNewMerchant] = useState(false),
     [merchantName, setMerchantName] = useState(""),
     [editingMerchant, setEditingMerchant] = useState(false);
@@ -196,7 +201,16 @@ function TransactionFields({
   }
   const merchant = data.merchants.find((m) => m._id === tx.merchantId),
     account = data.accounts.find((a) => a._id === tx.accountId);
+  const bankManaged =
+    tx.source === "plaid" ||
+    tx.source === "simplefin" ||
+    tx.source === "lunchflow";
   const canEdit = !tx.pending || !!data.profile?.allowPending;
+  const categoryKind =
+    data.groups.find(
+      (g) =>
+        g._id === data.categories.find((c) => c._id === tx.categoryId)?.groupId,
+    )?.kind ?? (tx.amountCents < 0 ? "income" : "expense");
   const persistNotes = useCallback(
     async (notes: string) => {
       if (!canEdit)
@@ -215,12 +229,10 @@ function TransactionFields({
         Doc<"transactions">,
         | "merchantId"
         | "categoryId"
-        | "notes"
         | "tagIds"
         | "reviewed"
         | "hidden"
         | "date"
-        | "amountCents"
         | "splits"
       >
     >,
@@ -242,17 +254,22 @@ function TransactionFields({
       setSaving((n) => n - 1);
     }
   }
+  async function attachMerchantByName(rawName: string, errorMessage: string) {
+    const trimmed = rawName.trim();
+    const existing = data.merchants.find(
+      (m) => normalize(m.name) === normalize(trimmed),
+    );
+    const id =
+      existing?._id ?? (await saveMerchant({ name: trimmed, color: "#648981" }));
+    if (!(await patch({ merchantId: id }))) throw new Error(errorMessage);
+  }
   async function fileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file || !canEdit) return;
     await run(async () => {
-      if (file.size > 5 * 1024 * 1024)
-        throw new Error("Choose a receipt up to 5 MB.");
       await upload({
         transactionId: tx._id,
-        name: file.name,
-        contentType: file.type,
-        bytes: await file.arrayBuffer(),
+        ...(await prepareReceiptUpload(file)),
       });
     }, "Receipt attached");
     event.target.value = "";
@@ -299,19 +316,17 @@ function TransactionFields({
                   {tx.hidden ? "Unhide transaction" : "Hide transaction"}
                 </button>
               </DropdownMenu.Item>
-              {tx.source !== "plaid" &&
-                tx.source !== "simplefin" &&
-                tx.source !== "lunchflow" && (
-                  <DropdownMenu.Item
-                    asChild
-                    onSelect={() => setConfirmDelete(true)}
-                  >
-                    <button type="button" className="transaction-delete-action">
-                      <Trash2 size={16} />
-                      Delete transaction
-                    </button>
-                  </DropdownMenu.Item>
-                )}
+              {!bankManaged && (
+                <DropdownMenu.Item
+                  asChild
+                  onSelect={() => setConfirmDelete(true)}
+                >
+                  <button type="button" className="transaction-delete-action">
+                    <Trash2 size={16} />
+                    Delete transaction
+                  </button>
+                </DropdownMenu.Item>
+              )}
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
@@ -366,20 +381,14 @@ function TransactionFields({
           onCreate={(search) => {
             if (!canEdit) return;
             if (search) {
-              void run(async () => {
-                const existing = data.merchants.find(
-                  (m) =>
-                    m.name.trim().toLocaleLowerCase() ===
-                    search.toLocaleLowerCase(),
-                );
-                const id =
-                  existing?._id ??
-                  (await saveMerchant({ name: search, color: "#648981" }));
-                if (!(await patch({ merchantId: id })))
-                  throw new Error(
+              void run(
+                () =>
+                  attachMerchantByName(
+                    search,
                     "Merchant created, but the transaction could not be updated.",
-                  );
-              }, "Merchant updated");
+                  ),
+                "Merchant updated",
+              );
               return;
             }
             setMerchantName("");
@@ -436,12 +445,7 @@ function TransactionFields({
             id={`date-${tx._id}`}
             label="Transaction date"
             value={tx.date}
-            disabled={
-              tx.source === "plaid" ||
-              tx.source === "simplefin" ||
-              tx.source === "lunchflow" ||
-              !canEdit
-            }
+            disabled={bankManaged || !canEdit}
             required
             onChange={(value) => void patch({ date: value })}
           />
@@ -462,13 +466,7 @@ function TransactionFields({
             label="Transaction category"
             disabled={!canEdit}
             value={tx.categoryId}
-            kind={
-              data.groups.find(
-                (g) =>
-                  g._id ===
-                  data.categories.find((c) => c._id === tx.categoryId)?.groupId,
-              )?.kind ?? (tx.amountCents < 0 ? "income" : "expense")
-            }
+            kind={categoryKind}
             onChange={(id) =>
               void patch({ categoryId: id as Id<"categories">, splits: [] })
             }
@@ -565,10 +563,7 @@ function TransactionFields({
                   label={`Delete ${a.name}`}
                   disabled={!canEdit || busy}
                   onClick={() =>
-                    void run(
-                      () => deleteAttachment({ id: a._id }),
-                      "Attachment deleted",
-                    )
+                    setAttachmentToDelete({ _id: a._id, name: a.name })
                   }
                 >
                   <Trash2 size={15} />
@@ -675,7 +670,6 @@ function TransactionFields({
                     <div>
                       {a.message}
                       <small>
-                        {/* Who made a change sits with when, not in the sentence. */}
                         {a.actor && `${a.actor} · `}
                         {new Date(a._creationTime).toLocaleString("en-US", {
                           month: "short",
@@ -692,9 +686,7 @@ function TransactionFields({
                 <li>
                   <span />
                   <div>
-                    {tx.source === "plaid" ||
-                    tx.source === "simplefin" ||
-                    tx.source === "lunchflow"
+                    {bankManaged
                       ? "Transaction imported"
                       : "Transaction added"}
                     <small>
@@ -745,6 +737,7 @@ function TransactionFields({
           key={tx._id}
           onClose={() => setSplitOpen(false)}
           tx={tx}
+          kind={categoryKind}
           save={(splits) => patch({ splits })}
         />
       )}
@@ -756,27 +749,52 @@ function TransactionFields({
       )}
       <Modal
         open={confirmDelete}
+        busy={busy}
         onClose={() => setConfirmDelete(false)}
         title="Delete transaction?"
         description="This removes the transaction and its attachments. This cannot be undone."
       >
         <div className="modal-actions">
-          <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
+          <Button disabled={busy} onClick={() => setConfirmDelete(false)}>
+            Cancel
+          </Button>
           <Button
             tone="danger"
             disabled={busy}
             onClick={() =>
               void run(async () => {
-                if (!(await notes.flush()))
-                  throw new Error(
-                    "Your note could not be saved. Try again before deleting.",
-                  );
                 await remove({ id: tx._id });
                 onClose();
               }, "Transaction deleted")
             }
           >
             Delete transaction
+          </Button>
+        </div>
+      </Modal>
+      <Modal
+        open={!!attachmentToDelete}
+        busy={busy}
+        onClose={() => setAttachmentToDelete(null)}
+        title="Delete receipt?"
+        description={`This permanently deletes ${attachmentToDelete?.name ?? "this receipt"} and its stored file. This cannot be undone.`}
+      >
+        <div className="modal-actions">
+          <Button disabled={busy} onClick={() => setAttachmentToDelete(null)}>
+            Cancel
+          </Button>
+          <Button
+            tone="danger"
+            disabled={busy}
+            onClick={() => {
+              if (!attachmentToDelete) return;
+              void run(async () => {
+                await deleteAttachment({ id: attachmentToDelete._id });
+                setAttachmentToDelete(null);
+              }, "Attachment deleted");
+            }}
+          >
+            Delete receipt
           </Button>
         </div>
       </Modal>
@@ -803,19 +821,10 @@ function TransactionFields({
             e.stopPropagation();
             if (!canEdit || !merchantName.trim()) return;
             void run(async () => {
-              const trimmed = merchantName.trim();
-              const existing = data.merchants.find(
-                (m) =>
-                  m.name.trim().toLocaleLowerCase() ===
-                  trimmed.toLocaleLowerCase(),
+              await attachMerchantByName(
+                merchantName,
+                "Merchant created, but the transaction could not be updated.",
               );
-              const id =
-                existing?._id ??
-                (await saveMerchant({ name: trimmed, color: "#648981" }));
-              if (!(await patch({ merchantId: id })))
-                throw new Error(
-                  "Merchant created, but the transaction could not be updated.",
-                );
               setNewMerchant(false);
               setMerchantName("");
             }, "Merchant created");
@@ -824,6 +833,7 @@ function TransactionFields({
           <label>
             Merchant name
             <input
+              maxLength={120}
               value={merchantName}
               onChange={(e) => setMerchantName(e.target.value)}
               placeholder="e.g. Neighborhood Market"
@@ -858,15 +868,16 @@ function TransactionFields({
 function SplitTransaction({
   onClose,
   tx,
+  kind,
   save,
 }: {
   onClose: () => void;
   tx: Doc<"transactions">;
+  kind: "expense" | "income" | "transfer";
   save: (splits: Doc<"transactions">["splits"]) => Promise<boolean>;
 }) {
   useAmountsHidden();
-  const data = useData(),
-    [rows, setRows] = useState<
+  const [rows, setRows] = useState<
       { categoryId: string; amount: string; note: string }[]
     >(() => {
       const initial = tx.splitDraft?.length ? tx.splitDraft : tx.splits;
@@ -896,11 +907,6 @@ function SplitTransaction({
     }, 0),
     remaining = tx.amountCents - total;
   const dirty = useDirty(rows, true, tx._id);
-  const txKind =
-    data.groups.find(
-      (g) =>
-        g._id === data.categories.find((c) => c._id === tx.categoryId)?.groupId,
-    )?.kind ?? (tx.amountCents < 0 ? "income" : "expense");
   function change(index: number, patch: Partial<(typeof rows)[number]>) {
     setRows((s) => s.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   }
@@ -926,7 +932,7 @@ function SplitTransaction({
               <CategoryPicker
                 label={`Split ${index + 1} category`}
                 value={row.categoryId}
-                kind={txKind}
+                kind={kind}
                 onChange={(id) => change(index, { categoryId: id })}
               />
               <input
