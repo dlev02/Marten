@@ -38,6 +38,7 @@ import {
   useTask,
 } from "../../components/folio/ui";
 import { BankHistoryChoice } from "./BankHistoryChoice";
+import { providerDestination } from "./connectionIssues";
 import "./simplefin.css";
 
 type Status = FunctionReturnType<typeof api.simplefin.status>;
@@ -46,7 +47,7 @@ type Result = FunctionReturnType<typeof api.simplefin.importAccounts>;
 type Kind = Preview["accounts"][number]["kind"];
 type Choice = { selected: boolean; target: string; kind: Kind };
 
-const BRIDGE_URL = "https://beta-bridge.simplefin.org/";
+const MAX_BRIDGE_ACCOUNTS = 25;
 function connectionProviderLabel(provider: string) {
   const labels: Record<string, string> = {
     mx: "MX",
@@ -74,7 +75,6 @@ function statusLabel(status: NonNullable<Status["connection"]>["status"]) {
   }[status];
 }
 function ProviderErrors({ errors }: { errors: string[] }) {
-  useAmountsHidden();
   if (!errors.length) return null;
   return (
     <div className="account-notice simplefin-provider-errors" role="status">
@@ -99,10 +99,7 @@ export function SimpleFinConnect({
 }) {
   const name = providerName(provider);
   const lunchflow = provider === "lunchflow";
-  const providerUrl = lunchflow
-    ? "https://lunchflow.app/destinations"
-    : BRIDGE_URL;
-  useAmountsHidden();
+  const providerUrl = providerDestination(provider);
   const status = useQuery(api.simplefin.status, { provider });
   const connect = useAction(api.simplefin.connect);
   const [token, setToken] = useState("");
@@ -127,9 +124,8 @@ export function SimpleFinConnect({
   return (
     <Modal
       open
-      onClose={() => {
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
       title={`${replacing ? "Reconnect" : "Connect"} ${name}`}
     >
       <form
@@ -241,7 +237,6 @@ export function SimpleFinConnect({
     </Modal>
   );
 }
-/** Step two: choose which linked accounts to import and how to map them. */
 export function SimpleFinImport({
   provider = "simplefin",
   initial,
@@ -301,14 +296,66 @@ export function SimpleFinImport({
       setBusy(false);
     }
   }
+  const connectionId = status?.connection?._id;
+  const mapped = new Set<string>(
+    data.accounts
+      .filter(
+        (row) => connectionId && row.simplefinConnectionId === connectionId,
+      )
+      .map((row) => row._id),
+  );
+  const remaining = Math.max(0, MAX_BRIDGE_ACCOUNTS - mapped.size);
+  const incomingIds = new Set(loaded?.accounts.map((row) => row.externalId));
+  const destinations = new Map(
+    loaded?.accounts.map((account) => [
+      account.externalId,
+      data.accounts.filter(
+        (row) =>
+          !row.closed &&
+          !row.mergeState &&
+          row.kind === choices[account.externalId].kind &&
+          row.currency === "USD" &&
+          (!row.itemId ||
+            data.institutions.find((item) => item._id === row.itemId)
+              ?.status === "disconnected") &&
+          (!row.simplefinConnectionId ||
+            mapped.has(row._id) ||
+            data.bridgeConnections.some(
+              (conn) =>
+                conn._id === row.simplefinConnectionId &&
+                conn.status === "disconnected",
+            )) &&
+          (!row.simplefinAccountId ||
+            row.simplefinAccountId === account.externalId ||
+            !incomingIds.has(row.simplefinAccountId)),
+      ),
+    ]),
+  );
+  function validTarget(account: Preview["accounts"][number]) {
+    const { target } = choices[account.externalId];
+    return (
+      target === "new" ||
+      destinations.get(account.externalId)?.some((row) => row._id === target)
+    );
+  }
   const selected =
     loaded?.accounts.filter(
       (account) => choices[account.externalId]?.selected,
     ) ?? [];
+  // Refreshes and rotated IDs mapped back to this connection use no new slots.
+  const additions = selected.filter(
+    (account) =>
+      !account.alreadyImported &&
+      !mapped.has(choices[account.externalId].target),
+  ).length;
   const ready =
+    !!connectionId &&
     selected.length > 0 &&
-    selected.length <= 25 &&
-    selected.every((account) => !account.unsupportedReason) &&
+    selected.length <= MAX_BRIDGE_ACCOUNTS &&
+    additions <= remaining &&
+    selected.every(
+      (account) => !account.unsupportedReason && validTarget(account),
+    ) &&
     reviewed &&
     !!fromDate &&
     fromDate <= localDate();
@@ -350,9 +397,8 @@ export function SimpleFinImport({
   return (
     <Modal
       open
-      onClose={() => {
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
       title={`Import from ${name}`}
       wide={!!loaded && !result}
     >
@@ -439,25 +485,8 @@ export function SimpleFinImport({
                 <div className="simplefin-account-list">
                   {loaded.accounts.map((account) => {
                     const choice = choices[account.externalId];
-                    const incomingIds = new Set(
-                      loaded.accounts.map((row) => row.externalId),
-                    );
-                    const eligible = data.accounts.filter(
-                      (row) =>
-                        !row.closed &&
-                        !row.mergeState &&
-                        row.kind === choice.kind &&
-                        row.currency === "USD" &&
-                        (!row.itemId ||
-                          data.institutions.find(
-                            (item) => item._id === row.itemId,
-                          )?.status === "disconnected") &&
-                        (!row.simplefinAccountId ||
-                          (row.simplefinConnectionId ===
-                            status.connection?._id &&
-                            (row.simplefinAccountId === account.externalId ||
-                              !incomingIds.has(row.simplefinAccountId)))),
-                    );
+                    const eligible = destinations.get(account.externalId) ?? [];
+                    const unavailable = !validTarget(account);
                     const debt =
                       choice.kind === "credit" || choice.kind === "loan";
                     const balance =
@@ -487,7 +516,8 @@ export function SimpleFinImport({
                               {account.name}
                               {account.alreadyImported
                                 ? " · imported"
-                                : account.suggestedAccountId &&
+                                : !unavailable &&
+                                    account.suggestedAccountId &&
                                     choice.target === account.suggestedAccountId
                                   ? " · matched existing"
                                   : ""}
@@ -537,11 +567,18 @@ export function SimpleFinImport({
                             </Field>
                             <Field
                               label="Marten account"
-                              hint="Choose an existing account when switching providers; a new account adds another balance to net worth."
+                              hint={
+                                unavailable
+                                  ? account.alreadyImported
+                                    ? "This mapped account is unavailable. Reopen it or finish merging before importing."
+                                    : "This match is unavailable. Choose another account."
+                                  : "Choose an existing account when switching providers; a new account adds another balance to net worth."
+                              }
                             >
                               <Picker
                                 label={`Marten account for ${account.name}`}
-                                value={choice.target}
+                                value={unavailable ? "" : choice.target}
+                                placeholder="Choose an available account"
                                 disabled={busy || account.alreadyImported}
                                 onChange={(target) =>
                                   update(account.externalId, { target })
@@ -566,6 +603,13 @@ export function SimpleFinImport({
                       </section>
                     );
                   })}
+                </div>
+                <div className="account-notice" role="status">
+                  {remaining} of {MAX_BRIDGE_ACCOUNTS} slots available on this
+                  connection.{" "}
+                  {additions > remaining
+                    ? "Select fewer new accounts or stop syncing an unused account first."
+                    : `This import uses ${additions} new ${additions === 1 ? "slot" : "slots"}.`}
                 </div>
                 <BankHistoryChoice
                   value={fromDate}
@@ -616,7 +660,6 @@ export function SimpleFinImport({
     </Modal>
   );
 }
-/** Connect → review flow used from Add account and from Bank connections. */
 export function SimpleFinFlow({
   provider = "simplefin",
   onClose,
@@ -626,7 +669,6 @@ export function SimpleFinFlow({
   onClose: () => void;
   onImported?: () => void;
 }) {
-  useAmountsHidden();
   const status = useQuery(api.simplefin.status, { provider });
   // The step is decided once from the first status result, so the reactive
   // status update during a claim cannot skip ahead before the preview arrives.
@@ -661,7 +703,6 @@ export function SimpleFinFlow({
     />
   );
 }
-/** Bank connections card. Mirrors the Plaid institution cards. */
 export function SimpleFinConnection({
   provider = "simplefin",
 }: {
@@ -669,10 +710,7 @@ export function SimpleFinConnection({
 }) {
   const name = providerName(provider);
   const lunchflow = provider === "lunchflow";
-  const providerUrl = lunchflow
-    ? "https://lunchflow.app/destinations"
-    : BRIDGE_URL;
-  useAmountsHidden();
+  const providerUrl = providerDestination(provider);
   const status = useQuery(api.simplefin.status, { provider });
   const sync = useAction(api.simplefin.sync);
   const disconnect = useMutation(api.simplefin.disconnect);
@@ -840,11 +878,7 @@ export function SimpleFinConnection({
         </Panel>
       )}
       {open === "flow" && (
-        <SimpleFinFlow
-          provider={provider}
-          onClose={() => setOpen(null)}
-          onImported={() => setOpen(null)}
-        />
+        <SimpleFinFlow provider={provider} onClose={() => setOpen(null)} />
       )}
       {open === "connect" && (
         <SimpleFinConnect

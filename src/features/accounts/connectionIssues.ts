@@ -22,8 +22,13 @@ export type ConnectionIssue = {
   accountIds: Id<"accounts">[];
 };
 
-function formatStoppedDate(syncedAt?: number) {
-  if (!syncedAt) return "Updates paused.";
+export function providerDestination(provider: BankProvider) {
+  return provider === "lunchflow"
+    ? "https://lunchflow.app/destinations"
+    : "https://beta-bridge.simplefin.org/";
+}
+
+function formatStoppedDate(syncedAt: number) {
   const label = new Date(syncedAt).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
@@ -79,11 +84,6 @@ export function getConnectionIssues(data: Metadata): ConnectionIssue[] {
     const linkedAccounts = data.accounts.filter(
       (a) => a.simplefinConnectionId === conn._id,
     );
-    const providerUrl =
-      provider === "lunchflow"
-        ? "https://lunchflow.app/destinations"
-        : "https://beta-bridge.simplefin.org/";
-
     if (conn.status === "error") {
       const attention: AttentionKind = conn.attention ?? "reconnect";
       const title =
@@ -116,7 +116,7 @@ export function getConnectionIssues(data: Metadata): ConnectionIssue[] {
         attention: "wait",
         institutionName: name,
         institutionsHash: `#connection-${provider}`,
-        externalUrl: providerUrl,
+        externalUrl: providerDestination(provider),
         externalLabel: `Open ${name}`,
         accountIds: linkedAccounts.map((a) => a._id),
       });

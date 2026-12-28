@@ -56,6 +56,8 @@ export function AddAccount({
   const verifyEmail = useAction(api.reminderDelivery.verifyEmail);
   const [tab, setTab] = useState("connect"),
     [mode, setMode] = useState<"transactions" | "investments">("transactions"),
+    [confirmSwitch, setConfirmSwitch] = useState(false),
+    [manualBusy, setManualBusy] = useState(false),
     [manualDirty, setManualDirty] = useState(false);
   // AddAccount stays mounted in Shell; reset per-connection choices on close
   // so a previous bank's mode or history cutoff does not leak into the next.
@@ -68,6 +70,8 @@ export function AddAccount({
     setVerificationCode("");
     setTab("connect");
     setMode("transactions");
+    setConfirmSwitch(false);
+    setManualBusy(false);
     setManualDirty(false);
   }, [open]);
   const standalonePwa =
@@ -124,7 +128,7 @@ export function AddAccount({
     <>
       <Modal
         open={open && !bridge}
-        busy={busy}
+        busy={busy || manualBusy}
         dirty={tab === "manual" && manualDirty}
         dirtyLabel="this account"
         onClose={onClose}
@@ -133,7 +137,11 @@ export function AddAccount({
         {!plaidOpen && (
           <Tabs
             value={tab}
-            onChange={setTab}
+            onChange={(next) => {
+              if (manualBusy || busy) return;
+              if (next === "connect" && manualDirty) setConfirmSwitch(true);
+              else setTab(next);
+            }}
             items={[
               {
                 value: "connect",
@@ -398,8 +406,34 @@ export function AddAccount({
             )}
           </div>
         ) : (
-          <AccountForm onSaved={onClose} onDirtyChange={setManualDirty} />
+          <AccountForm
+            onSaved={onClose}
+            onDirtyChange={setManualDirty}
+            onBusyChange={setManualBusy}
+          />
         )}
+      </Modal>
+      <Modal
+        open={open && confirmSwitch}
+        title="Discard this account?"
+        description="Switching to a bank connection will discard your manual entry."
+        onClose={() => setConfirmSwitch(false)}
+      >
+        <div className="modal-actions">
+          <Button autoFocus onClick={() => setConfirmSwitch(false)}>
+            Keep editing
+          </Button>
+          <Button
+            tone="danger"
+            onClick={() => {
+              setConfirmSwitch(false);
+              setManualDirty(false);
+              setTab("connect");
+            }}
+          >
+            Discard
+          </Button>
+        </div>
       </Modal>
       {open && bridge && (
         <SimpleFinFlow
@@ -415,7 +449,6 @@ export function AddAccount({
   );
 }
 
-/** Providers read as equal, parallel choices: icon, label with a one-line note, arrow. */
 function ProviderChoice({
   icon,
   title,
@@ -457,9 +490,11 @@ export function AccountForm({
   account,
   onSaved,
   onDirtyChange,
+  onBusyChange,
 }: {
   account?: Doc<"accounts">;
   onSaved: () => void;
+  onBusyChange?: (busy: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const save = useMutation(api.workspace.saveAccount),
@@ -504,6 +539,9 @@ export function AccountForm({
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
   const bankManaged = !!account && !account.manual;
   // SimpleFIN never says what kind of account it sent, so the owner can correct it.
   const editableSimplefinType =
@@ -566,7 +604,9 @@ export function AccountForm({
           hidden,
           excludeNetWorth: excluded,
           closed,
-          ...(apy ? { apy: Number(apy) } : {}),
+          ...(kind === "cash" && !cashWallet && apy
+            ? { apy: Number(apy) }
+            : {}),
           ...(kind === "credit" || kind === "loan" ? { paymentPlan } : {}),
           ...(account?.availableCents !== undefined
             ? { availableCents: account.availableCents }
@@ -804,7 +844,7 @@ export function AccountForm({
         </div>
       )}
       <div className="account-form-footer">
-        <Button type="button" onClick={onSaved}>
+        <Button type="button" disabled={busy} onClick={onSaved}>
           Cancel
         </Button>
         <Button

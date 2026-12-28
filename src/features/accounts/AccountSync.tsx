@@ -15,7 +15,6 @@ import { accountNetWorth, useData } from "../../lib/data";
 import { dateLabel } from "../../lib/format";
 import { Button, Modal, useTask } from "../../components/folio/ui";
 
-/** Confirms turning one connected account into a manual one. */
 export function StopSyncing({
   account,
   onClose,
@@ -112,7 +111,6 @@ export function StopSyncing({
   );
 }
 
-/** Confirms reconnecting a stopped account to the bank link it came from. */
 export function ResumeSyncing({
   account,
   onClose,
