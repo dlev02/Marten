@@ -1,5 +1,5 @@
 import { useAction, useMutation, useQuery } from "../../lib/convex";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Check,
   Copy,
@@ -79,11 +79,6 @@ function accessLabel(scopes: string[]) {
   return scopes.includes("finance:write") ? "Read and edit" : "Read only";
 }
 
-/**
- * Copy with feedback on the button itself ("Copied" for two seconds), the
- * shared pattern for the server address and a newly created key. A blocked
- * clipboard reports how to copy by hand.
- */
 function useCopy() {
   const task = useTask();
   const [copied, setCopied] = useState(false);
@@ -114,7 +109,6 @@ function copyIcon(copied: boolean) {
   return copied ? <Check size={14} /> : <Copy size={14} />;
 }
 
-/** A read-only value with its Copy action beside it, never inside it. */
 function CopyField({ label, value }: { label: string; value: string }) {
   const { copied, copy } = useCopy();
   return (
@@ -143,7 +137,6 @@ type Confirming = {
   name: string;
 };
 
-/** One row per connection or key: name, access and use, expiry, action. */
 function CredentialRow({
   name,
   unverified = false,
@@ -202,10 +195,7 @@ export function AgentSettings() {
   const siteTools = useSiteToolStatus();
   const task = useTask();
   const [creating, setCreating] = useState(false);
-  const [revealed, setRevealed] = useState<{
-    name: string;
-    key: string;
-  } | null>(null);
+  const [revealed, setRevealed] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   if (!status || !browser) return <Loading />;
   const grants = liveAgentCredentials(status.grants, now);
@@ -445,7 +435,6 @@ export function AgentSettings() {
               {status.activity.map((event) => (
                 <li key={event._id}>
                   <div>
-                    {/* A write's summary says what changed; reads show the tool. */}
                     <strong>{event.summary ?? toolLabel(event.tool)}</strong>
                     <span>
                       {event.source === "mcp"
@@ -473,9 +462,9 @@ export function AgentSettings() {
       <CreateKeyModal
         open={creating}
         onClose={() => setCreating(false)}
-        onCreated={(created) => {
+        onCreated={(key) => {
           setCreating(false);
-          setRevealed(created);
+          setRevealed(key);
         }}
       />
       <Modal
@@ -485,7 +474,7 @@ export function AgentSettings() {
       >
         {revealed && (
           <RevealedKey
-            accessKey={revealed.key}
+            accessKey={revealed}
             mcpUrl={status.mcpUrl}
             onDone={() => setRevealed(null)}
           />
@@ -493,7 +482,8 @@ export function AgentSettings() {
       </Modal>
       <Modal
         open={Boolean(confirming)}
-        onClose={() => setConfirming(null)}
+        busy={task.busy}
+        onClose={() => !task.busy && setConfirming(null)}
         title={
           confirming?.kind === "grant"
             ? `Disconnect ${confirming.name}?`
@@ -506,7 +496,9 @@ export function AgentSettings() {
             : `Any assistant using “${confirming?.name}” loses access right away.`}
         </p>
         <div className="modal-actions">
-          <Button onClick={() => setConfirming(null)}>Cancel</Button>
+          <Button disabled={task.busy} onClick={() => setConfirming(null)}>
+            Cancel
+          </Button>
           <Button
             tone="danger"
             disabled={task.busy}
@@ -545,36 +537,55 @@ function CreateKeyModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onCreated: (created: { name: string; key: string }) => void;
+  onCreated: (key: string) => void;
 }) {
   const create = useAction(api.agentAccess.createAccessKey);
   const task = useTask();
   const [name, setName] = useState("");
   const [access, setAccess] = useState<"read" | "edit">("read");
   const [lifetime, setLifetime] = useState<KeyLifetime>("90d");
-  const close = () => {
+  const sessionRef = useRef(0);
+  useEffect(() => {
+    if (!open) sessionRef.current += 1;
+  }, [open]);
+  useEffect(() => {
+    const current = sessionRef;
+    return () => {
+      current.current += 1;
+    };
+  }, []);
+  const reset = () => {
     setName("");
     setAccess("read");
     setLifetime("90d");
+  };
+  const close = () => {
+    if (task.busy) return;
+    sessionRef.current += 1;
+    reset();
     onClose();
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    const session = sessionRef.current;
     void task.run(async () => {
       const result = await create({
         name,
         allowEdits: access === "edit",
         lifetime,
       });
-      const created = { name: name.trim(), key: result.key };
-      setName("");
-      setAccess("read");
-      setLifetime("90d");
-      onCreated(created);
+      if (sessionRef.current !== session) return;
+      reset();
+      onCreated(result.key);
     });
   };
   return (
-    <Modal open={open} onClose={close} title="Create access key">
+    <Modal
+      open={open}
+      busy={task.busy}
+      onClose={close}
+      title="Create access key"
+    >
       <form className="form-stack" onSubmit={submit}>
         <Field label="Name" hint="So you can recognize it later.">
           <input
@@ -613,7 +624,9 @@ function CreateKeyModal({
             : "Reads your finances. It can’t change anything."}
         </p>
         <div className="modal-actions">
-          <Button onClick={close}>Cancel</Button>
+          <Button onClick={close} disabled={task.busy}>
+            Cancel
+          </Button>
           <Button
             tone="primary"
             type="submit"
@@ -627,10 +640,6 @@ function CreateKeyModal({
   );
 }
 
-/**
- * The one-time key reveal: the key in a read-only monospace field, how to use
- * it, and Copy as the dialog's primary action with Done beside it.
- */
 function RevealedKey({
   accessKey,
   mcpUrl,

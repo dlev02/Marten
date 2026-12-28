@@ -38,13 +38,31 @@ export function Settings({ onAddAccount }: { onAddAccount: () => void }) {
   const location = useLocation();
   useEffect(() => {
     if (!location.hash) return;
-    const frame = requestAnimationFrame(() => {
-      const target = document.getElementById(location.hash.slice(1));
-      if (!target) return;
+    const id = location.hash.slice(1);
+    const focusTarget = () => {
+      const target = document.getElementById(id);
+      if (!target) return false;
       target.scrollIntoView({ block: "start", behavior: "instant" });
       target.focus({ preventScroll: true });
+      return true;
+    };
+    let observer: MutationObserver | undefined;
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      if (focusTarget()) return;
+      observer = new MutationObserver(() => {
+        if (!focusTarget()) return;
+        observer?.disconnect();
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      timer = window.setTimeout(() => observer?.disconnect(), 5000);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, [location.pathname, location.hash]);
   return (
     <div className="settings-page">
@@ -67,7 +85,6 @@ export function Settings({ onAddAccount }: { onAddAccount: () => void }) {
           </nav>
         </div>
         <div className="settings-content">
-          {/* A lazy section loads inside the pane instead of blanking the page. */}
           <Suspense fallback={<Loading />}>
             <Routes>
               <Route index element={<Categories />} />

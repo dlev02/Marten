@@ -24,13 +24,13 @@ export function Site() {
       case "/faq":
         return <FaqPage />;
       case "/privacy":
-        return <DocumentPage document={privacyPolicy} />;
+        return <DocumentPage key={pathname} document={privacyPolicy} />;
       case "/terms":
-        return <DocumentPage document={termsOfService} />;
+        return <DocumentPage key={pathname} document={termsOfService} />;
       case "/security":
-        return <DocumentPage document={securityOverview} />;
+        return <DocumentPage key={pathname} document={securityOverview} />;
       case "/about":
-        return <DocumentPage document={aboutStory} />;
+        return <DocumentPage key={pathname} document={aboutStory} />;
       case "/changelog":
         return <ChangelogPage />;
       case "/support":

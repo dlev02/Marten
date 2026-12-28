@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation } from "../../lib/convex";
 import { ArrowDown, ArrowUp, Loader2, Merge, Pencil, Plus } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -246,6 +246,11 @@ export function Categories() {
           key={category === "new" ? `new-${defaultGroup}` : category._id}
           category={category === "new" ? undefined : category}
           defaultGroup={defaultGroup}
+          defaultKind={
+            defaultGroup
+              ? data.groups.find((g) => g._id === defaultGroup)?.kind
+              : undefined
+          }
           onClose={() => setCategory(null)}
         />
       )}{" "}
@@ -307,10 +312,6 @@ export function CategoryEditor({
     [creatingGroup, setCreatingGroup] = useState(false),
     [enabled, setEnabled] = useState(category?.enabled ?? true),
     [merging, setMerging] = useState(false);
-  useEffect(() => {
-    if (category || customEmoji) return;
-    setEmoji(suggestedEmoji(name));
-  }, [category, customEmoji, name]);
   const dirty = useDirty(
     { name, emoji, groupId, newGroupName, enabled },
     true,
@@ -371,9 +372,11 @@ export function CategoryEditor({
             }
             let resolvedGroupId = groupId as Id<"groups"> | "";
             if (needsGroupName && newGroupName.trim()) {
+              const selectedKind =
+                data.groups.find((g) => g._id === groupId)?.kind ?? defaultKind;
               resolvedGroupId = await saveGroup({
                 name: newGroupName.trim(),
-                kind: defaultKind,
+                kind: selectedKind,
                 order: data.groups.length,
               });
             }
@@ -411,7 +414,12 @@ export function CategoryEditor({
             <input
               aria-label="Category name"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                const nextName = e.target.value;
+                setName(nextName);
+                if (!category && !customEmoji)
+                  setEmoji(suggestedEmoji(nextName));
+              }}
               maxLength={120}
               placeholder="e.g. Pet care"
               required
@@ -665,7 +673,7 @@ function GroupEditor({
           />
         </Field>
         <div className="settings-dialog-actions">
-          <Button type="button" onClick={onClose}>
+          <Button type="button" disabled={task.busy} onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" tone="primary" disabled={task.busy}>

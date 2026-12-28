@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
+import { useScrollSpy } from "./DocumentPage";
 import { SiteLayout } from "./SiteLayout";
 import { Inline } from "./inline";
 import { useDocumentTitle } from "./useDocumentTitle";
@@ -22,40 +22,18 @@ function entryId(entry: ChangelogEntry) {
   return `release-${entry.date}`;
 }
 
-/** Tracks the release nearest the top so the date rail can follow along. */
-function useCurrentRelease(ids: string[]) {
-  const [current, setCurrent] = useState(ids[0] ?? "");
-  useEffect(() => {
-    const elements = ids
-      .map((id) => document.getElementById(id))
-      .filter((element): element is HTMLElement => element !== null);
-    if (!elements.length) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible[0]) setCurrent(visible[0].target.id);
-      },
-      { rootMargin: "-120px 0px -60% 0px" },
-    );
-    elements.forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
-  }, [ids]);
-  return current;
-}
+const releaseIds = changelog.map(entryId);
 
 export function ChangelogPage() {
   useDocumentTitle(
     "Changelog · Marten",
     "Everything that changed in Marten, release by release.",
   );
-  const ids = changelog.map(entryId);
-  const current = useCurrentRelease(ids);
+  const current = useScrollSpy(releaseIds, "-120px 0px -60% 0px");
   const years = changelog.map((entry) => year.format(parse(entry.date)));
   const spansYears = new Set(years).size > 1;
   return (
-    <SiteLayout tone="paper">
+    <SiteLayout>
       <div className="changelog">
         <header className="changelog-head">
           <h1>Changelog</h1>

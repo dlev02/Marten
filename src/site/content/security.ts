@@ -1,7 +1,6 @@
 import type { SiteDocument } from "./types";
 
 export const securityOverview: SiteDocument = {
-  slug: "security",
   title: "Security Overview",
   summary:
     "How sign-in, bank connections, encryption, and access control work in Marten today, what is not offered yet, and how to report a problem.",

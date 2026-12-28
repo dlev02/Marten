@@ -1,7 +1,6 @@
 import type { SiteDocument } from "./types";
 
 export const termsOfService: SiteDocument = {
-  slug: "terms",
   title: "Terms of Service",
   summary:
     "The plain-English agreement for using the hosted Marten site: a free tool provided as-is, by one person, with no financial advice attached.",

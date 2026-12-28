@@ -1,7 +1,6 @@
 import type { SiteDocument } from "./types";
 
 export const privacyPolicy: SiteDocument = {
-  slug: "privacy",
   title: "Privacy Policy",
   summary:
     "What Marten stores, where it lives, who processes it, and what never happens to it. Written in plain English by the person who runs the site.",
@@ -259,7 +258,7 @@ export const privacyPolicy: SiteDocument = {
           type: "ul",
           items: [
             "**Access and portability.** Everything Marten holds about you is visible in the app. Transactions and reports export as CSV from the app; if you want a complete copy of your account data in a machine-readable form, ask through {{CONTACT_EMAIL}} and it will be provided within 30 days.",
-            "**Correction.** You can edit your name, email, profile picture, accounts, transactions, categories, and settings yourself at any time.",
+            "**Correction.** You can edit your name, profile picture, accounts, transactions, categories, and settings yourself at any time.",
             "**Deletion.** Settings → Preferences → Delete account removes your workspace, files, connections, and sign-in in one step; there is no waiting period and nothing is kept except short-lived server logs and backups that age out on their own. You can also ask for deletion through {{CONTACT_EMAIL}}.",
             "**Restriction and objection.** Marten performs no profiling, no automated decision-making with legal effect, no marketing, and no processing beyond running the app for you, so there is nothing to opt out of; disconnecting a bank or deleting your account stops processing entirely.",
             "**Withdrawal of consent.** Bank connections, AI-assistant access, and reminders are each opt-in and can be switched off in the app at any time.",

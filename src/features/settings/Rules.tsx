@@ -122,16 +122,18 @@ export function Rules() {
         .toLowerCase()
         .includes(search.toLowerCase()),
     );
-  const move = (source: string, target: string) =>
-    void task.run(() =>
+  const reorderVisible = (nextVisible: Id<"rules">[]) => {
+    // Preserve hidden rules in their slots when reordering search results.
+    let index = 0;
+    const visible = new Set(nextVisible);
+    return task.run(() =>
       reorder({
-        ids: moveItem(
-          rules.map((r) => r._id),
-          source,
-          target,
+        ids: rules.map((rule) =>
+          visible.has(rule._id) ? nextVisible[index++] : rule._id,
         ),
       }),
     );
+  };
   return (
     <>
       <div className="settings-section-header">
@@ -167,23 +169,11 @@ export function Rules() {
           <SortableList
             ids={filtered.map((rule) => rule._id)}
             disabled={task.busy}
-            onReorder={(ordered) => {
-              // Preserve hidden rules in their slots when reordering search results.
-              let index = 0;
-              const visible = new Set(ordered);
-              return task.run(() =>
-                reorder({
-                  ids: rules.map((rule) =>
-                    visible.has(rule._id) ? ordered[index++] : rule._id,
-                  ),
-                }),
-              );
-            }}
+            onReorder={reorderVisible}
           >
             {(ordered) =>
-              ordered.map((id) => {
+              ordered.map((id, visibleIndex) => {
                 const rule = rules.find((item) => item._id === id)!;
-                const index = rules.findIndex((r) => r._id === rule._id);
                 return (
                   <SortableItem
                     id={rule._id}
@@ -193,10 +183,16 @@ export function Rules() {
                   >
                     <OrderControls
                       name={rule.name}
-                      first={index === 0}
-                      last={index === rules.length - 1}
+                      first={visibleIndex === 0}
+                      last={visibleIndex === ordered.length - 1}
                       onMove={(direction) =>
-                        move(rule._id, rules[index + direction]._id)
+                        void reorderVisible(
+                          moveItem(
+                            ordered,
+                            rule._id,
+                            ordered[visibleIndex + direction],
+                          ),
+                        )
                       }
                     />
                     <button
@@ -311,7 +307,6 @@ type ActionKey =
   | "hidden"
   | "reviewed"
   | "splits";
-/** One change a rule can make: a switch in the row head, its controls beneath. */
 function ActionRow({
   label,
   hint,
@@ -411,6 +406,10 @@ function RuleEditor({
     );
   const updateActions = (patch: Partial<RuleFields["actions"]>) =>
     setActions((previous) => ({ ...previous, ...patch }));
+  const updateSplit = (index: number, patch: Partial<SplitDraft>) =>
+    setSplits((list) =>
+      list.map((s, i) => (i === index ? { ...s, ...patch } : s)),
+    );
   const toggleAction = (key: ActionKey, value: boolean) => {
     setOn((previous) => ({ ...previous, [key]: value }));
     if (!value) return;
@@ -500,17 +499,17 @@ function RuleEditor({
   /** Reuses a merchant that already exists under the typed name instead of failing. */
   async function resolveNewMerchant(): Promise<Id<"merchants">> {
     const typed = newMerchant.trim();
-    const key = typed.toLowerCase().replace(/\s+/g, " ");
-    const existing = data.merchants.find((m) => m.normalizedName === key);
-    if (existing) {
-      updateActions({ merchantId: existing._id });
-      setNewMerchant("");
-      return existing._id;
-    }
-    const createdId = await saveMerchant({ name: typed, color: "#64748b" });
-    updateActions({ merchantId: createdId });
+    const normalizeMerchant = (value: string) =>
+      value.trim().toLowerCase().replace(/\s+/g, " ");
+    const key = normalizeMerchant(typed);
+    const existing = data.merchants.find(
+      (m) => normalizeMerchant(m.normalizedName) === key,
+    );
+    const merchantId =
+      existing?._id ?? (await saveMerchant({ name: typed, color: "#64748b" }));
+    updateActions({ merchantId });
     setNewMerchant("");
-    return createdId;
+    return merchantId;
   }
   async function saveRule() {
     const fields = build(true);
@@ -751,8 +750,9 @@ function RuleEditor({
                       });
                     }}
                     onCreate={(search) => {
-                      if (!search) return;
-                      setNewMerchant(search);
+                      const trimmed = search.trim();
+                      if (!trimmed) return;
+                      setNewMerchant(trimmed);
                       updateActions({ merchantId: undefined });
                     }}
                     createLabel="Create merchant"
@@ -877,11 +877,7 @@ function RuleEditor({
                           label={`Split ${index + 1} category`}
                           value={split.categoryId}
                           onChange={(categoryId) =>
-                            setSplits((list) =>
-                              list.map((s, i) =>
-                                i === index ? { ...s, categoryId } : s,
-                              ),
-                            )
+                            updateSplit(index, { categoryId })
                           }
                         />
                         <AmountInput
@@ -890,13 +886,7 @@ function RuleEditor({
                           inputMode="decimal"
                           placeholder="0.00"
                           onChange={(e) =>
-                            setSplits((list) =>
-                              list.map((s, i) =>
-                                i === index
-                                  ? { ...s, amount: e.target.value }
-                                  : s,
-                              ),
-                            )
+                            updateSplit(index, { amount: e.target.value })
                           }
                         />
                         <IconButton
@@ -915,13 +905,7 @@ function RuleEditor({
                           placeholder="Optional note"
                           value={split.note}
                           onChange={(e) =>
-                            setSplits((list) =>
-                              list.map((s, i) =>
-                                i === index
-                                  ? { ...s, note: e.target.value }
-                                  : s,
-                              ),
-                            )
+                            updateSplit(index, { note: e.target.value })
                           }
                         />
                       </div>

@@ -1,16 +1,17 @@
-import { Fragment, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { fillTokens } from "./siteConfig";
 
 /**
  * Renders the tiny inline grammar the content modules use: `[label](url)`
- * links and `**bold**`. Internal links (starting with "/") use the router so
- * they stay inside the single-page app; external ones open in a new tab.
+ * links, `**bold**`, and `` `code` ``. Internal links (starting with "/") use
+ * the router so they stay inside the single-page app; external ones open in a
+ * new tab.
  */
 export function Inline({ text }: { text: string }) {
   const source = fillTokens(text);
   const nodes: ReactNode[] = [];
-  const pattern = /\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*/g;
+  const pattern = /\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|`([^`]+)`/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -36,17 +37,13 @@ export function Inline({ text }: { text: string }) {
           </Link>
         ),
       );
-    } else {
+    } else if (match[3] !== undefined) {
       nodes.push(<strong key={key++}>{match[3]}</strong>);
+    } else {
+      nodes.push(<code key={key++}>{match[4]}</code>);
     }
     last = match.index + match[0].length;
   }
   if (last < source.length) nodes.push(source.slice(last));
-  return (
-    <>
-      {nodes.map((node, index) => (
-        <Fragment key={index}>{node}</Fragment>
-      ))}
-    </>
-  );
+  return <>{nodes}</>;
 }

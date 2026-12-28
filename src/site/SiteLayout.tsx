@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Link,
   NavigationType,
@@ -10,7 +10,6 @@ import {
 import { useConvexAuth } from "../lib/convex";
 import { ArrowUpRight, Heart, Menu, X } from "lucide-react";
 import { GitHubIcon } from "./GitHubIcon";
-import { useState } from "react";
 import { Brand } from "../features/Auth";
 import { site } from "./siteConfig";
 
@@ -28,14 +27,7 @@ function scrollBehavior(): ScrollBehavior {
     : "smooth";
 }
 
-export function SiteLayout({
-  children,
-  tone = "day",
-}: {
-  children: ReactNode;
-  /** "day" keeps the warm canvas; "paper" is the reading tone for documents. */
-  tone?: "day" | "paper";
-}) {
+export function SiteLayout({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useConvexAuth();
   const location = useLocation();
   const navigate = useNavigate();
@@ -59,7 +51,7 @@ export function SiteLayout({
     window.scrollTo({ top: 0, behavior });
   }, [location.key, location.pathname, location.hash, navigationType]);
   return (
-    <div className={`site site-${tone}`} data-menu={menu ? "open" : "closed"}>
+    <div className="site" data-menu={menu ? "open" : "closed"}>
       <a href="#site-main" className="skip-link">
         Skip to content
       </a>
@@ -196,7 +188,7 @@ export function SiteLayout({
                 Report a bug or idea
               </a>
               <a
-                href={`${site.github}#self-hosting`}
+                href={`${site.github}/blob/main/docs/self-hosting.md`}
                 target="_blank"
                 rel="noreferrer"
               >

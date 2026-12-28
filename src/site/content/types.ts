@@ -6,7 +6,6 @@ export type SiteBlock =
   | { type: "callout"; text: string };
 export type SiteSection = { id: string; heading: string; blocks: SiteBlock[] };
 export type SiteDocument = {
-  slug: string;
   title: string;
   summary: string;
   /** Shown beside the section list; policies cite it in their own text. */

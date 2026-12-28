@@ -8,7 +8,7 @@ export function SupportPage() {
     "Marten is free and open source. Optional donations keep the hosted site running.",
   );
   return (
-    <SiteLayout tone="paper">
+    <SiteLayout>
       <div className="support">
         <SupportContent />
       </div>

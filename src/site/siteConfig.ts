@@ -5,7 +5,6 @@
  * while it is empty. Public issues are only for nonsensitive product feedback.
  */
 export const site = {
-  name: "Marten",
   operator: "Drew",
   authorName: "Drew Levinson",
   portfolio: "https://drewlevinson.me",
@@ -17,7 +16,6 @@ export const site = {
   kofi: "https://ko-fi.com/dlev384895",
   contactEmail: "" as string,
   governingState: "Illinois",
-  effective: "September 12, 2026",
 } as const;
 
 /** Resolves the `{{TOKEN}}` placeholders the content modules use. */

@@ -404,7 +404,7 @@ export function MerchantEditor({
                 id="merchant-logo-search"
                 value={logoSearch}
                 onChange={(event) => setLogoSearch(event.target.value)}
-                placeholder="Brand name, e.g. Costco"
+                placeholder="Brand name, e.g. Target"
               />
               <div
                 className="merchant-logo-results"
@@ -517,7 +517,7 @@ function MergeMerchant({
 }: {
   source: Merchant;
   onClose: () => void;
-  onMerged?: () => void;
+  onMerged: () => void;
 }) {
   const data = useData(),
     task = useTask(),
@@ -571,7 +571,7 @@ function MergeMerchant({
       )}
       <div className="settings-dialog-actions">
         <Button onClick={onClose} disabled={task.busy}>
-          {onMerged ? "Back" : "Cancel"}
+          Back
         </Button>
         <Button
           tone="primary"
@@ -592,8 +592,7 @@ function MergeMerchant({
                 updated += page.updated;
                 setProgress(updated);
               }
-              if (onMerged) onMerged();
-              else onClose();
+              onMerged();
             }, "Merchants merged")
           }
         >
@@ -810,7 +809,7 @@ function TagEditor({
               Delete tag
             </Button>
           )}
-          <Button type="button" onClick={onClose}>
+          <Button type="button" disabled={task.busy} onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" tone="primary" disabled={task.busy}>
