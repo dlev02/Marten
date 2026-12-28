@@ -75,15 +75,19 @@ function identifier(value: unknown) {
     );
   return result;
 }
-function numeric(value: unknown, nullable = false): number | null {
-  if (value == null && nullable) return null;
+function numeric(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value))
     throw new ConvexError("The bank returned an invalid investment amount.");
   return value;
 }
-function amount(value: unknown, nullable = false) {
-  const result = numeric(value, nullable);
-  return result === null ? null : bankCents(result);
+function optionalNumeric(value: unknown): number | null {
+  return value == null ? null : numeric(value);
+}
+function amount(value: unknown): number {
+  return bankCents(numeric(value));
+}
+function optionalAmount(value: unknown): number | null {
+  return value == null ? null : bankCents(numeric(value));
 }
 function currency(row: Record<string, unknown>) {
   return (
@@ -117,7 +121,7 @@ export function normalizeSecurity(value: unknown): SecurityData {
     type: optionalText(row.type, 80) ?? "Unknown",
     currency: currency(row),
     isCashEquivalent: row.is_cash_equivalent === true,
-    closePrice: numeric(row.close_price, true),
+    closePrice: optionalNumeric(row.close_price),
     closePriceDate: optionalDate(row.close_price_as_of),
     cusip: optionalText(row.cusip, 40),
     isin: optionalText(row.isin, 40),
@@ -128,10 +132,10 @@ export function normalizePosition(value: unknown): PositionData {
   return {
     providerAccountId: identifier(row.account_id),
     providerSecurityId: identifier(row.security_id),
-    quantity: numeric(row.quantity)!,
-    valueCents: amount(row.institution_value)!,
-    basisCents: amount(row.cost_basis, true),
-    price: numeric(row.institution_price, true),
+    quantity: numeric(row.quantity),
+    valueCents: amount(row.institution_value),
+    basisCents: optionalAmount(row.cost_basis),
+    price: optionalNumeric(row.institution_price),
     currency: currency(row),
     priceDate: optionalDate(
       row.institution_price_datetime ?? row.institution_price_as_of,
@@ -149,10 +153,10 @@ export function normalizeInvestmentEvent(value: unknown): InvestmentEventData {
     name: optionalText(row.name) ?? "Investment activity",
     type: optionalText(row.type, 80) ?? "Unknown",
     subtype: optionalText(row.subtype, 80) ?? "Unknown",
-    amountCents: amount(row.amount)!,
-    feesCents: amount(row.fees, true),
-    quantity: numeric(row.quantity, true),
-    price: numeric(row.price, true),
+    amountCents: amount(row.amount),
+    feesCents: optionalAmount(row.fees),
+    quantity: optionalNumeric(row.quantity),
+    price: optionalNumeric(row.price),
     currency: currency(row),
     cancelTransactionId:
       row.cancel_transaction_id == null

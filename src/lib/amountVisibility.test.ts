@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { money, compactMoney, csv, parseMoney } from "./format";
+import { money, csv, parseMoney } from "./format";
 import {
   amountsHidden,
   displayMoney,
-  displayCompactMoney,
   displayFinancialValue,
   hiddenAmount,
   setAmountsHidden,
@@ -19,7 +18,6 @@ describe("amount display privacy", () => {
     for (const cents of [0, -125, 7917, 100000000]) {
       expect(displayMoney(cents)).toBe(hiddenAmount);
       expect(displayMoney(cents, false, "EUR")).toBe(hiddenAmount);
-      expect(displayCompactMoney(cents)).toBe(hiddenAmount);
     }
     expect(displayFinancialValue("125.3456 shares")).toBe(hiddenAmount);
   });
@@ -30,7 +28,6 @@ describe("amount display privacy", () => {
     expect(csv([["amount", 79.17]])).toBe('"amount","79.17"');
     setAmountsHidden(false);
     expect(displayMoney(7917)).toBe(money(7917));
-    expect(displayCompactMoney(100000000)).toBe(compactMoney(100000000));
     expect(displayFinancialValue("12.5")).toBe("12.5");
   });
   it("persists the device preference and still hides when storage fails", () => {

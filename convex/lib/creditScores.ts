@@ -30,7 +30,7 @@ export type CreditBureau = (typeof creditBureaus)[number];
 export type CreditModel = (typeof creditModels)[number];
 
 /** Different bureaus and model versions are separate measurements, never averaged. */
-export function creditHistoryKey(row: { bureau: string; model: string }) {
+function creditHistoryKey(row: { bureau: string; model: string }) {
   return `${row.bureau} / ${row.model}`;
 }
 export function groupCreditHistory<

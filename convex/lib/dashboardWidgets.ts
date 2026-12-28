@@ -14,4 +14,3 @@ export const dashboardWidgetIds = [
   "accounts",
   "topMerchants",
 ] as const;
-export type DashboardWidgetId = (typeof dashboardWidgetIds)[number];

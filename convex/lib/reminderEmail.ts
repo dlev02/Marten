@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 
-const escapeHtml = (value: string) =>
+export const escapeHtml = (value: string) =>
   value.replace(
     /[&<>"']/g,
     (c) =>
@@ -8,8 +8,8 @@ const escapeHtml = (value: string) =>
         c
       ]!,
   );
-const emailFrame = (content: string) =>
-  `<html><body style="margin:0;background:#f6f5f3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#22201d"><div style="max-width:440px;margin:40px auto;padding:32px;background:#fff;border:1px solid #e9e6e2;border-radius:14px"><div style="font-size:22px;font-weight:700;margin-bottom:28px">Marten</div>${content}</div></body></html>`;
+export const emailFrame = (content: string, brandHtml = "Marten") =>
+  `<html><body style="margin:0;background:#f6f5f3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#22201d"><div style="max-width:440px;margin:40px auto;padding:32px;background:#fff;border:1px solid #e9e6e2;border-radius:14px"><div style="font-size:22px;font-weight:700;margin-bottom:28px">${brandHtml}</div>${content}</div></body></html>`;
 
 export function reminderEmailContent(
   count: number,
@@ -60,15 +60,28 @@ export function reminderVerificationContent(code: string) {
   };
 }
 
-export async function sendReminderEmail(
-  email: string,
-  content: { subject: string; textContent: string; htmlContent: string },
-  idempotencyKey: string,
-) {
+export async function sendBrevoEmail({
+  to,
+  subject,
+  textContent,
+  htmlContent,
+  tags,
+  headers,
+  unavailableMessage,
+  failureMessage,
+}: {
+  to: string;
+  subject: string;
+  textContent: string;
+  htmlContent: string;
+  tags: string[];
+  headers?: Record<string, string>;
+  unavailableMessage: string;
+  failureMessage: string;
+}) {
   const key = process.env.AUTH_BREVO_KEY,
     sender = process.env.AUTH_EMAIL_FROM;
-  if (!key || !sender)
-    throw new ConvexError("Email reminders are not available on this server.");
+  if (!key || !sender) throw new ConvexError(unavailableMessage);
   const response = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: {
@@ -78,17 +91,32 @@ export async function sendReminderEmail(
     },
     body: JSON.stringify({
       sender: { name: "Marten", email: sender },
-      to: [{ email }],
-      ...content,
-      headers: { idempotencyKey },
-      tags: ["marten-payment-reminders"],
+      to: [{ email: to }],
+      subject,
+      textContent,
+      htmlContent,
+      ...(headers ? { headers } : {}),
+      tags,
     }),
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
   // Acceptance by Brevo is not proof of inbox delivery. No provider diagnostics,
   // keys, codes or recipient addresses are included in returned errors or logs.
-  if (!response?.ok)
-    throw new ConvexError(
+  if (!response?.ok) throw new ConvexError(failureMessage);
+}
+
+export async function sendReminderEmail(
+  email: string,
+  content: { subject: string; textContent: string; htmlContent: string },
+  idempotencyKey: string,
+) {
+  await sendBrevoEmail({
+    to: email,
+    ...content,
+    headers: { idempotencyKey },
+    tags: ["marten-payment-reminders"],
+    unavailableMessage: "Email reminders are not available on this server.",
+    failureMessage:
       "We couldn’t confirm email delivery. Please try again later.",
-    );
+  });
 }

@@ -4,9 +4,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { owned, userAction, userMutation } from "./lib/access";
 import { searchBrandLogos } from "../src/lib/brandLogos";
-import { validateHostname, sniffImage } from "./lib/merchantImageValidation";
-
-export { validateHostname, sniffImage };
+import { validateHostname } from "./lib/merchantImageValidation";
 
 export const registerPreview = internalMutation({
   args: { userId: v.id("users"), storageId: v.id("_storage") },

@@ -1,6 +1,6 @@
 export type Crop = { zoom: number; x: number; y: number };
 export const initialCrop: Crop = { zoom: 1, x: 0, y: 0 };
-export const cropSide = 512;
+const cropSide = 512;
 
 export function cropBounds(width: number, height: number, crop: Crop) {
   const zoom = Math.max(1, Math.min(3, crop.zoom));

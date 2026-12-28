@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { money, compactMoney } from "./format";
+import { money } from "./format";
 
 export const hiddenAmount = "••••";
 const storageKey = "marten-hide-amounts";
@@ -43,9 +43,6 @@ export function useAmountsHidden() {
 /** Presentation only. Calculations, saved values and exports use raw format.ts. */
 export function displayMoney(...args: Parameters<typeof money>) {
   return hidden ? hiddenAmount : money(...args);
-}
-export function displayCompactMoney(...args: Parameters<typeof compactMoney>) {
-  return hidden ? hiddenAmount : compactMoney(...args);
 }
 export function displayFinancialValue(value: string) {
   return hidden ? hiddenAmount : value;

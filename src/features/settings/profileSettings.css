@@ -32,12 +32,6 @@
 .profile-photo-input {
   display: none;
 }
-.profile-crop-controls {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
 .profile-avatar-popover {
   width: auto;
   max-width: min(316px, calc(100vw - 20px));
@@ -124,6 +118,10 @@
   cursor: grabbing;
 }
 .profile-crop-controls {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
   display: grid;
   gap: 14px;
 }

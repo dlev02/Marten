@@ -2,10 +2,8 @@ import { RateLimiter, HOUR, MINUTE } from "@convex-dev/rate-limiter";
 import { components } from "../_generated/api";
 
 /**
- * User-entered provider credentials are verified against the provider before
- * they are saved. Each check is a live request signed with a key the user
- * typed, so a small per-user budget keeps a mistyped key or a loop from
- * hammering the provider.
+ * Per-user and global rate limits for external bank syncs, webhooks, demo
+ * signups, logo lookups, file uploads, and spreadsheet imports.
  */
 export const providerRateLimiter = new RateLimiter(components.rateLimiter, {
   plaidLink: { kind: "token bucket", rate: 12, period: HOUR, capacity: 4 },

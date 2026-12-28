@@ -56,7 +56,7 @@ function titleCase(value: string) {
  * enriched `merchant_name` or Lunch Flow's `merchant`) without running
  * raw-descriptor stripping over clean brand names.
  */
-export function structuredMerchantName(
+function structuredMerchantName(
   value: string | null | undefined,
 ): string {
   if (!value) return "";
@@ -65,7 +65,7 @@ export function structuredMerchantName(
 }
 
 /** True when a provider string still looks like a raw card statement descriptor. */
-export function looksLikeRawDescriptor(value: string): boolean {
+function looksLikeRawDescriptor(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   const shouting =
