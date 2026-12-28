@@ -3,7 +3,7 @@ import {
   useAmountsHidden,
   displayMoney as money,
 } from "../../lib/amountVisibility";
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 import { Info, PiggyBank, Plane, Plus, Trash2 } from "lucide-react";
 import type { ForecastInputs, TravelPlan } from "../../../convex/lib/forecast";
 import { Button, IconButton, InfoTip } from "../../components/folio/ui";
@@ -30,7 +30,6 @@ export function PlanNumber({
   max?: number;
   step?: number;
 }) {
-  useAmountsHidden();
   const id = useId();
   const displayValue = dollars ? value / 100 : value;
   const [draft, setDraft] = useState(String(displayValue));
@@ -86,38 +85,16 @@ function PlanSlider({
   step?: number;
   suffix?: string;
 }) {
-  useAmountsHidden();
-  // The thumb follows the pointer immediately; the projection recomputes on a
-  // short trailing delay so a drag does not re-run the model every pixel.
-  const [draft, setDraft] = useState<number | null>(null);
-  const timer = useRef<number | null>(null);
-  useEffect(() => {
-    setDraft(null);
-  }, [value]);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
-  const shown = draft ?? value;
+  // The parent defers projection work, so edits can commit immediately.
   const fill = Math.max(
     0,
-    Math.min(100, ((shown - min) / Math.max(1, max - min)) * 100),
+    Math.min(100, ((value - min) / Math.max(1, max - min)) * 100),
   );
-  function drag(next: number) {
-    setDraft(next);
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      onChange(next);
-    }, 90);
-  }
   return (
     <div className="plan-slider">
       <PlanNumber
         label={label}
-        value={shown}
+        value={value}
         onChange={onChange}
         min={min}
         max={max}
@@ -127,13 +104,13 @@ function PlanSlider({
       <input
         type="range"
         aria-label={`${label} slider`}
-        aria-valuetext={`${shown}${suffix === "%" ? "%" : ` ${suffix}`}`}
+        aria-valuetext={`${value}${suffix === "%" ? "%" : ` ${suffix}`}`}
         min={min}
         max={max}
         step={step}
-        value={shown}
+        value={value}
         style={{ "--range-fill": `${fill}%` } as CSSProperties}
-        onChange={(event) => drag(Number(event.target.value))}
+        onChange={(event) => onChange(Number(event.target.value))}
       />
       <div className="plan-slider-bounds" aria-hidden="true">
         <span>
@@ -163,8 +140,13 @@ export function ForecastAssumptions({
     key: K,
     value: ForecastInputs[K],
   ) => onChange({ ...inputs, [key]: value });
+  type NumericKey = {
+    [K in keyof ForecastInputs]-?: ForecastInputs[K] extends number | undefined
+      ? K
+      : never;
+  }[keyof ForecastInputs];
   const number = (
-    key: keyof ForecastInputs,
+    key: NumericKey,
     label: string,
     dollars = false,
     options: {
@@ -176,7 +158,7 @@ export function ForecastAssumptions({
   ) => (
     <PlanNumber
       label={label}
-      value={(inputs[key] as number | undefined) ?? 0}
+      value={inputs[key] ?? 0}
       onChange={(value) => set(key, value)}
       dollars={dollars}
       {...options}

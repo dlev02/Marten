@@ -1,4 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  Fragment,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { useAction, useQuery } from "../../lib/convex";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../../convex/_generated/api";
@@ -15,7 +22,15 @@ import {
   type SiteToolRegistration,
 } from "../../lib/siteToolStatus";
 
+const NavigationContext = createContext(0);
+
+// Only explicit tool navigation resets page-local filters. Ordinary URL edits keep the page mounted.
+export function AgentNavigationBoundary({ children }: { children: ReactNode }) {
+  return <Fragment key={useContext(NavigationContext)}>{children}</Fragment>;
+}
+
 export function WebMCPProvider({ children }: { children: ReactNode }) {
+  const [navigation, setNavigation] = useState(0);
   const hasModelContext = Boolean(browserModelContext());
   const preferences = useQuery(
     api.agentAccess.browserStatus,
@@ -87,6 +102,7 @@ export function WebMCPProvider({ children }: { children: ReactNode }) {
               (item) => item.id === input.destination,
             );
             if (!destination) throw new Error("Choose a listed destination.");
+            setNavigation((value) => value + 1);
             await navigate(destination.path);
             return { opened: destination.title, path: destination.path };
           },
@@ -134,6 +150,7 @@ export function WebMCPProvider({ children }: { children: ReactNode }) {
                 "The end date must be on or after the start date.",
               );
             const path = `/transactions${params.size ? `?${params.toString()}` : ""}`;
+            setNavigation((value) => value + 1);
             await navigate(path);
             return {
               opened: "Transactions",
@@ -163,7 +180,9 @@ export function WebMCPProvider({ children }: { children: ReactNode }) {
 
   return (
     <RegistrationContext.Provider value={registration}>
-      {children}
+      <NavigationContext.Provider value={navigation}>
+        {children}
+      </NavigationContext.Provider>
     </RegistrationContext.Provider>
   );
 }

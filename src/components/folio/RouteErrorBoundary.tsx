@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { useEffect, Component, type ErrorInfo, type ReactNode } from "react";
 import { useRouteError } from "react-router-dom";
 import { RefreshCw, Home, Bug } from "lucide-react";
 import { Button } from "./ui";
@@ -107,7 +107,9 @@ export class RouteErrorBoundary extends Component<
 /** The router-level fallback for errors thrown outside the Shell's boundary. */
 export function RouteErrorScreen() {
   const error = useRouteError();
-  if (isStaleChunkError(error)) reloadForStaleChunk();
+  useEffect(() => {
+    if (isStaleChunkError(error)) reloadForStaleChunk();
+  }, [error]);
   return (
     <main className="route-error-page">
       <ErrorScreen error={error} />

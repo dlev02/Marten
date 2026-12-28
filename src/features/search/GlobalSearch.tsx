@@ -43,7 +43,7 @@ const quickDestinations = new Set([
   "import",
 ]);
 const pageIcons = {
-  "/": Home,
+  "/dashboard": Home,
   "/accounts": WalletCards,
   "/transactions": List,
   "/cash-flow": BarChart3,
@@ -86,7 +86,6 @@ export function GlobalSearch({
   const data = useData();
   const navigate = useNavigate();
   const results = useRef<HTMLDivElement>(null);
-  const searchContent = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const navigating = useRef(false);
   useEffect(() => {
@@ -236,7 +235,6 @@ export function GlobalSearch({
       }}
     >
       <div
-        ref={searchContent}
         className="command-content"
         onKeyDown={(event) => {
           if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;

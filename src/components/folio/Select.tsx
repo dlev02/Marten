@@ -16,8 +16,6 @@ export type SelectProps = {
   placeholder?: string;
   disabled?: boolean;
   className?: string;
-  id?: string;
-  name?: string;
   icon?: ReactNode;
   "aria-label"?: string;
   "aria-labelledby"?: string;
@@ -33,8 +31,6 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
       placeholder,
       disabled,
       className = "",
-      id,
-      name,
       icon,
       ...aria
     },
@@ -49,11 +45,9 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
         value={selected < 0 ? "" : String(selected)}
         onValueChange={(index) => onValueChange(options[Number(index)].value)}
         disabled={disabled}
-        name={name}
       >
         <RadixSelect.Trigger
           ref={ref}
-          id={id}
           {...aria}
           className={`folio-select ${className}`}
         >

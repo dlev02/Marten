@@ -35,6 +35,7 @@ import { PageHeader } from "../components/folio/PageHeader";
 import { NetWorthChart } from "../components/folio/charts";
 import {
   allocationColors,
+  holdingAllocation,
   investmentMetrics,
   investmentRange,
   securityType,
@@ -66,17 +67,16 @@ function valueLabel(value: number, currency: string) {
         `${(value / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currency}`,
       );
 }
+function unrealizedGain(holding: Holding) {
+  return holding.simplefinConnectionId || holding.basisCents === null
+    ? "Unavailable"
+    : valueLabel(holding.valueCents - holding.basisCents, holding.currency);
+}
 function valuedDate(value: string | null) {
-  return value
-    ? dateLabel(value.slice(0, 10), {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      })
-    : "Date not provided";
+  return value ? dateLabel(value.slice(0, 10)) : "Date not provided";
 }
 
-export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
+export function Investments({ onAddAccount }: { onAddAccount: () => void }) {
   useAmountsHidden();
   const workspace = useData();
   const [params, setParams] = useSearchParams();
@@ -137,7 +137,7 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
     );
-    return [...matching].sort((a, b) => {
+    return matching.sort((a, b) => {
       if (sort === "name")
         return (a.security?.name ?? "").localeCompare(b.security?.name ?? "");
       if (sort === "gain") {
@@ -183,30 +183,26 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
     overview?.connections.some(
       (connection) => connection.status !== "disconnected",
     ) ?? false;
-  const allocationRows = useMemo(() => {
-    const values = new Map<string, number>();
-    for (const position of overview?.holdings ?? []) {
-      if (position.currency !== "USD") continue;
-      const label =
+  const accountNames = useMemo(
+    () =>
+      new Map<string, string>(
+        overview?.accounts.map((account) => [account._id, account.name]),
+      ),
+    [overview?.accounts],
+  );
+  const accountName = (id: string) => accountNames.get(id) ?? "Account";
+  const { rows: allocationRows, hasShort: negativeAllocation } = useMemo(
+    () =>
+      holdingAllocation(overview?.holdings ?? [], (position) =>
         allocation === "account"
-          ? (overview?.accounts.find(
-              (account) => account._id === position.accountId,
-            )?.name ?? "Account")
+          ? position.accountId
           : securityType(
               position.security?.type,
               position.security?.isCashEquivalent,
-            );
-      values.set(label, (values.get(label) ?? 0) + position.valueCents);
-    }
-    return [...values]
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
-  }, [overview, allocation]);
-  const grossAllocation = allocationRows.reduce(
-    (sum, row) => sum + Math.abs(row.value),
-    0,
+            ),
+      ),
+    [overview, allocation],
   );
-  const negativeAllocation = allocationRows.some((row) => row.value < 0);
   const chart = useMemo(
     () =>
       history?.points.map((point) => ({
@@ -215,14 +211,10 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
       })) ?? [],
     [history],
   );
-  const connect = onAddAccount ? (
+  const connect = (
     <Button icon={<Plus size={16} />} onClick={onAddAccount}>
       Add account
     </Button>
-  ) : (
-    <Link className="f-button" to="/settings/institutions">
-      <Plus size={16} /> Add account
-    </Link>
   );
 
   if (overview && !overview.demo && !overview.accounts.length) {
@@ -231,17 +223,13 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
         <PageHeader title="Investments" />
         <InvestmentPreview
           action={
-            onAddAccount ? (
-              <Button
-                tone="primary"
-                icon={<Plus size={16} />}
-                onClick={onAddAccount}
-              >
-                Add account
-              </Button>
-            ) : (
-              connect
-            )
+            <Button
+              tone="primary"
+              icon={<Plus size={16} />}
+              onClick={onAddAccount}
+            >
+              Add account
+            </Button>
           }
         />
       </>
@@ -476,47 +464,37 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
               >
                 {allocationRows.length ? (
                   <div className="investment-allocation-list">
-                    {allocationRows.map((row, index) => (
-                      <div className="investment-allocation-row" key={row.name}>
-                        <div>
-                          <span>
-                            <i
+                    {allocationRows.map((row, index) => {
+                      const color =
+                        allocationColors[index % allocationColors.length];
+                      return (
+                        <div className="investment-allocation-row" key={row.id}>
+                          <div>
+                            <span>
+                              <i style={{ background: color }} />
+                              {allocation === "account"
+                                ? accountName(row.id)
+                                : row.id}
+                            </span>
+                            <span>{money(row.value)}</span>
+                          </div>
+                          <div className="investment-allocation-track">
+                            <span
                               style={{
-                                background:
-                                  allocationColors[
-                                    index % allocationColors.length
-                                  ],
+                                width: `${row.percent}%`,
+                                background: color,
                               }}
                             />
-                            {row.name}
-                          </span>
-                          <span>{money(row.value)}</span>
+                          </div>
+                          <small>
+                            {row.percent.toFixed(1)}%
+                            {negativeAllocation
+                              ? " of absolute position value"
+                              : " of holdings"}
+                          </small>
                         </div>
-                        <div className="investment-allocation-track">
-                          <span
-                            style={{
-                              width: `${grossAllocation ? (Math.abs(row.value) / grossAllocation) * 100 : 0}%`,
-                              background:
-                                allocationColors[
-                                  index % allocationColors.length
-                                ],
-                            }}
-                          />
-                        </div>
-                        <small>
-                          {grossAllocation
-                            ? (
-                                (Math.abs(row.value) / grossAllocation) *
-                                100
-                              ).toFixed(1)
-                            : "0.0"}
-                          %
-                          {negativeAllocation
-                            ? " of absolute position value"
-                            : " of holdings"}
-                        </small>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <p className="investment-allocation-empty">
@@ -588,123 +566,96 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
                 sampleLoading && !holdings.length ? (
                   <Loading />
                 ) : holdings.length ? (
-                  <>
-                    <div className="investment-table-scroll">
-                      <table className="investment-table investment-holdings-table">
-                        <thead>
-                          <tr>
-                            <th>Holding</th>
-                            <th>Account</th>
-                            <th className="numeric">Units</th>
-                            <th className="numeric">Price</th>
-                            <th className="numeric">Value</th>
-                            <th className="numeric">Unrealized gain</th>
-                            <th>
-                              <span className="sr-only">Details</span>
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {holdings.map((holding) => (
-                            <tr key={holding._id}>
-                              <td>
-                                <button
-                                  className="investment-holding-button"
-                                  onClick={(event) =>
-                                    openHolding(
-                                      holding._id,
-                                      event.currentTarget,
-                                    )
-                                  }
-                                >
-                                  <span className="investment-security-mark">
-                                    {holding.security?.isCashEquivalent
-                                      ? "$"
-                                      : (
-                                          holding.security?.ticker ??
-                                          holding.security?.name ??
-                                          "?"
-                                        ).slice(0, 2)}
-                                  </span>
-                                  <span>
-                                    {holding.security?.name ??
-                                      "Security details unavailable"}
-                                    <small>
-                                      {holding.security?.ticker
-                                        ? `${holding.security.ticker} · `
-                                        : ""}
-                                      {securityType(
-                                        holding.security?.type,
-                                        holding.security?.isCashEquivalent,
-                                      )}
-                                    </small>
-                                    <small className="investment-mobile-account">
-                                      {overview.accounts.find(
-                                        (account) =>
-                                          account._id === holding.accountId,
-                                      )?.name ?? "Account"}
-                                    </small>
-                                  </span>
-                                </button>
-                              </td>
-                              <td className="investment-account-cell">
-                                {overview.accounts.find(
-                                  (account) =>
-                                    account._id === holding.accountId,
-                                )?.name ?? "Account"}
-                              </td>
-                              <td className="numeric">
-                                {displayFinancialValue(units(holding.quantity))}
-                              </td>
-                              <td className="numeric">
-                                {holding.price === null
-                                  ? "—"
-                                  : displayFinancialValue(
-                                      unitPrice(
-                                        holding.price,
-                                        holding.currency,
-                                      ),
-                                    )}
-                                <small>{valuedDate(holding.priceDate)}</small>
-                              </td>
-                              <td className="numeric">
-                                {valueLabel(
-                                  holding.valueCents,
-                                  holding.currency,
-                                )}
-                              </td>
-                              <td
-                                className={`numeric ${holding.basisCents === null ? "muted" : holding.valueCents >= holding.basisCents ? "positive" : "negative"}`}
+                  <div className="investment-table-scroll">
+                    <table className="investment-table investment-holdings-table">
+                      <thead>
+                        <tr>
+                          <th>Holding</th>
+                          <th>Account</th>
+                          <th className="numeric">Units</th>
+                          <th className="numeric">Price</th>
+                          <th className="numeric">Value</th>
+                          <th className="numeric">Unrealized gain</th>
+                          <th>
+                            <span className="sr-only">Details</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {holdings.map((holding) => (
+                          <tr key={holding._id}>
+                            <td>
+                              <button
+                                className="investment-holding-button"
+                                onClick={(event) =>
+                                  openHolding(holding._id, event.currentTarget)
+                                }
                               >
-                                {holding.simplefinConnectionId
-                                  ? "Unavailable"
-                                  : holding.basisCents === null
-                                    ? "Unavailable"
-                                    : valueLabel(
-                                        holding.valueCents - holding.basisCents,
-                                        holding.currency,
-                                      )}
-                              </td>
-                              <td>
-                                <button
-                                  className="icon-button"
-                                  aria-label={`View ${holding.security?.name ?? "holding"} details`}
-                                  onClick={(event) =>
-                                    openHolding(
-                                      holding._id,
-                                      event.currentTarget,
-                                    )
-                                  }
-                                >
-                                  <ChevronRight size={16} />
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
+                                <span className="investment-security-mark">
+                                  {holding.security?.isCashEquivalent
+                                    ? "$"
+                                    : (
+                                        holding.security?.ticker ??
+                                        holding.security?.name ??
+                                        "?"
+                                      ).slice(0, 2)}
+                                </span>
+                                <span>
+                                  {holding.security?.name ??
+                                    "Security details unavailable"}
+                                  <small>
+                                    {holding.security?.ticker
+                                      ? `${holding.security.ticker} · `
+                                      : ""}
+                                    {securityType(
+                                      holding.security?.type,
+                                      holding.security?.isCashEquivalent,
+                                    )}
+                                  </small>
+                                  <small className="investment-mobile-account">
+                                    {accountName(holding.accountId)}
+                                  </small>
+                                </span>
+                              </button>
+                            </td>
+                            <td className="investment-account-cell">
+                              {accountName(holding.accountId)}
+                            </td>
+                            <td className="numeric">
+                              {displayFinancialValue(units(holding.quantity))}
+                            </td>
+                            <td className="numeric">
+                              {holding.price === null
+                                ? "—"
+                                : displayFinancialValue(
+                                    unitPrice(holding.price, holding.currency),
+                                  )}
+                              <small>{valuedDate(holding.priceDate)}</small>
+                            </td>
+                            <td className="numeric">
+                              {valueLabel(holding.valueCents, holding.currency)}
+                            </td>
+                            <td
+                              className={`numeric ${holding.simplefinConnectionId || holding.basisCents === null ? "muted" : holding.valueCents >= holding.basisCents ? "positive" : "negative"}`}
+                            >
+                              {unrealizedGain(holding)}
+                            </td>
+                            <td>
+                              <button
+                                className="icon-button"
+                                aria-label={`View ${holding.security?.name ?? "holding"} details`}
+                                onClick={(event) =>
+                                  openHolding(holding._id, event.currentTarget)
+                                }
+                              >
+                                <ChevronRight size={16} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 ) : (
                   <Empty
                     icon={<Landmark size={26} />}
@@ -778,11 +729,7 @@ export function Investments({ onAddAccount }: { onAddAccount?: () => void }) {
                                     : ""}
                                 </small>
                               </td>
-                              <td>
-                                {overview.accounts.find(
-                                  (account) => account._id === event.accountId,
-                                )?.name ?? "Account"}
-                              </td>
+                              <td>{accountName(event.accountId)}</td>
                               <td className="numeric">
                                 {event.amountCents < 0
                                   ? "+"
@@ -927,16 +874,7 @@ function HoldingDetail({
             </div>
             <div>
               <dt>Unrealized gain / loss</dt>
-              <dd>
-                {holding.simplefinConnectionId
-                  ? "Unavailable"
-                  : holding.basisCents === null
-                    ? "Unavailable"
-                    : valueLabel(
-                        holding.valueCents - holding.basisCents,
-                        holding.currency,
-                      )}
-              </dd>
+              <dd>{unrealizedGain(holding)}</dd>
             </div>
             <div>
               <dt>Last synced</dt>

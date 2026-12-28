@@ -4,6 +4,7 @@ import {
   displayMoney as money,
 } from "../lib/amountVisibility";
 import { MerchantEditor } from "./settings/Organization";
+import type { RecurringProposal } from "../../convex/lib/recurringDetection";
 import { mergePaymentStatus } from "../../convex/lib/recurringPayments";
 import { AnimatedMoney } from "../components/folio/AnimatedMoney";
 import { useEffect, useMemo, useState } from "react";
@@ -85,7 +86,6 @@ const frequencies: { value: Fields["frequency"]; label: string }[] = [
 const frequencyName = (frequency: Fields["frequency"]) =>
   frequencies.find((f) => f.value === frequency)?.label ?? frequency;
 
-/** Where a card's statement date came from, shown beside the due date. */
 function statementSource(account: {
   dueDate?: string;
   statementPaidDate?: string;
@@ -104,6 +104,29 @@ function statementSource(account: {
       : "Manual account";
   return "Bank reported";
 }
+// Shared with Dashboard and the near-term forecast so all three wait for every page.
+// eslint-disable-next-line react-refresh/only-export-components
+export function useRecurringPayments(from: string, to: string, enabled = true) {
+  const range = enabled ? { from, to } : "skip";
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.recurring.payments,
+    range,
+    { initialNumItems: 200 },
+  );
+  useEffect(() => {
+    if (status === "CanLoadMore") loadMore(200);
+  }, [status, loadMore]);
+  const automatic = useQuery(api.recurring.automaticPayments, range);
+  // An absent checkmark means unpaid only after every page has arrived.
+  return useMemo(
+    () =>
+      status === "Exhausted" && automatic !== undefined
+        ? mergePaymentStatus(automatic, results)
+        : undefined,
+    [status, automatic, results],
+  );
+}
+
 export function Recurring() {
   useAmountsHidden();
   const [params, setParams] = useSearchParams();
@@ -145,37 +168,19 @@ export function Recurring() {
     filters.kind !== "all" ||
     filters.status !== "all";
   const clearFilters = () => setFilters(emptyRecurringFilters);
-  // Type and status live behind one Filters button; the badge counts the ones in use.
   const detailFilters =
     (filters.kind !== "all" ? 1 : 0) + (filters.status !== "all" ? 1 : 0);
   const end = monthEnd(new Date(`${month}T12:00:00`));
-  const {
-    results: payments,
-    status: paymentStatus,
-    loadMore: loadPayments,
-  } = usePaginatedQuery(
-    api.recurring.payments,
-    { from: month, to: end },
-    { initialNumItems: 200 },
-  );
-  useEffect(() => {
-    if (paymentStatus === "CanLoadMore") loadPayments(200);
-  }, [paymentStatus, loadPayments]);
-  const automatic = useQuery(api.recurring.automaticPayments, {
-    from: month,
-    to: end,
-  });
-  // An absent checkmark means unpaid only after every page has arrived.
-  const paymentsLoaded =
-    paymentStatus === "Exhausted" && automatic !== undefined;
+  const payments = useRecurringPayments(month, end);
+  const paymentsLoaded = payments !== undefined;
   const paidOccurrences = useMemo(
     () =>
       new Set(
-        mergePaymentStatus(automatic ?? [], payments)
+        (payments ?? [])
           .filter((p) => p.paid)
           .map((p) => `${p.recurringId}:${p.date}`),
       ),
-    [payments, automatic],
+    [payments],
   );
   const today = localDate();
   const allOccurrences = useMemo(
@@ -606,20 +611,14 @@ export function Recurring() {
               <Empty
                 icon={<CreditCard size={24} />}
                 title="No statements due this month"
-                description={
-                  creditAccounts.length > 0
-                    ? "Your card payment dates will appear here. Add a reminder if your bank doesn’t provide them."
-                    : "Your card payment dates will appear here."
-                }
+                description="Your card payment dates will appear here. Add a reminder if your bank doesn’t provide them."
                 action={
-                  creditAccounts.length > 0 ? (
-                    <Button
-                      icon={<Plus size={16} />}
-                      onClick={() => setStatementEditor("")}
-                    >
-                      Add statement reminder
-                    </Button>
-                  ) : undefined
+                  <Button
+                    icon={<Plus size={16} />}
+                    onClick={() => setStatementEditor("")}
+                  >
+                    Add statement reminder
+                  </Button>
                 }
               />
             </Panel>
@@ -715,7 +714,7 @@ export function Recurring() {
           </div>
         </section>
       )}
-      {debts.length > 0 && (
+      {(occurrences.length > 0 || debts.length > 0) && (
         <p className="recurring-footnote">
           Checkmarks include matching posted transactions and your manual
           choices. They don’t send payments or change your transactions.{" "}
@@ -741,11 +740,7 @@ export function Recurring() {
         onClose={() => setSuggestions(false)}
         onReview={(draft) => {
           setSuggestions(false);
-          setEditor({
-            ...draft,
-            nextDate:
-              "lastDate" in draft ? String(draft.lastDate) : draft.nextDate,
-          });
+          setEditor(draft);
         }}
       />
       <Modal
@@ -796,7 +791,6 @@ export function Recurring() {
   );
 }
 function RecurringCategory({ categoryId }: { categoryId: Id<"categories"> }) {
-  useAmountsHidden();
   const category = useData().categories.find((item) => item._id === categoryId);
   return (
     <span className="recurring-category">
@@ -881,7 +875,6 @@ export function RecurringEditor({
   initial?: Draft;
   onClose: () => void;
 }) {
-  useAmountsHidden();
   const data = useData(),
     save = useMutation(api.recurring.save),
     remove = useMutation(api.recurring.remove),
@@ -1257,7 +1250,6 @@ function StatementReminderEditor({
   initialAccountId: string;
   onClose: () => void;
 }) {
-  useAmountsHidden();
   const data = useData();
   const accounts = data.accounts.filter(
     (account) => account.kind === "credit" && !account.closed,
@@ -1417,7 +1409,7 @@ function DetectionReview({
 }: {
   open: boolean;
   onClose: () => void;
-  onReview: (draft: Draft) => void;
+  onReview: (draft: RecurringProposal) => void;
 }) {
   useAmountsHidden();
   // `api.recurring.detect` only uses the UTC calendar day, so keep the query
@@ -1425,10 +1417,7 @@ function DetectionReview({
   const [queryNow, setQueryNow] = useState(utcDayStart);
   useEffect(() => {
     if (!open) return;
-    const sync = () => {
-      const next = utcDayStart();
-      setQueryNow((prev) => (prev === next ? prev : next));
-    };
+    const sync = () => setQueryNow(utcDayStart());
     sync();
     const timer = setInterval(sync, 60_000);
     return () => clearInterval(timer);

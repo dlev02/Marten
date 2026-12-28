@@ -6,7 +6,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "../lib/convex";
 import { useSearchParams } from "react-router-dom";
 import { Copy, RefreshCw, Save, Trash2 } from "lucide-react";
-import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { Doc } from "../../convex/_generated/dataModel";
 import { api } from "../../convex/_generated/api";
 import {
   runForecast,
@@ -35,7 +35,6 @@ type SavedScenario = Doc<"forecastScenarios">;
 type PendingChange = { type: "load"; id: string } | { type: "fresh" };
 
 export function Forecast({ onAddAccount }: { onAddAccount: () => void }) {
-  useAmountsHidden();
   const [params, setParams] = useSearchParams();
   const mode = params.get("view") === "near-term" ? "near-term" : "long-term";
   return (
@@ -53,20 +52,29 @@ export function Forecast({ onAddAccount }: { onAddAccount: () => void }) {
           { value: "near-term", label: "Near term" },
         ]}
       />
-      {mode === "near-term" ? (
-        <NearTermForecast onAddAccount={onAddAccount} />
-      ) : (
-        <LongTermForecast onAddAccount={onAddAccount} />
-      )}
+      {mode === "near-term" && <NearTermForecast onAddAccount={onAddAccount} />}
+      <LongTermForecast
+        active={mode === "long-term"}
+        onAddAccount={onAddAccount}
+      />
     </div>
   );
 }
 
-function LongTermForecast({ onAddAccount }: { onAddAccount: () => void }) {
+function LongTermForecast({
+  active,
+  onAddAccount,
+}: {
+  active: boolean;
+  onAddAccount: () => void;
+}) {
   useAmountsHidden();
   const [today] = useState(localDate);
-  const baseline = useQuery(api.forecasting.baseline, { asOfDate: today });
-  const scenarios = useQuery(api.forecasting.list, {});
+  const baseline = useQuery(
+    api.forecasting.baseline,
+    active ? { asOfDate: today } : "skip",
+  );
+  const scenarios = useQuery(api.forecasting.list, active ? {} : "skip");
   const save = useMutation(api.forecasting.save);
   const remove = useMutation(api.forecasting.remove);
   const { busy, run } = useTask();
@@ -123,6 +131,7 @@ function LongTermForecast({ onAddAccount }: { onAddAccount: () => void }) {
       return undefined;
     }
   }, [scenarios, compareId, inputs]);
+  if (!active) return null;
   const dirty =
     !!inputs &&
     (!loaded || JSON.stringify(inputs) !== JSON.stringify(loaded.inputs));
@@ -411,7 +420,7 @@ function LongTermForecast({ onAddAccount }: { onAddAccount: () => void }) {
                 if (!loaded) return;
                 void run(async () => {
                   await remove({
-                    id: loaded._id as Id<"forecastScenarios">,
+                    id: loaded._id,
                     expectedRevision: loaded.revision,
                   });
                   setDeleting(false);
@@ -438,20 +447,29 @@ function LongTermForecast({ onAddAccount }: { onAddAccount: () => void }) {
           </p>
           <div className="forecast-history-summary">
             <h3>Income and spending estimate</h3>
-            <p>
-              {baseline.history.observedMonths} months with activity between{" "}
-              {dateLabel(baseline.history.from)} and{" "}
-              {dateLabel(baseline.history.to)}.{" "}
-              {baseline.history.complete
-                ? "The recorded entries in this date range were fully read; this does not prove complete bank coverage."
-                : "The date range exceeds the supported read limit. Enter income and spending manually."}
-            </p>
-            <p>
-              Monthly income {money(baseline.inputs.monthlyIncomeCents, false)}{" "}
-              · living spending{" "}
-              {money(baseline.inputs.monthlySpendingCents, false)}. Review
-              sparse history, refunds, and one-time expenses.
-            </p>
+            {baseline.history.complete &&
+            baseline.history.observedMonths !== null ? (
+              <>
+                <p>
+                  {baseline.history.observedMonths} months with activity between{" "}
+                  {dateLabel(baseline.history.from)} and{" "}
+                  {dateLabel(baseline.history.to)}. The recorded entries in this
+                  date range were fully read. This does not prove complete bank
+                  coverage.
+                </p>
+                <p>
+                  Monthly income{" "}
+                  {money(baseline.inputs.monthlyIncomeCents, false)} · living
+                  spending {money(baseline.inputs.monthlySpendingCents, false)}.
+                  Review sparse history, refunds, and one-time expenses.
+                </p>
+              </>
+            ) : (
+              <p>
+                The date range exceeds the supported read limit. Enter income
+                and spending manually.
+              </p>
+            )}
           </div>
           <div className="forecast-table-scroll">
             <table>

@@ -130,42 +130,28 @@ export function CashFlowTimeline({
                 ) : null
               }
             />
-            <Bar
-              dataKey="income"
-              name="Income"
-              fill="#87bba7"
-              maxBarSize={40}
-              radius={[3, 3, 0, 0]}
-              animationDuration={550}
-              isAnimationActive={!reduced}
-              onClick={(_, index) => onSelect(index)}
-              cursor="pointer"
-            >
-              {data.map((_, index) => (
-                <Cell
-                  key={index}
-                  fillOpacity={index === selectedIndex ? 1 : 0.55}
-                />
-              ))}
-            </Bar>
-            <Bar
-              dataKey="outflow"
-              name="Expenses"
-              fill="#e7a49a"
-              maxBarSize={40}
-              radius={[0, 0, 3, 3]}
-              animationDuration={550}
-              isAnimationActive={!reduced}
-              onClick={(_, index) => onSelect(index)}
-              cursor="pointer"
-            >
-              {data.map((_, index) => (
-                <Cell
-                  key={index}
-                  fillOpacity={index === selectedIndex ? 1 : 0.55}
-                />
-              ))}
-            </Bar>
+            {[
+              { dataKey: "income", name: "Income", fill: "#87bba7" },
+              { dataKey: "outflow", name: "Expenses", fill: "#e7a49a" },
+            ].map((bar) => (
+              <Bar
+                key={bar.dataKey}
+                {...bar}
+                maxBarSize={40}
+                radius={bar.dataKey === "income" ? [3, 3, 0, 0] : [0, 0, 3, 3]}
+                animationDuration={550}
+                isAnimationActive={!reduced}
+                onClick={(_, index) => onSelect(index)}
+                cursor="pointer"
+              >
+                {data.map((_, index) => (
+                  <Cell
+                    key={index}
+                    fillOpacity={index === selectedIndex ? 1 : 0.55}
+                  />
+                ))}
+              </Bar>
+            ))}
             <Line
               dataKey="savings"
               name="Net cash flow"

@@ -22,7 +22,7 @@ import {
   YAxis,
 } from "recharts";
 
-import { chartColors } from "../../lib/constants";
+import { chartColors } from "../../../convex/lib/chartDefaults";
 import { useReducedMotion } from "../../lib/useReducedMotion";
 import "./charts.css";
 function ChartTooltip({
@@ -183,14 +183,10 @@ export function FlowChart({
   data,
   stacked = false,
   report = "cashflow",
-  selectedIndex,
-  onSelect,
 }: {
   data: { label: string; income: number; expense: number; savings: number }[];
   stacked?: boolean;
   report?: string;
-  selectedIndex?: number;
-  onSelect?: (index: number) => void;
 }) {
   useAmountsHidden();
   return (
@@ -232,55 +228,31 @@ export function FlowChart({
             iconSize={8}
             wrapperStyle={{ fontSize: 12, paddingTop: 12 }}
           />
-          {report !== "spending" && (
-            <Bar
-              name="Income"
-              dataKey="income"
-              fill="#71b9a0"
-              radius={[4, 4, 0, 0]}
-              stackId={stacked ? "all" : undefined}
-              maxBarSize={40}
-              animationDuration={500}
-              isAnimationActive={false}
-              onClick={onSelect ? (_, index) => onSelect(index) : undefined}
-              cursor={onSelect ? "pointer" : undefined}
-            >
-              {data.map((_, index) => (
-                <Cell
-                  key={index}
-                  fillOpacity={
-                    selectedIndex === undefined || selectedIndex === index
-                      ? 1
-                      : 0.55
-                  }
+          {[
+            {
+              dataKey: "income",
+              name: "Income",
+              fill: "#71b9a0",
+              hideFor: "spending",
+            },
+            {
+              dataKey: "expense",
+              name: "Expenses",
+              fill: "#f39a77",
+              hideFor: "income",
+            },
+          ].map(
+            ({ hideFor, ...bar }) =>
+              report !== hideFor && (
+                <Bar
+                  key={bar.dataKey}
+                  {...bar}
+                  radius={[4, 4, 0, 0]}
+                  stackId={stacked ? "all" : undefined}
+                  maxBarSize={40}
+                  isAnimationActive={false}
                 />
-              ))}
-            </Bar>
-          )}{" "}
-          {report !== "income" && (
-            <Bar
-              name="Expenses"
-              dataKey="expense"
-              fill="#f39a77"
-              radius={[4, 4, 0, 0]}
-              stackId={stacked ? "all" : undefined}
-              maxBarSize={40}
-              animationDuration={500}
-              isAnimationActive={false}
-              onClick={onSelect ? (_, index) => onSelect(index) : undefined}
-              cursor={onSelect ? "pointer" : undefined}
-            >
-              {data.map((_, index) => (
-                <Cell
-                  key={index}
-                  fillOpacity={
-                    selectedIndex === undefined || selectedIndex === index
-                      ? 1
-                      : 0.55
-                  }
-                />
-              ))}
-            </Bar>
+              ),
           )}
         </BarChart>
       </ResponsiveContainer>
@@ -290,45 +262,40 @@ export function FlowChart({
 export function SpendingDonut({
   data,
   total,
-  small = false,
   active = null,
   onHover,
 }: {
-  data: { name: string; value: number; color?: string }[];
+  data: BreakdownDatum[];
   total: number;
-  small?: boolean;
   active?: string | null;
-  onHover?: (name: string | null) => void;
+  onHover?: (id: string | null) => void;
 }) {
   useAmountsHidden();
+  const activeRow = data.find((row) => row.id === active);
   return (
-    <div
-      className={`donut ${small ? "small" : ""}`}
-      onMouseLeave={() => onHover?.(null)}
-    >
+    <div className="donut small" onMouseLeave={() => onHover?.(null)}>
       <ResponsiveContainer width="100%" height="100%">
         <PieChart>
           <Pie
             data={data}
             dataKey="value"
             nameKey="name"
-            innerRadius={small ? 56 : 83}
-            outerRadius={small ? 76 : 108}
+            innerRadius={56}
+            outerRadius={76}
             paddingAngle={data.length > 1 ? 2 : 0}
             stroke="none"
-            animationDuration={500}
             isAnimationActive={false}
-            onMouseEnter={(_, index) => onHover?.(data[index]?.name ?? null)}
+            onMouseEnter={(_, index) => onHover?.(data[index]?.id ?? null)}
           >
             {data.map((d, i) => (
               <Cell
-                key={d.name}
+                key={d.id}
                 fill={d.color ?? chartColors[i % chartColors.length]}
-                className={`dashboard-donut-slice ${active && active !== d.name ? "dimmed" : ""}`}
+                className={`dashboard-donut-slice ${active && active !== d.id ? "dimmed" : ""}`}
                 tabIndex={0}
                 role="img"
                 aria-label={`${d.name}: ${money(d.value)}`}
-                onFocus={() => onHover?.(d.name)}
+                onFocus={() => onHover?.(d.id)}
                 onBlur={() => onHover?.(null)}
               />
             ))}
@@ -336,31 +303,24 @@ export function SpendingDonut({
         </PieChart>
       </ResponsiveContainer>
       <div className="donut-center">
-        <span>
-          {data.some((row) => row.name === active) ? active : "Total spending"}
-        </span>
-        <strong>
-          {money(
-            data.find((row) => row.name === active)?.value ?? total,
-            false,
-          )}
-        </strong>
+        <span>{activeRow?.name ?? "Total spending"}</span>
+        <strong>{money(activeRow?.value ?? total, false)}</strong>
       </div>
     </div>
   );
 }
 
-type BreakdownDatum = { name: string; value: number; color?: string };
-/**
- * Hover highlights a shape and its legend row; an optional click selects one
- * shape (by name) so the page can drill into it. Both stay name-keyed because a
- * chart shows one report kind at a time.
- */
+type BreakdownDatum = {
+  id: string;
+  name: string;
+  value: number;
+  color?: string;
+};
 type CellHover = {
   active: string | null;
-  onHover: (name: string | null) => void;
+  onHover: (id: string | null) => void;
   selected?: string | null;
-  onSelect?: (name: string) => void;
+  onSelect: (id: string) => void;
 };
 function pressKey(event: { key: string; preventDefault: () => void }) {
   if (event.key === "Enter" || event.key === " ") {
@@ -376,34 +336,34 @@ function TreemapCell({
   width,
   height,
   name,
+  id,
   value,
   color,
   index,
   hover,
 }: TreemapNode & { hover: CellHover }) {
   useAmountsHidden();
-  if (depth !== 1) return <g />;
+  if (depth !== 1 || typeof id !== "string") return <g />;
   const labelFits = width >= 90 && height >= 54;
   const maxCharacters = Math.max(1, Math.floor((width - 20) / 7));
   const label =
     name.length > maxCharacters ? `${name.slice(0, maxCharacters - 1)}…` : name;
   const state =
-    hover.active === null ? "" : hover.active === name ? "active" : "dimmed";
-  const selectable = !!hover.onSelect;
-  const selected = hover.selected === name;
+    hover.active === null ? "" : hover.active === id ? "active" : "dimmed";
+  const selected = hover.selected === id;
   return (
     <g
       className={`report-treemap-cell ${state} ${selected ? "selected" : ""}`}
+      role="button"
+      aria-pressed={selected}
       tabIndex={0}
-      role={selectable ? "button" : "img"}
-      aria-pressed={selectable ? selected : undefined}
       aria-label={`${name}: ${money(value)}`}
-      onMouseEnter={() => hover.onHover(name)}
-      onFocus={() => hover.onHover(name)}
+      onMouseEnter={() => hover.onHover(id)}
+      onFocus={() => hover.onHover(id)}
       onBlur={() => hover.onHover(null)}
-      onClick={() => hover.onSelect?.(name)}
+      onClick={() => hover.onSelect(id)}
       onKeyDown={(event) => {
-        if (selectable && pressKey(event)) hover.onSelect?.(name);
+        if (pressKey(event)) hover.onSelect(id);
       }}
     >
       <rect
@@ -441,12 +401,11 @@ export function BreakdownLegend({
   note,
   children,
 }: {
-  rows: { name: string; value: number; color: string }[];
+  rows: { id: string; name: string; value: number; color: string }[];
   active: string | null;
-  onHover: (name: string | null) => void;
-  /** Name of the selected row; clicking a row toggles it when `onSelect` is given. */
+  onHover: (id: string | null) => void;
   selected?: string | null;
-  onSelect?: (name: string) => void;
+  onSelect: (id: string) => void;
   note?: string;
   children?: ReactNode;
 }) {
@@ -456,37 +415,22 @@ export function BreakdownLegend({
       className={`report-legend ${active ? "has-active" : ""} ${selected ? "has-selected" : ""}`}
       onMouseLeave={() => onHover(null)}
     >
-      {rows.map((row) =>
-        onSelect ? (
-          <button
-            key={row.name}
-            type="button"
-            className={`interactive ${active === row.name ? "active" : ""} ${selected === row.name ? "selected" : ""}`}
-            aria-pressed={selected === row.name}
-            onMouseEnter={() => onHover(row.name)}
-            onFocus={() => onHover(row.name)}
-            onBlur={() => onHover(null)}
-            onClick={() => onSelect(row.name)}
-          >
-            <span className="report-dot" style={{ background: row.color }} />
-            <span>{row.name}</span>
-            <strong>{money(row.value)}</strong>
-          </button>
-        ) : (
-          <div
-            key={row.name}
-            className={`interactive ${active === row.name ? "active" : ""}`}
-            tabIndex={0}
-            onMouseEnter={() => onHover(row.name)}
-            onFocus={() => onHover(row.name)}
-            onBlur={() => onHover(null)}
-          >
-            <span className="report-dot" style={{ background: row.color }} />
-            <span>{row.name}</span>
-            <strong>{money(row.value)}</strong>
-          </div>
-        ),
-      )}
+      {rows.map((row) => (
+        <button
+          key={row.id}
+          type="button"
+          className={`interactive ${active === row.id ? "active" : ""} ${selected === row.id ? "selected" : ""}`}
+          aria-pressed={selected === row.id}
+          onMouseEnter={() => onHover(row.id)}
+          onFocus={() => onHover(row.id)}
+          onBlur={() => onHover(null)}
+          onClick={() => onSelect(row.id)}
+        >
+          <span className="report-dot" style={{ background: row.color }} />
+          <span>{row.name}</span>
+          <strong>{money(row.value)}</strong>
+        </button>
+      ))}
       {children}
       {note && <p className="muted">{note}</p>}
     </div>
@@ -501,7 +445,7 @@ export function BreakdownTreemap({
   data: BreakdownDatum[];
   label: string;
   selected?: string | null;
-  onSelect?: (name: string) => void;
+  onSelect: (id: string) => void;
 }) {
   useAmountsHidden();
   const [active, setActive] = useState<string | null>(null);

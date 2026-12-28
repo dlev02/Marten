@@ -3,9 +3,8 @@ import {
   useAmountsHidden,
   displayMoney as money,
 } from "../../lib/amountVisibility";
-import { mergePaymentStatus } from "../../../convex/lib/recurringPayments";
-import { useEffect, useId, useMemo, useState } from "react";
-import { usePaginatedQuery, useQuery } from "../../lib/convex";
+import { useRecurringPayments } from "../Recurring";
+import { useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertCircle, ArrowDownLeft, ArrowUpRight, Info } from "lucide-react";
 import {
@@ -19,7 +18,6 @@ import {
   YAxis,
 } from "recharts";
 import { moneyAxisProps, tick } from "../../components/folio/chartAxisProps";
-import { api } from "../../../convex/_generated/api";
 import { Button, Empty, Loading } from "../../components/folio/ui";
 import { Select } from "../../components/folio/Select";
 import { useData } from "../../lib/data";
@@ -28,6 +26,12 @@ import { cashRunway, runwayDate, type RunwayHorizon } from "./cashRunway";
 import { ForecastPreview } from "./ForecastPreview";
 import "./nearTerm.css";
 
+function allowanceCents(value: string) {
+  const cents = Math.round(Number(value) * 100);
+  return /^\d+(\.\d{0,2})?$/.test(value) && Number.isSafeInteger(cents)
+    ? cents
+    : null;
+}
 const shortDate = (date: string) =>
   dateLabel(date, { month: "short", day: "numeric" });
 
@@ -60,21 +64,9 @@ export function NearTermForecast({
   const accountId = accounts.some((account) => account._id === selectedAccount)
     ? selectedAccount
     : "";
-  const {
-    results: payments,
-    status,
-    loadMore,
-  } = usePaginatedQuery(
-    api.recurring.payments,
-    { from, to },
-    { initialNumItems: 200 },
-  );
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(200);
-  }, [status, loadMore]);
-  const automatic = useQuery(api.recurring.automaticPayments, { from, to });
+  const payments = useRecurringPayments(from, to);
   const forecast = useMemo(() => {
-    if (status !== "Exhausted" || automatic === undefined) return null;
+    if (!payments) return null;
     try {
       return {
         result: cashRunway({
@@ -82,7 +74,7 @@ export function NearTermForecast({
           days,
           accounts: data.accounts,
           schedules: data.recurring,
-          payments: mergePaymentStatus(automatic, payments),
+          payments,
           accountId: accountId || undefined,
           dailySpendingCents,
         }),
@@ -98,20 +90,16 @@ export function NearTermForecast({
       };
     }
   }, [
-    status,
     today,
     days,
     data.accounts,
     data.recurring,
     payments,
-    automatic,
     accountId,
     dailySpendingCents,
   ]);
   const result = forecast?.result;
-  const validAllowance =
-    /^\d+(\.\d{0,2})?$/.test(allowance) &&
-    Number.isSafeInteger(Math.round(Number(allowance) * 100));
+  const validAllowance = allowanceCents(allowance) !== null;
   const merchantName = (id: string) =>
     data.merchants.find((merchant) => merchant._id === id)?.name ??
     "Recurring item";
@@ -181,12 +169,8 @@ export function NearTermForecast({
               onChange={(event) => {
                 const value = event.target.value;
                 setAllowance(value);
-                const cents = Math.round(Number(value) * 100);
-                if (
-                  /^\d+(\.\d{0,2})?$/.test(value) &&
-                  Number.isSafeInteger(cents)
-                )
-                  setDailySpendingCents(cents);
+                const cents = allowanceCents(value);
+                if (cents !== null) setDailySpendingCents(cents);
               }}
               onBlur={() => setAllowance(String(dailySpendingCents / 100))}
             />
