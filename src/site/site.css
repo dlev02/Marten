@@ -5,10 +5,14 @@
   --site-ground: var(--canvas);
   --site-ink: var(--text);
   --site-muted: var(--muted);
+  --site-muted-strong: color-mix(
+    in oklab,
+    var(--site-muted) 60%,
+    var(--site-ink)
+  );
   --site-line: var(--border);
   --site-accent: var(--accent);
   --site-accent-ink: var(--accent-ink);
-  --site-petrol: #1f3d52;
   --site-petrol-deep: #14293a;
   --site-petrol-ink: #eaf2f7;
   --site-petrol-muted: #a9c3d4;
@@ -205,15 +209,7 @@
 .site-landing {
   overflow-x: clip;
 }
-.site[data-scene="hero"] {
-  --site-ground: var(--canvas);
-}
-.site[data-scene="morning"] {
-  --site-ground: var(--canvas);
-}
-.site[data-scene="midday"] {
-  --site-ground: var(--site-warm);
-}
+.site[data-scene="midday"],
 .site[data-scene="afternoon"] {
   --site-ground: var(--site-warm);
 }
@@ -367,6 +363,8 @@
   display: block;
   width: 100%;
   height: auto;
+  background: var(--surface);
+  aspect-ratio: 1440 / 820;
 }
 .browser-frame img.shot-dark {
   display: none;
@@ -376,10 +374,6 @@
 }
 .dark .browser-frame img.shot-light {
   display: none;
-}
-.browser-frame img {
-  background: var(--surface);
-  aspect-ratio: 1440 / 820;
 }
 
 /* Landing: the day ----------------------------------------------------------- */
@@ -678,12 +672,6 @@
 .closing .hero-actions .site-button.ghost:hover {
   background: color-mix(in oklab, var(--site-petrol-ink) 10%, transparent);
 }
-.closing small {
-  display: block;
-  margin-top: 14px;
-  color: var(--site-petrol-muted);
-  font-size: 13px;
-}
 .site[data-scene="night"] .site-footer {
   color: var(--site-petrol-ink);
 }
@@ -789,19 +777,12 @@
   font-size: 12px;
   color: color-mix(in oklab, currentColor 60%, transparent);
 }
-.site-footer .site-button.kofi {
-  background: var(--site-ink);
-  color: var(--site-ground);
-}
 .site[data-scene="night"] .site-footer .site-button.kofi {
   background: #8fc7e6;
   color: var(--site-petrol-deep);
 }
 
 /* Documents (privacy, terms, security, about) -------------------------------- */
-.site-paper {
-  --site-ground: var(--canvas);
-}
 .doc {
   max-width: var(--site-max);
   margin: 0 auto;
@@ -812,11 +793,6 @@
 }
 /* Short pages read as a single column; the rail only earns its place on long policies. */
 .doc-essay {
-  --site-muted-strong: color-mix(
-    in oklab,
-    var(--site-muted) 60%,
-    var(--site-ink)
-  );
   grid-template-columns: minmax(0, 1fr);
   max-width: calc(68ch + var(--site-gutter) * 2);
 }
@@ -951,7 +927,7 @@
   color: var(--site-muted);
   max-width: 50ch;
 }
-.faq-search {
+.site .faq-page .faq-search {
   margin: 28px 0 8px;
   display: flex;
   align-items: center;
@@ -963,14 +939,14 @@
   background: var(--surface);
   color: var(--site-muted);
 }
-.faq-search:focus-within {
+.site .faq-page .faq-search:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.faq-search input:focus-visible {
+.site .faq-page .faq-search input:focus-visible {
   outline: none;
 }
-.faq-search input {
+.site .faq-page .faq-search input {
   min-width: 0;
   flex: 1;
   border: 0;
@@ -979,10 +955,10 @@
   font-size: 15px;
   color: var(--site-ink);
 }
-.faq-group {
+.site .faq-page .faq-group {
   margin-top: 36px;
 }
-.faq-group h2 {
+.site .faq-page .faq-group h2 {
   font-size: 15px;
   font-family: var(--font-app);
   font-weight: 600;
@@ -991,10 +967,10 @@
   color: var(--site-muted);
   margin-bottom: 6px;
 }
-.faq-entry {
+.site .faq-page .faq-entry {
   border-bottom: 1px solid var(--site-line);
 }
-.faq-entry summary {
+.site .faq-page .faq-entry summary {
   list-style: none;
   cursor: pointer;
   display: flex;
@@ -1006,24 +982,24 @@
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-.faq-entry summary::-webkit-details-marker {
+.site .faq-page .faq-entry summary::-webkit-details-marker {
   display: none;
 }
-.faq-entry summary svg {
+.site .faq-page .faq-entry summary svg {
   flex: none;
   color: var(--site-muted);
   transition: transform 240ms var(--ease-out);
 }
-.faq-entry[open] summary svg {
+.site .faq-page .faq-entry[open] summary svg {
   transform: rotate(180deg);
 }
-.faq-entry > div {
+.site .faq-page .faq-entry > div {
   padding: 0 0 18px;
   color: var(--site-muted);
   max-width: 68ch;
   line-height: 1.65;
 }
-.faq-empty {
+.site .faq-page .faq-empty {
   padding: 32px 0;
   color: var(--site-muted);
 }
@@ -1076,10 +1052,6 @@
 .support .support-way {
   padding: 14px 16px;
   border-radius: 12px;
-}
-.support .support-note {
-  margin-top: 40px;
-  font-size: 13px;
 }
 
 /* Responsive ---------------------------------------------------------------- */
@@ -1135,8 +1107,6 @@
     width: 82px;
     height: 86px;
   }
-}
-@media (max-width: 960px) {
   .site-nav,
   .site-actions .site-button {
     display: none;
@@ -1222,7 +1192,6 @@
 /* Dark appearance ------------------------------------------------------------ */
 .dark .site {
   --site-warm: #1f1e1a;
-  --site-petrol: #15283a;
   --site-petrol-deep: #0f1f2b;
 }
 .dark .site[data-scene="evening"] {
@@ -1234,12 +1203,6 @@
 
 /* Changelog ---------------------------------------------------------------- */
 .changelog {
-  /* Secondary text that still has to be read: muted pulled toward ink (about 7:1). */
-  --site-muted-strong: color-mix(
-    in oklab,
-    var(--site-muted) 60%,
-    var(--site-ink)
-  );
   max-width: var(--site-max);
   margin: 0 auto;
   padding: clamp(40px, 7vw, 88px) var(--site-gutter) clamp(64px, 8vw, 120px);

@@ -327,78 +327,6 @@
 .connect-account {
   padding-top: 24px;
 }
-.connect-hero {
-  text-align: center;
-  max-width: 340px;
-  margin: 0 auto 22px;
-}
-.connect-symbol {
-  height: 62px;
-  width: 62px;
-  border-radius: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--hover);
-  color: var(--text);
-}
-.connect-hero h2 {
-  font-size: 22px;
-  letter-spacing: -0.5px;
-  margin: 17px 0 8px;
-  font-weight: 600;
-}
-.connect-hero p {
-  font-size: 13px;
-  color: var(--muted);
-  line-height: 1.7;
-  margin: 0;
-}
-.connection-choices {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.connection-choices > button {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  padding: 17px 15px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: transparent;
-  color: var(--muted);
-  text-align: left;
-}
-.connection-choices > button.selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 5%, transparent);
-  color: var(--accent);
-}
-.connection-choices > button > span {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  gap: 5px;
-}
-.connection-choices strong {
-  font-size: 13px;
-  color: var(--text);
-  font-weight: 500;
-}
-.connection-choices small {
-  font-size: 11px;
-  color: var(--muted);
-}
-.connection-security {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  color: var(--muted);
-  font-size: 11px;
-  margin: 20px 0;
-}
 .connect-providers {
   display: grid;
   gap: 10px;
@@ -467,20 +395,6 @@
 .connect-provider:hover:not(:disabled) .connect-provider-arrow {
   color: var(--text);
   transform: translateX(2px);
-}
-.connect-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.connect-divider::before,
-.connect-divider::after {
-  content: "";
-  height: 1px;
-  background: var(--border);
-  flex: 1;
 }
 @media (prefers-reduced-motion: reduce) {
   .connect-provider,
@@ -984,24 +898,21 @@
   margin-top: 8px;
 }
 @media (max-width: 600px) {
-  .institutions-heading {
-    flex-wrap: wrap;
-  }
   .institution-card-top {
     flex-wrap: wrap;
   }
-  .institution-status {
-    margin-left: 46px;
+  .institution-card-top .institution-status {
+    margin-left: 42px;
   }
   .institution-accounts {
     padding-left: 0;
+    margin-left: 0;
   }
   .institution-card {
     padding: 15px;
   }
 }
 
-/* Provider selection starts with the service; Plaid product choice is disclosed inline. */
 .connect-intro {
   text-align: left;
   padding: 8px 0 4px;
@@ -1036,9 +947,6 @@
   gap: 16px;
   text-align: left;
   padding: 0;
-}
-.plaid-product-choice > .btn {
-  justify-self: end;
 }
 .institution-account-group + .institution-account-group {
   margin-top: 20px;
@@ -1075,7 +983,6 @@
   padding: 3px;
 }
 .institution-accounts .institution-account-group a {
-  min-height: 44px;
   padding-left: 36px;
 }
 .institution-account-group a span {
@@ -1086,20 +993,6 @@
   display: block;
   color: var(--muted);
   font-size: 11px;
-}
-.institution-card-top > div {
-  min-width: 0;
-}
-@media (max-width: 600px) {
-  .institution-card-top {
-    flex-wrap: wrap;
-  }
-  .institution-card-top .institution-status {
-    margin-left: 42px;
-  }
-  .institution-accounts {
-    margin-left: 0;
-  }
 }
 
 .connection-attention {

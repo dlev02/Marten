@@ -38,11 +38,6 @@
   margin: 0 0 24px;
   font-size: 13px;
 }
-.auth-forgot {
-  text-align: right;
-  margin-top: -3px;
-  font-size: 13px;
-}
 .auth-error {
   margin: 0;
   padding: 10px 12px;

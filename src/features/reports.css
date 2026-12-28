@@ -55,9 +55,6 @@
   font-weight: 600;
   letter-spacing: -0.5px;
 }
-.cashflow-money-panel {
-  padding: 10px;
-}
 .report-toolbar,
 .report-section-heading,
 .report-nav,
@@ -120,57 +117,6 @@
 .report-chart-panel {
   margin-bottom: 25px;
 }
-/* .flow-chart's own padding supplies the panel's 20px text inset. */
-.report-chart-panel > .flow-chart {
-  margin: 10px 0 20px;
-  height: 315px;
-}
-.report-trend-heading {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 0 24px 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.report-trend-heading strong {
-  color: var(--text);
-  font-weight: 500;
-}
-.report-period-options {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 20px;
-}
-.report-period-options button {
-  padding: 6px 10px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  cursor: pointer;
-}
-.report-period-options button:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.report-period-options button[aria-pressed="true"] {
-  border-color: var(--border);
-  background: var(--hover);
-  color: var(--text);
-  font-weight: 600;
-}
-.report-trend-note {
-  text-align: center;
-  margin: 12px 20px 22px;
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.6;
-}
 .report-section-heading {
   margin-top: 28px;
   margin-bottom: 16px;
@@ -178,24 +124,6 @@
 .report-section-heading h2 {
   font-size: 17px;
   font-weight: 600;
-}
-.report-select-label,
-.report-filters > label {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.reports-page select,
-.report-filters input[type="date"] {
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 8px 11px;
-  font-size: 13px;
-  min-height: 35px;
 }
 .report-filters {
   flex-wrap: wrap;
@@ -225,15 +153,6 @@
 }
 .report-filter-active {
   color: var(--blue);
-}
-.reports-page .report-select-label {
-  align-items: center;
-  flex-direction: row;
-}
-.report-filters > .report-stack {
-  flex-direction: row;
-  gap: 7px;
-  color: var(--text);
 }
 .report-stack input {
   accent-color: var(--accent);
@@ -388,8 +307,6 @@
   grid-template-columns: 8px minmax(0, 1fr) auto;
   gap: 9px;
   align-items: center;
-  font-size: 13px;
-  width: 100%;
   text-align: left;
   color: var(--text);
   background: transparent;
@@ -439,12 +356,6 @@
   .report-extra-filters {
     grid-template-columns: 1fr 1fr;
   }
-  .report-total {
-    padding: 0 14px;
-  }
-  .report-totals {
-    padding: 18px 0;
-  }
   .report-total strong {
     font-size: 23px;
   }
@@ -462,17 +373,9 @@
     padding: 0 22px 25px;
     gap: 0;
   }
-  .report-filters > label {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 6px;
-  }
   .report-chart-panel .panel-header {
     flex-wrap: wrap;
     gap: 10px;
-  }
-  .report-chart-panel .panel-header > span {
-    font-size: 11px;
   }
   .report-table th,
   .report-table td {

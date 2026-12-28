@@ -4,10 +4,6 @@
 .forecast-page > .page-header {
   margin-bottom: 5px;
 }
-.forecast-intro {
-  color: var(--muted);
-  margin-bottom: 19px;
-}
 .forecast-page > .tabs {
   margin-bottom: 22px;
 }
@@ -52,12 +48,6 @@
   grid-column: 1 / -1;
   padding: 24px 0 0;
   min-width: 0;
-}
-.forecast-section-heading p,
-.forecast-ledger-heading p {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 13px;
 }
 .forecast-assumptions .forecast-section-heading {
   margin-bottom: 20px;
@@ -582,7 +572,6 @@
 }
 .forecast-baseline > p {
   margin-bottom: 20px;
-  color: var(--muted);
 }
 .forecast-history-summary {
   margin-bottom: 22px;
@@ -649,10 +638,6 @@
   .forecast-workspace {
     grid-template-columns: minmax(0, 1fr);
   }
-  .forecast-projection {
-    grid-column: 1;
-    grid-row: 1;
-  }
   .forecast-assumptions {
     grid-column: 1;
     grid-row: 2;
@@ -689,9 +674,6 @@
   }
   .forecast-chart {
     height: 315px;
-  }
-  .forecast-invalid {
-    grid-row: 1;
   }
 }
 @media (max-width: 760px) {
@@ -753,9 +735,6 @@
   }
   .forecast-year-inspector dl {
     gap: 18px;
-  }
-  .forecast-ledger-note {
-    padding: 18px;
   }
   .forecast-footer-actions {
     flex-wrap: wrap;
