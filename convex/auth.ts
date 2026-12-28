@@ -154,14 +154,6 @@ const passwordProvider = ConvexCredentials<DataModel>({
 
     if (flow === "signUp") {
       const secret = validateNewPassword(params.password);
-      const existing = await lookupAccount(ctx, email);
-      if (existing?.account.secret && !isPbkdf2Hash(existing.account.secret))
-        await verifyAndUpgradeLegacyPassword(
-          ctx,
-          existing.account,
-          email,
-          secret,
-        );
       try {
         const created = await createAccount(ctx, {
           provider: "password",

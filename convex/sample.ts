@@ -186,6 +186,7 @@ export async function seedSample(
       19,
       20,
       21,
+      ...(month === 7 ? [18] : []),
       ...Array.from(
         { length: month === 9 ? 17 : 30 },
         (_, i) =>

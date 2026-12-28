@@ -28,6 +28,7 @@ import {
   recordMerchantAlias,
   releaseMerchantAlias,
 } from "./lib/merchantAliases";
+import { sniffImage } from "./lib/merchantImageValidation";
 
 export const saveGroup = userMutation({
   args: {
@@ -45,6 +46,12 @@ export const saveGroup = userMutation({
       await ctx.db.patch(id, fields);
       return id;
     }
+    const groups = await ctx.db
+      .query("groups")
+      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+      .take(200);
+    if (groups.length >= 200)
+      throw new ConvexError("A workspace can have up to 200 groups.");
     return await ctx.db.insert("groups", { userId: ctx.userId, ...fields });
   },
 });
@@ -70,6 +77,12 @@ export async function saveCategoryForUser(
     await ctx.db.patch(id, fields);
     return id;
   }
+  const categories = await ctx.db
+    .query("categories")
+    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+    .take(500);
+  if (categories.length >= 500)
+    throw new ConvexError("A workspace can have up to 500 categories.");
   return await ctx.db.insert("categories", { userId: ctx.userId, ...fields });
 }
 export const saveCategory = userMutation({
@@ -88,46 +101,44 @@ export async function saveMerchantForUser(
   ctx: UserWrite,
   { id, name, color }: { id?: Id<"merchants">; name: string; color: string },
 ) {
-  {
-    name = text(name);
-    const normalizedName = normalize(name);
-    color = text(color, 40);
-    const existing = await ctx.db
-      .query("merchants")
-      .withIndex("by_userId_and_normalizedName", (q) =>
-        q.eq("userId", ctx.userId).eq("normalizedName", normalizedName),
-      )
-      .unique();
-    if (existing && existing._id !== id)
-      throw new ConvexError(
-        "That merchant already exists. Merge the merchants instead.",
-      );
-    // This merchant now owns the name, so an old alias for it no longer applies.
-    await releaseMerchantAlias(ctx, ctx.userId, normalizedName);
-    if (id) {
-      const before = await owned(ctx, id);
-      await ctx.db.patch(id, { name, color, normalizedName });
-      // Banks keep sending the old statement name; remember it so the next
-      // sync lands on this merchant instead of recreating the old one. Only
-      // reindex transactions when the normalized name actually changed.
-      if (before.normalizedName !== normalizedName) {
-        await recordMerchantAlias(ctx, ctx.userId, before.normalizedName, id);
-        await ctx.scheduler.runAfter(0, internal.settings.reindexMerchant, {
-          userId: ctx.userId,
-          merchantId: id,
-          cursor: null,
-        });
-      }
-      return id;
+  name = text(name);
+  const normalizedName = normalize(name);
+  color = text(color, 40);
+  const existing = await ctx.db
+    .query("merchants")
+    .withIndex("by_userId_and_normalizedName", (q) =>
+      q.eq("userId", ctx.userId).eq("normalizedName", normalizedName),
+    )
+    .unique();
+  if (existing && existing._id !== id)
+    throw new ConvexError(
+      "That merchant already exists. Merge the merchants instead.",
+    );
+  // This merchant now owns the name, so an old alias for it no longer applies.
+  await releaseMerchantAlias(ctx, ctx.userId, normalizedName);
+  if (id) {
+    const before = await owned(ctx, id);
+    await ctx.db.patch(id, { name, color, normalizedName });
+    // Banks keep sending the old statement name; remember it so the next
+    // sync lands on this merchant instead of recreating the old one. Only
+    // reindex transactions when the normalized name actually changed.
+    if (before.normalizedName !== normalizedName) {
+      await recordMerchantAlias(ctx, ctx.userId, before.normalizedName, id);
+      await ctx.scheduler.runAfter(0, internal.settings.reindexMerchant, {
+        userId: ctx.userId,
+        merchantId: id,
+        cursor: null,
+      });
     }
-    return await ctx.db.insert("merchants", {
-      userId: ctx.userId,
-      name,
-      normalizedName,
-      color,
-      transactionCount: 0,
-    });
+    return id;
   }
+  return await ctx.db.insert("merchants", {
+    userId: ctx.userId,
+    name,
+    normalizedName,
+    color,
+    transactionCount: 0,
+  });
 }
 export const saveMerchant = userMutation({
   args: {
@@ -251,11 +262,20 @@ export async function mergeMerchantsForUser(
   await ctx.db.delete(sourceId);
   return { done: true, cursor: rows.continueCursor, updated: rows.page.length };
 }
-/** Recurring schedules, rule actions and saved reports follow a merged merchant. */
-async function moveMerchantReferences(
+async function readSavedReportsForUser(ctx: UserRead, action = "merge") {
+  const reports = await ctx.db
+    .query("savedReports")
+    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+    .take(101);
+  if (reports.length > 100)
+    throw new ConvexError(`Too many saved reports to ${action} at once.`);
+  return reports;
+}
+async function retargetMergeReferences<K extends "merchantId" | "categoryId">(
   ctx: UserWrite,
-  sourceId: Id<"merchants">,
-  targetId: Id<"merchants">,
+  field: K,
+  sourceId: Doc<"recurring">[K],
+  targetId: Doc<"recurring">[K],
 ) {
   const recurring = await ctx.db
     .query("recurring")
@@ -264,8 +284,18 @@ async function moveMerchantReferences(
   if (recurring.length > 500)
     throw new ConvexError("Too many recurring items to merge at once.");
   for (const r of recurring)
-    if (r.merchantId === sourceId)
-      await ctx.db.patch(r._id, { merchantId: targetId });
+    if (r[field] === sourceId)
+      await ctx.db.patch(r._id, { [field]: targetId });
+  for (const report of await readSavedReportsForUser(ctx))
+    if ((report[field] as string | undefined) === sourceId)
+      await ctx.db.patch(report._id, { [field]: targetId });
+}
+/** Recurring schedules, rule actions and saved reports follow a merged merchant. */
+async function moveMerchantReferences(
+  ctx: UserWrite,
+  sourceId: Id<"merchants">,
+  targetId: Id<"merchants">,
+) {
   const rules = await ctx.db
     .query("rules")
     .withIndex("by_userId_and_order", (q) => q.eq("userId", ctx.userId))
@@ -275,15 +305,7 @@ async function moveMerchantReferences(
       await ctx.db.patch(r._id, {
         actions: { ...r.actions, merchantId: targetId },
       });
-  const reports = await ctx.db
-    .query("savedReports")
-    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-    .take(101);
-  if (reports.length > 100)
-    throw new ConvexError("Too many saved reports to merge at once.");
-  for (const report of reports)
-    if (report.merchantId === sourceId)
-      await ctx.db.patch(report._id, { merchantId: targetId });
+  await retargetMergeReferences(ctx, "merchantId", sourceId, targetId);
 }
 export const mergeMerchants = userMutation({
   args: {
@@ -415,24 +437,7 @@ export async function mergeCategoriesForUser(
         changed = true;
       if (changed) await ctx.db.patch(rule._id, { actions, conditions });
     }
-    const recurring = await ctx.db
-      .query("recurring")
-      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-      .take(501);
-    if (recurring.length > 500)
-      throw new ConvexError("Too many recurring items to merge at once.");
-    for (const r of recurring)
-      if (r.categoryId === sourceId)
-        await ctx.db.patch(r._id, { categoryId: targetId });
-    const reports = await ctx.db
-      .query("savedReports")
-      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
-      .take(101);
-    if (reports.length > 100)
-      throw new ConvexError("Too many saved reports to merge at once.");
-    for (const report of reports)
-      if (report.categoryId === sourceId)
-        await ctx.db.patch(report._id, { categoryId: targetId });
+    await retargetMergeReferences(ctx, "categoryId", sourceId, targetId);
     if (!rows.restart) await ctx.db.delete(sourceId);
   }
   return { done: rows.isDone && !rows.restart, cursor: rows.cursor, updated };
@@ -464,6 +469,12 @@ export async function saveTagForUser(
     await ctx.db.patch(id, fields);
     return id;
   }
+  const tags = await ctx.db
+    .query("tags")
+    .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+    .take(200);
+  if (tags.length >= 200)
+    throw new ConvexError("A workspace can have up to 200 tags.");
   return await ctx.db.insert("tags", { userId: ctx.userId, ...fields });
 }
 export const saveTag = userMutation({
@@ -500,6 +511,10 @@ export const deleteTag = userMutation({
               tagIds: rule.actions.tagIds.filter((tag) => tag !== id),
             },
           });
+      const reports = await readSavedReportsForUser(ctx, "update");
+      for (const report of reports)
+        if (report.tagId === id)
+          await ctx.db.patch(report._id, { tagId: undefined });
       if (!rows.restart) await ctx.db.delete(id);
     }
     return { done: rows.isDone && !rows.restart, cursor: rows.cursor };
@@ -507,17 +522,7 @@ export const deleteTag = userMutation({
 });
 async function validateRule(
   ctx: UserRead,
-  fields: typeof ruleFields extends never
-    ? never
-    : {
-        conditions: { field: string; operator: string; value: string }[];
-        actions: {
-          merchantId?: Id<"merchants">;
-          categoryId?: Id<"categories">;
-          tagIds?: Id<"tags">[];
-          splits?: { categoryId: Id<"categories">; amountCents: number }[];
-        };
-      },
+  fields: Pick<RuleInput, "conditions" | "actions">,
 ) {
   if (
     !fields.conditions.length ||
@@ -653,10 +658,6 @@ export const previewRule = userQuery({
       .order("desc")
       .paginate({
         ...args.paginationOpts,
-        numItems: Math.min(
-          args.paginationOpts.numItems,
-          PREVIEW_RULE_MAX_ITEMS,
-        ),
         maximumBytesRead: Math.min(
           args.paginationOpts.maximumBytesRead ?? PREVIEW_RULE_MAX_BYTES,
           PREVIEW_RULE_MAX_BYTES,
@@ -682,66 +683,64 @@ export async function applyRuleForUser(
     paginationOpts: { cursor: string | null; numItems: number };
   },
 ) {
-  {
-    if (args.paginationOpts.numItems > 100)
-      throw new ConvexError("Apply to at most 100 transactions at a time.");
-    const rule = await owned(ctx, args.id);
-    // Newest first: recent imports are what a rule is usually meant to fix,
-    // and a caller that stops early has still covered them.
-    const rows = await ctx.db
-      .query("transactions")
-      .withIndex("by_userId_and_date", (q) => q.eq("userId", ctx.userId))
-      .order("desc")
-      .paginate(args.paginationOpts);
-    const merchantDeltas: MerchantCountDeltas = new Map();
-    let updated = 0;
-    const verified = createVerifiedRefs();
-    const merchantName = merchantNameLookup(ctx, verified);
-    for (const tx of rows.page) {
-      if (
-        tx.removedFromBank ||
-        !ruleSplitsFit(tx.amountCents, rule.actions.splits) ||
-        !(await matchesTransaction(rule, tx, merchantName))
-      )
-        continue;
-      const next = { ...tx, ...rule.actions };
-      await validateTransaction(ctx, next, verified);
-      await ctx.db.patch(tx._id, {
-        ...rule.actions,
-        referenceCommit: ctx.db.vars.commitTs,
-        ...(rule.actions.splits !== undefined ? { splitDraft: undefined } : {}),
-        searchText: await refreshSearch(ctx, next, verified),
-        updatedAt: Date.now(),
-        editedFields: [
-          ...new Set([...tx.editedFields, ...Object.keys(rule.actions)]),
-        ],
-      });
-      await changeMerchantCount(
-        ctx,
-        tx.merchantId,
-        next.merchantId,
-        merchantDeltas,
-      );
-      await ctx.db.insert("activity", {
-        userId: ctx.userId,
-        transactionId: tx._id,
-        message: `Applied rule “${rule.name}”`,
-        ...(ctx.agent
-          ? {
-              actor: ctx.agent.name,
-              ...(ctx.agent.grantId ? { grantId: ctx.agent.grantId } : {}),
-            }
-          : {}),
-      });
-      updated++;
-    }
-    await flushMerchantCountDeltas(ctx, merchantDeltas);
-    return {
-      updated,
-      isDone: rows.isDone,
-      continueCursor: rows.continueCursor,
-    };
+  if (args.paginationOpts.numItems > 100)
+    throw new ConvexError("Apply to at most 100 transactions at a time.");
+  const rule = await owned(ctx, args.id);
+  // Newest first: recent imports are what a rule is usually meant to fix,
+  // and a caller that stops early has still covered them.
+  const rows = await ctx.db
+    .query("transactions")
+    .withIndex("by_userId_and_date", (q) => q.eq("userId", ctx.userId))
+    .order("desc")
+    .paginate(args.paginationOpts);
+  const merchantDeltas: MerchantCountDeltas = new Map();
+  let updated = 0;
+  const verified = createVerifiedRefs();
+  const merchantName = merchantNameLookup(ctx, verified);
+  for (const tx of rows.page) {
+    if (
+      tx.removedFromBank ||
+      !ruleSplitsFit(tx.amountCents, rule.actions.splits) ||
+      !(await matchesTransaction(rule, tx, merchantName))
+    )
+      continue;
+    const next = { ...tx, ...rule.actions };
+    await validateTransaction(ctx, next, verified);
+    await ctx.db.patch(tx._id, {
+      ...rule.actions,
+      referenceCommit: ctx.db.vars.commitTs,
+      ...(rule.actions.splits !== undefined ? { splitDraft: undefined } : {}),
+      searchText: await refreshSearch(ctx, next, verified),
+      updatedAt: Date.now(),
+      editedFields: [
+        ...new Set([...tx.editedFields, ...Object.keys(rule.actions)]),
+      ],
+    });
+    await changeMerchantCount(
+      ctx,
+      tx.merchantId,
+      next.merchantId,
+      merchantDeltas,
+    );
+    await ctx.db.insert("activity", {
+      userId: ctx.userId,
+      transactionId: tx._id,
+      message: `Applied rule “${rule.name}”`,
+      ...(ctx.agent
+        ? {
+            actor: ctx.agent.name,
+            ...(ctx.agent.grantId ? { grantId: ctx.agent.grantId } : {}),
+          }
+        : {}),
+    });
+    updated++;
   }
+  await flushMerchantCountDeltas(ctx, merchantDeltas);
+  return {
+    updated,
+    isDone: rows.isDone,
+    continueCursor: rows.continueCursor,
+  };
 }
 export const applyRule = userMutation({
   args: { id: v.id("rules"), paginationOpts: paginationOptsValidator },
@@ -813,10 +812,14 @@ export const storeMerchantLogo = internalMutation({
     );
     if (merchant.logoStorageId)
       await ctx.storage.delete(merchant.logoStorageId);
-    await ctx.db.patch(args.merchantId, { logoStorageId: args.storageId });
+    await ctx.db.patch(args.merchantId, {
+      logoStorageId: args.storageId,
+      logoUrl: undefined,
+    });
     return null;
   },
 });
+const ALLOWED_LOGO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 export const uploadMerchantLogo = userAction({
   args: {
     merchantId: v.id("merchants"),
@@ -827,9 +830,16 @@ export const uploadMerchantLogo = userAction({
   handler: async (ctx, args): Promise<null> => {
     await ctx.runQuery(api.settings.merchantForUpload, { id: args.merchantId });
     if (
-      !["image/jpeg", "image/png", "image/webp"].includes(args.contentType) ||
+      !ALLOWED_LOGO_TYPES.has(args.contentType) ||
       args.bytes.byteLength > 2 * 1024 * 1024 ||
       !args.bytes.byteLength
+    )
+      throw new ConvexError("Choose a JPEG, PNG, or WebP image up to 2 MB.");
+    const sniffed = sniffImage(new Uint8Array(args.bytes));
+    if (
+      !sniffed ||
+      !ALLOWED_LOGO_TYPES.has(sniffed) ||
+      sniffed !== args.contentType
     )
       throw new ConvexError("Choose a JPEG, PNG, or WebP image up to 2 MB.");
     await ctx.runMutation(internal.providerSecurity.reserveMedia, {
@@ -837,7 +847,7 @@ export const uploadMerchantLogo = userAction({
       operation: "merchantLogoUpload",
     });
     const storageId = await ctx.storage.store(
-      new Blob([args.bytes], { type: args.contentType }),
+      new Blob([args.bytes], { type: sniffed }),
     );
     try {
       await ctx.runMutation(internal.settings.storeMerchantLogo, {

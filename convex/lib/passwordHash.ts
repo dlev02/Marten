@@ -17,7 +17,7 @@ function toHex(bytes: Uint8Array): string {
   );
 }
 
-function fromHex(hex: string): Uint8Array | null {
+function fromHex(hex: string): Uint8Array<ArrayBuffer> | null {
   if (!hex.length || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex))
     return null;
   const bytes = new Uint8Array(hex.length / 2);
@@ -77,17 +77,15 @@ export async function verifyPasswordPbkdf2(
     iterations > MAX_ITERATIONS
   )
     return false;
-  const saltBytes = fromHex(parts[2]);
+  const salt = fromHex(parts[2]);
   const expected = fromHex(parts[3]);
   if (
-    !saltBytes ||
+    !salt ||
     !expected ||
-    saltBytes.length !== SALT_BYTES ||
+    salt.length !== SALT_BYTES ||
     expected.length !== HASH_BITS / 8
   )
     return false;
-  const salt = new Uint8Array(new ArrayBuffer(saltBytes.length));
-  salt.set(saltBytes);
   const actual = await derivePbkdf2(password, salt, iterations);
   return constantTimeEqual(actual, expected);
 }

@@ -4,16 +4,89 @@ import { validateHostname, sniffImage } from "./merchantImageValidation";
 import { safeWebsiteRequest } from "./safeWebsiteRequest";
 const MAX_IMAGE = 2 * 1024 * 1024;
 const MAX_HTML = 512 * 1024;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "net.uk",
+  "me.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "edu.au",
+  "gov.au",
+  "co.nz",
+  "net.nz",
+  "org.nz",
+  "govt.nz",
+  "ac.nz",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "ac.jp",
+  "go.jp",
+  "co.kr",
+  "co.in",
+  "org.in",
+  "net.in",
+  "gov.in",
+  "ac.in",
+  "com.br",
+  "org.br",
+  "net.br",
+  "gov.br",
+  "com.mx",
+  "com.cn",
+  "co.za",
+  "com.sg",
+  "com.hk",
+  "com.tw",
+  "com.tr",
+  "com.ar",
+  "co.il",
+  "co.id",
+  "co.th",
+  "com.ph",
+  "com.vn",
+  "com.my",
+  "com.eg",
+  "com.ng",
+  "com.pk",
+  "com.ua",
+  "com.pl",
+  "com.ru",
+  "com.co",
+  "co.cc",
+]);
+
+function logoRootHost(host: string): string {
+  if (!host.startsWith("www.")) return host;
+  const stripped = host.slice(4);
+  const labels = stripped.split(".");
+  if (
+    labels.length >= 3 ||
+    (labels.length === 2 && !TWO_LABEL_PUBLIC_SUFFIXES.has(stripped))
+  )
+    return stripped;
+  return host;
+}
 
 function websiteUrl(value: string, base: string, host: string): URL {
   const url = new URL(value.replace(/&amp;/g, "&"), base);
-  const target = validateHostname(url.href);
-  // Keep requests on the merchant's own host/subdomains; never query logo services.
-  const root = host.replace(/^www\./, "");
   if (
+    url.href.length > 2048 ||
     url.protocol !== "https:" ||
-    (target !== root && !target.endsWith(`.${root}`))
+    url.username ||
+    url.password ||
+    url.port
   )
+    throw new Error("Unsupported logo location");
+  const target = validateHostname(url.hostname);
+  // Keep requests on the merchant's own host/subdomains; never query logo services.
+  const root = logoRootHost(host);
+  if (target !== root && !target.endsWith(`.${root}`))
     throw new Error("Unsupported logo location");
   return url;
 }
@@ -26,46 +99,20 @@ async function readWebsite(
 ) {
   for (let redirects = 0; redirects <= 3; redirects++) {
     const result = await safeWebsiteRequest(url, limit, signal);
-    const response = new Response(result.bytes, {
-      status: result.status,
-      headers: result.location ? { Location: result.location } : {},
-    });
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      await response.body?.cancel();
-      const location = response.headers.get("location");
-      if (!location || redirects === 3) throw new Error("Too many redirects");
-      url = websiteUrl(location, url.href, host);
+    if (REDIRECT_STATUSES.has(result.status)) {
+      if (!result.location || redirects === 3)
+        throw new Error("Too many redirects");
+      url = websiteUrl(result.location, url.href, host);
       continue;
     }
     if (
-      !response.ok ||
-      !response.body ||
-      Number(response.headers.get("content-length")) > limit
-    ) {
-      await response.body?.cancel();
+      result.status < 200 ||
+      result.status >= 300 ||
+      result.bytes.byteLength === 0 ||
+      result.bytes.byteLength > limit
+    )
       throw new Error("Website response unavailable");
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > limit) throw new Error("Website response too large");
-        chunks.push(value);
-      }
-    } finally {
-      await reader.cancel();
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return { bytes, url: url.href };
+    return { bytes: result.bytes, url: url.href };
   }
   throw new Error("Website unavailable");
 }

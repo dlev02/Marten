@@ -31,7 +31,7 @@ function checkScore(value: ScoreValue): ScoreValue {
   date(value.date);
   if (
     value.date < "1900-01-01" ||
-    value.date > new Date().toISOString().slice(0, 10)
+    value.date > new Date(Date.now() + 86400000).toISOString().slice(0, 10)
   )
     throw new ConvexError(
       "Choose the date the score was reported, up to today.",

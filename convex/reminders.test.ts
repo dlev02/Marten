@@ -156,6 +156,9 @@ describe("reminder consent and ownership", () => {
     await f.alice.action(api.reminderDelivery.requestVerification, {
       purpose: "plaid",
     });
+    expect(await f.alice.query(api.reminders.settings, {})).toMatchObject({
+      verificationPending: false,
+    });
     const code = mail[0].textContent.match(/\b\d{8}\b/)![0];
     await expect(
       f.alice.action(api.reminderDelivery.verifyEmail, { code }),
@@ -456,9 +459,10 @@ describe("local calendar boundaries", () => {
       (await f.alice.mutation(api.reminders.claimBrowser, { batchId: uuid() }))
         ?.count,
     ).toBe(2);
+    const past = await fixture();
     now = Date.parse("2026-09-15T14:10:00Z");
     expect(
-      await f.alice.mutation(api.reminders.claimBrowser, {
+      await past.alice.mutation(api.reminders.claimBrowser, {
         batchId: uuid("2"),
       }),
     ).toBeNull();
@@ -550,7 +554,7 @@ describe("local calendar boundaries", () => {
     });
 
     // (a) Before local delivery time (08:55 Chicago < 09:00): sweep schedules zero
-    // sendDue actions, and both claimEmail and claimBrowser return null without reading transactions.
+    // dispatchEmail mutations, and both claimEmail and claimBrowser return null without reading transactions.
     now = Date.parse("2026-09-11T13:55:00Z");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -625,7 +629,7 @@ describe("local calendar boundaries", () => {
           categoryId: f.categoryId,
           originalName: `Sample Tx ${i}`,
           amountCents: 2000 + i,
-          date: "2026-09-10",
+          date: "2026-09-12",
           pending: false,
           reviewed: true,
           hidden: false,

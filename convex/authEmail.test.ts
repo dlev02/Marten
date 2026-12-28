@@ -362,6 +362,12 @@ describe("real Password provider reset flow", () => {
     const afterWrong = await t.run((ctx) => ctx.db.get(created!._id));
     expect(afterWrong?.secret).toBe(legacyHash);
 
+    // signUp on an existing legacy Scrypt account must fail without upgrading its hash.
+    await expect(signUp(alice)).rejects.toThrow("already exists");
+    expect((await t.run((ctx) => ctx.db.get(created!._id)))?.secret).toBe(
+      legacyHash,
+    );
+
     // Correct password verifies legacy Scrypt in the action and upgrades stored hash to PBKDF2.
     expect((await signIn(oldPassword)).tokens?.token !== undefined).toBe(true);
     const upgraded = await t.run((ctx) => ctx.db.get(created!._id));

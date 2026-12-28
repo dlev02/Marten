@@ -41,13 +41,7 @@ export async function recordMerchantAlias(
   normalizedName: string,
   merchantId: Id<"merchants">,
 ) {
-  const existing = await ctx.db
-    .query("merchantAliases")
-    .withIndex("by_userId_and_normalizedName", (q) =>
-      q.eq("userId", userId).eq("normalizedName", normalizedName),
-    )
-    .take(10);
-  for (const row of existing) await ctx.db.delete(row._id);
+  await releaseMerchantAlias(ctx, userId, normalizedName);
   await ctx.db.insert("merchantAliases", {
     userId,
     normalizedName,
