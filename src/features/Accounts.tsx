@@ -57,7 +57,7 @@ import { NetWorthChart } from "../components/folio/charts";
 import { AccountForm } from "./accounts/AddAccount";
 import { ResumeSyncing, StopSyncing } from "./accounts/AccountSync";
 import { ConnectionAttention } from "./accounts/ConnectionAttention";
-import { PageHeader } from "../components/folio/PageHeader";
+import { AddAccountButton, PageHeader } from "../components/folio/PageHeader";
 import { elapsedLabel, writtenByLabel } from "../lib/provenance";
 import "./accounts/accounts.css";
 
@@ -75,12 +75,16 @@ const groups = [
 ] as const;
 function rangeStart(period: string, today: string) {
   const end = new Date(today + "T12:00:00");
+  const day = end.getDate();
+  end.setDate(1);
   if (period === "1M") end.setMonth(end.getMonth() - 1);
   else if (period === "3M") end.setMonth(end.getMonth() - 3);
   else if (period === "6M") end.setMonth(end.getMonth() - 6);
   else if (period === "1Y") end.setFullYear(end.getFullYear() - 1);
   else if (period === "YTD") return `${today.slice(0, 4)}-01-01`;
   else end.setFullYear(end.getFullYear() - 10);
+  const lastDay = new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate();
+  end.setDate(Math.min(day, lastDay));
   return localDate(end);
 }
 const periods = ["1M", "3M", "6M", "YTD", "1Y", "ALL"];
@@ -109,13 +113,7 @@ function isAccountActiveConnection(account: Doc<"accounts">, data: Metadata) {
   return false;
 }
 /** Two live copies one connection reports separately; these can merge as they are. */
-function isSameActiveConnection(
-  a: Doc<"accounts">,
-  b: Doc<"accounts">,
-  data: Metadata,
-) {
-  if (!isAccountActiveConnection(a, data) || !isAccountActiveConnection(b, data))
-    return false;
+function isSameActiveConnection(a: Doc<"accounts">, b: Doc<"accounts">) {
   return (
     (!!a.itemId &&
       a.itemId === b.itemId &&
@@ -149,6 +147,16 @@ function isLikelyDuplicate(a: Doc<"accounts">, b: Doc<"accounts">) {
   if (/^\d{4}$/.test(a.mask) && a.mask === b.mask) return true;
   return a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
 }
+function attentionStatus(
+  attention: "reconnect" | "wait" | "admin" = "reconnect",
+) {
+  return {
+    label: attention === "wait" ? "Update delayed" : "Reconnect needed",
+    color: "var(--warning)",
+    attention,
+  };
+}
+
 function accountConnection(
   account: Doc<"accounts">,
   institutions: Metadata["institutions"],
@@ -174,14 +182,7 @@ function accountConnection(
       account.bankProvider === "lunchflow"
         ? "Lunch Flow import"
         : "SimpleFIN import";
-    if (conn?.status === "error") {
-      const attention = conn.attention ?? "reconnect";
-      return {
-        label: attention === "wait" ? "Update delayed" : "Reconnect needed",
-        color: "var(--warning)",
-        attention,
-      };
-    }
+    if (conn?.status === "error") return attentionStatus(conn.attention);
     if (conn?.status === "disconnected")
       return { label: "Imports stopped", color: "var(--muted)" };
     if (conn?.status === "syncing")
@@ -189,14 +190,8 @@ function accountConnection(
     return { label: providerLabel, color: "var(--muted)" };
   }
   const item = institutions.find((row) => row._id === account.itemId);
-  if (item?.status === "error" || item?.pendingReconnect) {
-    const attention = item.attention ?? "reconnect";
-    return {
-      label: attention === "wait" ? "Update delayed" : "Reconnect needed",
-      color: "var(--warning)",
-      attention,
-    };
-  }
+  if (item?.status === "error" || item?.pendingReconnect)
+    return attentionStatus(item.attention);
   switch (item?.status) {
     case "connected":
       if (account.presentInLastSync === false)
@@ -225,13 +220,30 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
     client = useConvex(),
     toast = useToast();
   const selected = data.accounts.find((a) => a._id === params.get("account"));
-  const assets = data.accounts
-      .filter((a) => a.kind !== "credit" && a.kind !== "loan")
-      .reduce((sum, a) => sum + accountNetWorth(a), 0),
-    liabilities = -data.accounts
-      .filter((a) => a.kind === "credit" || a.kind === "loan")
-      .reduce((sum, a) => sum + accountNetWorth(a), 0),
+  const balances = groups.map(({ kind, name }) => {
+    const debt = kind === "credit" || kind === "loan";
+    const net = data.accounts
+      .filter((a) => a.kind === kind)
+      .reduce((sum, a) => sum + accountNetWorth(a), 0);
+    return { kind, name, debt, amount: debt ? -net : net };
+  });
+  const total = (debt: boolean) =>
+    balances.reduce(
+      (sum, row) => sum + (row.debt === debt ? row.amount : 0),
+      0,
+    );
+  const assets = total(false),
+    liabilities = total(true),
     netWorth = assets - liabilities;
+  const balanceRows = (debt: boolean) =>
+    balances
+      .filter((row) => row.debt === debt && row.amount !== 0)
+      .map((row) => (
+        <div className="balance-sheet-line" key={row.kind}>
+          <span>{row.name}</span>
+          <strong>{money(row.amount, false)}</strong>
+        </div>
+      ));
   const chart = useMemo(
     () =>
       (history?.points ?? []).map((p) => ({
@@ -288,9 +300,7 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
         >
           Export balances
         </Button>
-        <Button tone="primary" icon={<Plus size={16} />} onClick={onAddAccount}>
-          Add account
-        </Button>
+        <AddAccountButton onClick={onAddAccount} />
       </PageHeader>
       <ConnectionAttention onAddAccount={onAddAccount} />
       {!data.accounts.length ? (
@@ -548,23 +558,7 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
                     }}
                   />
                 </div>
-                {groups
-                  .filter((g) => !["credit", "loan"].includes(g.kind))
-                  .map((g) => {
-                    const amount = data.accounts
-                      .filter((a) => a.kind === g.kind)
-                      .reduce((sum, a) => sum + accountNetWorth(a), 0);
-                    return amount !== 0 ? (
-                      <div className="balance-sheet-line" key={g.kind}>
-                        <span>
-                          {g.kind === "investment"
-                            ? "Retirement & brokerage"
-                            : g.name}
-                        </span>
-                        <strong>{money(amount, false)}</strong>
-                      </div>
-                    ) : null;
-                  })}
+                {balanceRows(false)}
                 <div className="balance-sheet-total liabilities">
                   <div>
                     <span className="balance-sheet-dot debt" />
@@ -572,19 +566,7 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
                   </div>
                   <strong>{money(liabilities, false)}</strong>
                 </div>
-                {groups
-                  .filter((g) => ["credit", "loan"].includes(g.kind))
-                  .map((g) => {
-                    const amount = -data.accounts
-                      .filter((a) => a.kind === g.kind)
-                      .reduce((sum, a) => sum + accountNetWorth(a), 0);
-                    return amount !== 0 ? (
-                      <div className="balance-sheet-line" key={g.kind}>
-                        <span>{g.name}</span>
-                        <strong>{money(amount, false)}</strong>
-                      </div>
-                    ) : null;
-                  })}
+                {balanceRows(true)}
                 <div className="balance-sheet-net">
                   <span>Net worth</span>
                   <strong>{money(netWorth, false)}</strong>
@@ -596,6 +578,7 @@ export function Accounts({ onAddAccount }: { onAddAccount: () => void }) {
       )}
       {selected && (
         <AccountDetail
+          key={selected._id}
           account={selected}
           today={today}
           onClose={() => setParams({})}
@@ -643,7 +626,7 @@ function AccountDetail({
     !!likelyDuplicate &&
     accountActive &&
     duplicateActive &&
-    !isSameActiveConnection(account, likelyDuplicate, data);
+    !isSameActiveConnection(account, likelyDuplicate);
   const mergingInto = data.accounts.find(
     (row) => row._id === account.mergeState?.targetId,
   );
@@ -749,23 +732,26 @@ function AccountDetail({
             onAddAccount();
           }}
         />
-        {account.simplefinConnectionId && !connection.attention && (
-          <div className="account-notice">
-            Bank imports run daily and on request from{" "}
-            <Link
-              to={`/settings/institutions#connection-${account.bankProvider ?? "simplefin"}`}
-              onClick={onClose}
-            >
-              Bank connections
-            </Link>
-            . Available history depends on your bank. Posted transactions and
-            supported holdings are imported; statement minimums and due dates
-            are unavailable.
-            {account.simplefinUpdatedAt
-              ? ` The provider last updated this balance ${new Date(account.simplefinUpdatedAt).toLocaleString()}.`
-              : " The provider did not supply a balance update time."}
-          </div>
-        )}
+        {account.simplefinConnectionId &&
+          accountActive &&
+          !account.syncDetached &&
+          !connection.attention && (
+            <div className="account-notice">
+              Bank imports run daily and on request from{" "}
+              <Link
+                to={`/settings/institutions#connection-${account.bankProvider ?? "simplefin"}`}
+                onClick={onClose}
+              >
+                Bank connections
+              </Link>
+              . Available history depends on your bank. Posted transactions and
+              supported holdings are imported; statement minimums and due dates
+              are unavailable.
+              {account.simplefinUpdatedAt
+                ? ` The provider last updated this balance ${new Date(account.simplefinUpdatedAt).toLocaleString()}.`
+                : " The provider did not supply a balance update time."}
+            </div>
+          )}
         {mergingInto && (
           <div className="account-notice account-duplicate-notice">
             <span>Merging into {mergingInto.name} didn’t finish.</span>
@@ -781,31 +767,24 @@ function AccountDetail({
         )}
         {likelyDuplicate && !account.closed && !account.mergeState && (
           <div className="account-notice account-duplicate-notice">
-            {bothActiveDuplicate ? (
-              <>
-                <span>
-                  This looks like the same account as {likelyDuplicate.name}
-                  {likelyDuplicate.mask ? ` · ••${likelyDuplicate.mask}` : ""},
-                  and both are still syncing. Stop syncing the older account
-                  first, then merge them.
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  This looks like the same account as {likelyDuplicate.name}
-                  {likelyDuplicate.mask ? ` · ••${likelyDuplicate.mask}` : ""}
-                  {!duplicateActive ? ", which is no longer connected" : ""}.
-                </span>
-                <Button
-                  onClick={() => {
-                    setMergeInitialId(likelyDuplicate._id);
-                    setMerging(true);
-                  }}
-                >
-                  Review
-                </Button>
-              </>
+            <span>
+              This looks like the same account as {likelyDuplicate.name}
+              {likelyDuplicate.mask ? ` · ••${likelyDuplicate.mask}` : ""}
+              {bothActiveDuplicate
+                ? ", and both are still syncing. Stop syncing the older account first, then merge them."
+                : duplicateActive
+                  ? "."
+                  : ", which is no longer connected."}
+            </span>
+            {!bothActiveDuplicate && (
+              <Button
+                onClick={() => {
+                  setMergeInitialId(likelyDuplicate._id);
+                  setMerging(true);
+                }}
+              >
+                Review
+              </Button>
             )}
           </div>
         )}
@@ -1037,11 +1016,13 @@ function EditAccountModal({
   onClose: () => void;
 }) {
   const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
   return (
     <Modal
       open
       onClose={onClose}
       title="Edit account"
+      busy={busy}
       dirty={dirty}
       dirtyLabel="this account"
     >
@@ -1049,6 +1030,7 @@ function EditAccountModal({
         key={account._id}
         account={account}
         onSaved={onClose}
+        onBusyChange={setBusy}
         onDirtyChange={setDirty}
       />
     </Modal>
@@ -1094,9 +1076,7 @@ function MergeAccount({
   const optionFor = (other: Doc<"accounts">) => {
     const otherActive = isAccountActiveConnection(other, data);
     const disabled =
-      accountActive &&
-      otherActive &&
-      !isSameActiveConnection(account, other, data);
+      accountActive && otherActive && !isSameActiveConnection(account, other);
     return {
       value: other._id,
       label: `${other.name}${other.mask ? ` · ••${other.mask}` : ""}`,
@@ -1169,6 +1149,23 @@ function MergeAccount({
       synced ?? row.updatedAt,
     ).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
   };
+  const mergeCard = (row: Doc<"accounts">, action: "keep" | "remove") => (
+    <div className={`merge-card ${action}`}>
+      <span className="merge-card-tag">
+        {action === "keep" ? "Keep" : "Remove"}
+      </span>
+      <div>
+        <strong>
+          {row.name}
+          {row.mask ? ` · ••${row.mask}` : ""}
+        </strong>
+        <small>
+          {row.institution} · {cardDetail(row)}
+        </small>
+      </div>
+      <strong className="amount">{money(row.balanceCents)}</strong>
+    </div>
+  );
   return (
     <Modal
       open
@@ -1200,19 +1197,7 @@ function MergeAccount({
         )}
         {keep && remove && (
           <div className="merge-cards">
-            <div className="merge-card keep">
-              <span className="merge-card-tag">Keep</span>
-              <div>
-                <strong>
-                  {keep.name}
-                  {keep.mask ? ` · ••${keep.mask}` : ""}
-                </strong>
-                <small>
-                  {keep.institution} · {cardDetail(keep)}
-                </small>
-              </div>
-              <strong className="amount">{money(keep.balanceCents)}</strong>
-            </div>
+            {mergeCard(keep, "keep")}
             {!locked && (
               <Button
                 className="merge-swap"
@@ -1226,19 +1211,7 @@ function MergeAccount({
                 Swap
               </Button>
             )}
-            <div className="merge-card remove">
-              <span className="merge-card-tag">Remove</span>
-              <div>
-                <strong>
-                  {remove.name}
-                  {remove.mask ? ` · ••${remove.mask}` : ""}
-                </strong>
-                <small>
-                  {remove.institution} · {cardDetail(remove)}
-                </small>
-              </div>
-              <strong className="amount">{money(remove.balanceCents)}</strong>
-            </div>
+            {mergeCard(remove, "remove")}
           </div>
         )}
         {keep?.presentInLastSync === false &&
@@ -1347,6 +1320,7 @@ function BalanceImport({
   onClose: () => void;
 }) {
   useAmountsHidden();
+  const { accounts } = useData();
   const input = useRef<HTMLInputElement>(null),
     [rows, setRows] = useState<{ date: string; balanceCents: number }[]>([]),
     [filename, setFilename] = useState(""),
@@ -1355,6 +1329,8 @@ function BalanceImport({
   async function read(file?: File) {
     if (!file) return;
     await run(async () => {
+      setRows([]);
+      setFilename("");
       if (file.size > 1024 * 1024)
         throw new Error("Choose a CSV smaller than 1 MB.");
       const parsed = parseCsv(await file.text());
@@ -1377,15 +1353,18 @@ function BalanceImport({
               .slice(1)
               .filter(
                 (values) =>
-                  matchAccount(values[ai] ?? "", [account]) === account._id,
+                  matchAccount(values[ai] ?? "", accounts) === account._id,
               );
       if (ai >= 0 && !ownRows.length)
         throw new Error(
           "No rows in this file belong to this account. To import several accounts at once, use Import on the Transactions page.",
         );
       // Monarch lists debts as negative balances; Marten stores the amount owed.
+      const marten = header.join(",") === "date,account,institution,balance";
       const invert =
-        ai >= 0 && (account.kind === "credit" || account.kind === "loan");
+        ai >= 0 &&
+        !marten &&
+        (account.kind === "credit" || account.kind === "loan");
       const next = ownRows.map((values, index) => {
         const date = values[di]?.trim();
         if (
@@ -1416,6 +1395,7 @@ function BalanceImport({
   return (
     <Modal
       open
+      busy={busy}
       onClose={onClose}
       title="Import balance history"
       description={`Add historical balances to ${account.name}.`}
@@ -1428,15 +1408,20 @@ function BalanceImport({
           account are used.
         </p>
         <div className="account-notice">
-          An imported date replaces its existing historical balance. Your
-          current account balance stays unchanged.
+          An imported date replaces its existing historical balance.{" "}
+          {account.manual
+            ? "A balance dated on or after the latest saved date also updates your current balance."
+            : "Your current account balance stays unchanged."}
         </div>
         <input
           ref={input}
           type="file"
           accept=".csv,text/csv"
           aria-label="Choose balance CSV"
-          onChange={(e) => void read(e.target.files?.[0])}
+          onChange={(e) => {
+            void read(e.target.files?.[0]);
+            e.target.value = "";
+          }}
           hidden
         />
         <Button
@@ -1467,7 +1452,11 @@ function BalanceImport({
             onClick={() => void submit()}
             disabled={busy || !rows.length}
             icon={
-              busy ? <Loader2 size={16} className="spin" /> : <CheckIcon />
+              busy ? (
+                <Loader2 size={16} className="spin" />
+              ) : (
+                <ArrowRight size={16} />
+              )
             }
           >
             {busy
@@ -1480,8 +1469,4 @@ function BalanceImport({
       </div>
     </Modal>
   );
-}
-function CheckIcon() {
-  useAmountsHidden();
-  return <ArrowRight size={16} />;
 }

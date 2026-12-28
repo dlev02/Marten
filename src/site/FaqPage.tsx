@@ -36,7 +36,7 @@ export function FaqPage() {
   }, [query]);
   const openAll = query.trim().length > 0;
   return (
-    <SiteLayout tone="paper">
+    <SiteLayout>
       <div className="faq-page">
         <header>
           <h1>Questions, answered plainly.</h1>

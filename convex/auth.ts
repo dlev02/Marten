@@ -91,7 +91,7 @@ async function verifyAndUpgradeLegacyPassword(
   account: Doc<"authAccounts">,
   email: string,
   secret: string,
-): Promise<boolean> {
+): Promise<void> {
   const limited = await ctx.runQuery(internal.sessions.isAccountRateLimited, {
     accountId: account._id,
   });
@@ -99,12 +99,11 @@ async function verifyAndUpgradeLegacyPassword(
   const valid =
     typeof account.secret === "string" &&
     (await verifyLegacyScrypt(secret, account.secret));
-  if (!valid) return false;
+  if (!valid) return;
   await modifyAccountCredentials(ctx, {
     provider: "password",
     account: { id: email, secret },
   });
-  return true;
 }
 
 const passwordProvider = ConvexCredentials<DataModel>({
@@ -154,14 +153,6 @@ const passwordProvider = ConvexCredentials<DataModel>({
 
     if (flow === "signUp") {
       const secret = validateNewPassword(params.password);
-      const existing = await lookupAccount(ctx, email);
-      if (existing?.account.secret && !isPbkdf2Hash(existing.account.secret))
-        await verifyAndUpgradeLegacyPassword(
-          ctx,
-          existing.account,
-          email,
-          secret,
-        );
       try {
         const created = await createAccount(ctx, {
           provider: "password",

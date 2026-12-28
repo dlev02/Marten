@@ -52,8 +52,6 @@ import type {
 import "./credit-scores.css";
 
 type Draft = { entry?: Doc<"creditScores">; suggestion?: CreditScoreImport };
-const fullDate = (date: string) =>
-  dateLabel(date, { month: "short", day: "numeric", year: "numeric" });
 const pdfHelp =
   "PDFs stay on this device. Review the details before saving. Files can be up to 10 MB and 20 pages.";
 
@@ -114,21 +112,22 @@ export function CreditScores() {
       if (version === readVersion.current) setReading(false);
     }
   }
+  const importAction = (
+    <div className="credit-import-actions">
+      <Button
+        icon={<FileUp size={16} />}
+        disabled={reading}
+        onClick={() => fileInput.current?.click()}
+      >
+        {reading ? "Reading locally…" : "Import PDF"}
+      </Button>
+      <InfoTip disclosure label="About PDF imports" text={pdfHelp} />
+    </div>
+  );
   return (
     <div className="credit-scores-page">
       <PageHeader title="Credit scores">
-        {!!groups.length && (
-          <div className="credit-import-actions">
-            <Button
-              icon={<FileUp size={16} />}
-              disabled={reading}
-              onClick={() => fileInput.current?.click()}
-            >
-              {reading ? "Reading locally…" : "Import PDF"}
-            </Button>
-            <InfoTip disclosure label="About PDF imports" text={pdfHelp} />
-          </div>
-        )}
+        {!!groups.length && importAction}
         {!!groups.length && (
           <Button
             tone="primary"
@@ -262,20 +261,7 @@ export function CreditScores() {
                 >
                   Add your first score
                 </Button>
-                <div className="credit-import-actions">
-                  <Button
-                    icon={<FileUp size={16} />}
-                    onClick={() => fileInput.current?.click()}
-                    disabled={reading}
-                  >
-                    {reading ? "Reading locally…" : "Import PDF"}
-                  </Button>
-                  <InfoTip
-                    disclosure
-                    label="About PDF imports"
-                    text={pdfHelp}
-                  />
-                </div>
+                {importAction}
               </div>
             }
           />
@@ -304,7 +290,7 @@ export function CreditScores() {
                 <p>Latest score</p>
                 <div className="credit-current-score">{latest?.score}</div>
                 <p>
-                  As of {latest ? fullDate(latest.date) : "—"} ·{" "}
+                  As of {latest ? dateLabel(latest.date) : "—"} ·{" "}
                   {latest?.source}
                 </p>
               </div>
@@ -322,7 +308,7 @@ export function CreditScores() {
                       {change > 0 ? "+" : ""}
                       {change} {Math.abs(change) === 1 ? "point" : "points"}
                     </strong>
-                    <span>since {fullDate(previous.date)}</span>
+                    <span>since {dateLabel(previous.date)}</span>
                   </>
                 )}
               </div>
@@ -353,7 +339,7 @@ export function CreditScores() {
                       {...valueAxisProps([300, 550, 850], String, "left")}
                     />
                     <Tooltip
-                      labelFormatter={(label) => fullDate(String(label))}
+                      labelFormatter={(label) => dateLabel(String(label))}
                       formatter={(value) => [value, "Score"]}
                       contentStyle={{
                         background: "var(--panel)",
@@ -406,7 +392,7 @@ export function CreditScores() {
                 <tbody>
                   {history.map((entry) => (
                     <tr key={entry._id}>
-                      <td>{fullDate(entry.date)}</td>
+                      <td>{dateLabel(entry.date)}</td>
                       <td className="credit-table-score">{entry.score}</td>
                       <td>{entry.source}</td>
                       <td>
@@ -424,7 +410,7 @@ export function CreditScores() {
                           className="settings-edit-button"
                           icon={<Pencil size={13} />}
                           onClick={() => setDraft({ entry })}
-                          aria-label={`Edit score ${entry.score} from ${fullDate(entry.date)}`}
+                          aria-label={`Edit score ${entry.score} from ${dateLabel(entry.date)}`}
                         >
                           Edit
                         </Button>

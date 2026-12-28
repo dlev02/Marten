@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { BankProvider } from "./lib/bankProviders";
+import {
+  importedAccountMatch,
+  suggestExistingAccount,
+} from "./lib/importedAccounts";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -696,3 +700,67 @@ describe.each(["simplefin", "lunchflow"] as const)(
     });
   },
 );
+
+test("importedAccountMatch checks each bank's own institution and suggestExistingAccount requires matching currency", () => {
+  const manualAccount = {
+    _id: "acct-1" as Id<"accounts">,
+    _creationTime: 1,
+    userId: "user-1" as Id<"users">,
+    importName: "Checking",
+    name: "Checking",
+    institution: "Alpha Bank",
+    mask: "1234",
+    kind: "cash" as const,
+    subtype: "checking",
+    balanceCents: 1000,
+    currency: "USD",
+    hidden: false,
+    excludeNetWorth: false,
+    closed: false,
+    manual: true,
+    updatedAt: 1,
+  };
+  const alphaIncoming = {
+    accountId: "a",
+    name: "Checking",
+    mask: "1234",
+    kind: "cash",
+    currency: "USD",
+    institution: "Alpha Bank",
+  };
+  const betaIncoming = {
+    accountId: "b",
+    name: "Checking",
+    mask: "1234",
+    kind: "cash",
+    currency: "USD",
+    institution: "Beta Bank",
+  };
+  expect(
+    importedAccountMatch(
+      [manualAccount],
+      alphaIncoming,
+      [alphaIncoming, betaIncoming],
+    )?._id,
+  ).toBe("acct-1");
+
+  const eurIncoming = { ...alphaIncoming, accountId: "eur", currency: "EUR" };
+  expect(
+    suggestExistingAccount({
+      ownedAccounts: [manualAccount],
+      incoming: eurIncoming,
+      incomingAccounts: [eurIncoming],
+      disconnectedItemIds: new Set(),
+      disconnectedBridgeIds: new Set(),
+    }),
+  ).toBeNull();
+  expect(
+    suggestExistingAccount({
+      ownedAccounts: [manualAccount],
+      incoming: alphaIncoming,
+      incomingAccounts: [alphaIncoming, eurIncoming],
+      disconnectedItemIds: new Set(),
+      disconnectedBridgeIds: new Set(),
+    })?._id,
+  ).toBe("acct-1");
+});

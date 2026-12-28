@@ -287,7 +287,6 @@
 .attach-receipt-list .import-hint {
   padding: 14px 10px;
 }
-/* The file guide reads as two short reference lists, not a paragraph wall. */
 .transaction-import .import-guide {
   border: 1px solid var(--border);
   border-radius: 10px;

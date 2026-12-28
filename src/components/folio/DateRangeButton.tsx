@@ -15,20 +15,15 @@ export function DateRangeButton({
   to,
   presets,
   onChange,
-  emptyLabel = "Date",
   required = false,
-  maxDate,
   align = "end",
 }: {
   from: string;
   to: string;
   presets: DatePreset[];
   onChange: (from: string, to: string) => void;
-  /** Trigger text when neither end is set. */
-  emptyLabel?: string;
-  /** Keep both ends set; the trigger reads as active once a range exists. */
+  /** Require both dates and omit the optional filter highlight. */
   required?: boolean;
-  maxDate?: string;
   align?: "start" | "end";
 }) {
   const [open, setOpen] = useState(false);
@@ -39,9 +34,9 @@ export function DateRangeButton({
         <Button
           icon={<CalendarDays size={16} />}
           className={active ? "filter-active" : ""}
-          aria-label={`Date range: ${dateRangeLabel(from, to, presets, emptyLabel)}`}
+          aria-label={`Date range: ${dateRangeLabel(from, to, presets)}`}
         >
-          {dateRangeLabel(from, to, presets, emptyLabel)}
+          {dateRangeLabel(from, to, presets)}
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -77,7 +72,7 @@ export function DateRangeButton({
               value={from}
               onChange={(value) => onChange(value, to)}
               label="From date"
-              max={to || maxDate}
+              max={to || undefined}
               required={required}
             />
           </label>
@@ -88,7 +83,6 @@ export function DateRangeButton({
               onChange={(value) => onChange(from, value)}
               label="Through date"
               min={from || undefined}
-              max={maxDate}
               required={required}
             />
           </label>

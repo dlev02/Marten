@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  holdingAllocation,
   investmentMetrics,
   investmentRange,
   unitPrice,
@@ -39,6 +40,52 @@ describe("investment presentation math", () => {
         { valueCents: 10000, basisCents: null, currency: "USD" },
       ]),
     ).toMatchObject({ value: 7000, gain: 1000, gainPercent: null });
+  });
+
+  test("same-name accounts keep gross exposure when long and short holdings offset", () => {
+    const positions = [
+      {
+        accountId: "a",
+        name: "Brokerage",
+        valueCents: 3000,
+        basisCents: 2500,
+        currency: "USD",
+      },
+      {
+        accountId: "a",
+        name: "Brokerage",
+        valueCents: -3000,
+        basisCents: -3200,
+        currency: "USD",
+      },
+      {
+        accountId: "b",
+        name: "Brokerage",
+        valueCents: 2000,
+        basisCents: null,
+        currency: "USD",
+      },
+      {
+        accountId: "b",
+        name: "Brokerage",
+        valueCents: 9000,
+        basisCents: 1,
+        currency: "EUR",
+      },
+    ];
+    expect(holdingAllocation(positions, (p) => p.accountId)).toEqual({
+      hasShort: true,
+      rows: [
+        { id: "a", value: 6000, percent: 75 },
+        { id: "b", value: 2000, percent: 25 },
+      ],
+    });
+    expect(investmentMetrics(positions)).toMatchObject({
+      value: 2000,
+      gain: 700,
+      gainPercent: null,
+      coverage: 75,
+    });
   });
 
   test("calendar ranges clamp month ends and preserve leap years", () => {

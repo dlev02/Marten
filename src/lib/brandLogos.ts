@@ -145,7 +145,14 @@ const searchableBrands = [
 /** Search is entirely local; partial matches are offered only for explicit selection. */
 export function searchBrandLogos(query: string) {
   const search = normalizeBrandName(query);
-  return searchableBrands.filter((brand) =>
-    brand.aliases.some((alias) => normalizeBrandName(alias).includes(search)),
-  );
+  if (!search) return searchableBrands.slice();
+  const exact = [],
+    partial = [];
+  for (const brand of searchableBrands) {
+    const aliases = brand.aliases.map(normalizeBrandName);
+    if (aliases.includes(search)) exact.push(brand);
+    else if (aliases.some((alias) => alias.includes(search)))
+      partial.push(brand);
+  }
+  return [...exact, ...partial];
 }

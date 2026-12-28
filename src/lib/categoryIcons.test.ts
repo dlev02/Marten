@@ -111,11 +111,11 @@ describe("Marten category library", () => {
       expect(searchCategoryIcons(query).length, query).toBeGreaterThan(0);
     }
     expect(searchCategoryIcons("  VIDEO   games ")[0].name).toBe("Gaming");
-    expect(
-      searchCategoryIcons("", "Transport").every(
-        (icon) => icon.group === "Transport",
-      ),
-    ).toBe(true);
+    expect(searchCategoryIcons("bus")[0].name).toBe("Bus");
+    expect(searchCategoryIcons("checks")[0].name).toBe("Checks");
+    const transport = searchCategoryIcons("", "Transport");
+    expect(transport.length).toBeGreaterThan(0);
+    expect(transport.every((icon) => icon.group === "Transport")).toBe(true);
     expect(searchCategoryIcons("dentist", "Transport")).toEqual([]);
     expect(searchCategoryIcons("no-such-category")).toEqual([]);
     expect(searchCategoryIcons("✨")[0].name).toBe("Other income");

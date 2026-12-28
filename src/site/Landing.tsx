@@ -52,8 +52,8 @@ function Shot({
         src={`/site/${name}-dark.webp`}
         width={1440}
         height={820}
-        alt=""
-        loading="lazy"
+        alt={alt}
+        loading={eager ? "eager" : "lazy"}
         decoding="async"
       />
     </div>
@@ -104,7 +104,7 @@ const beats: {
     title: "See where it went, then click to see why.",
     lede: "Cash Flow and Reports turn the month into a picture. Choose a slice and the transactions behind it appear, with the total, the average, and the biggest one.",
     points: [
-      "Spending, income, and cash flow by category, merchant, or account, over any date range.",
+      "Spending, income, and cash flow by category, group, or merchant, filtered by account over any date range.",
       "Refunds reduce their category and transfers stay out of spending, so the numbers hold up.",
       "Save a report you like and export it as CSV.",
     ],
@@ -236,7 +236,8 @@ export function Landing() {
                 <Check size={14} aria-hidden="true" /> Use ours or self-host
               </li>
               <li>
-                <Check size={14} aria-hidden="true" /> Plaid or SimpleFIN
+                <Check size={14} aria-hidden="true" /> SimpleFIN, Lunch Flow, or
+                self-hosted Plaid
               </li>
             </ul>
           </div>
@@ -339,9 +340,10 @@ export function Landing() {
                 <div>
                   <strong>Your banks, your choice</strong>
                   <span>
-                    Connect through Plaid, or bring your own SimpleFIN Bridge
-                    token for about $1.50 a month paid to SimpleFIN. Marten
-                    never sees a bank password.
+                    Bring your own SimpleFIN Bridge token (about $1.50 a month
+                    paid to SimpleFIN) or Lunch Flow key; self-hosted copies can
+                    also use your own Plaid credentials. Marten never sees a
+                    bank password.
                   </span>
                 </div>
               </li>
@@ -405,7 +407,7 @@ export function Landing() {
                     People who want the data on infrastructure they control.{" "}
                     <a
                       className="site-link"
-                      href={`${site.github}#self-hosting`}
+                      href={`${site.github}/blob/main/docs/self-hosting.md`}
                       target="_blank"
                       rel="noreferrer"
                     >

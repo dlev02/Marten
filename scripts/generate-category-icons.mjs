@@ -24,8 +24,14 @@ for (const { drawing, ...icon } of categoryArt) {
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")}.svg`;
-  if (names.has(file)) throw new Error(`Duplicate icon file: ${file}`);
+  const darkFile = file.replace(".svg", "-dark.svg");
+  if (names.has(file) || names.has(darkFile)) {
+    throw new Error(
+      `Duplicate icon file: ${names.has(file) ? file : darkFile}`,
+    );
+  }
   names.add(file);
+  names.add(darkFile);
   for (const emoji of [icon.emoji, ...icon.aliases]) {
     const normalized = emoji.replace(/\uFE0F/g, "");
     if (values.has(normalized)) throw new Error(`Duplicate emoji: ${emoji}`);
@@ -35,7 +41,6 @@ for (const { drawing, ...icon } of categoryArt) {
     resolve(directory, file),
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">${drawing}</svg>\n`,
   );
-  const darkFile = file.replace(".svg", "-dark.svg");
   // Replace in one pass so a replacement cannot be interpreted as a source color.
   const darkDrawing = drawing.replace(/#[0-9a-f]{6}/gi, (color) => {
     const key = Object.keys(palette).find((key) => palette[key] === color);

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { UndoImport } from "./ImportJobStatus";
+import { staleAfter, UndoImport } from "./ImportJobStatus";
 import { LayoutSample } from "./LayoutSample";
 import {
   useAmountsHidden,
@@ -12,6 +12,7 @@ import { backendHttpUrl } from "../../lib/backendHttp";
 import { CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
+import { normalize } from "../../../convex/lib/finance";
 import { categoryOptions, useData } from "../../lib/data";
 import { download, message } from "../../lib/format";
 import {
@@ -74,8 +75,22 @@ export function ImportTransactions({
   const latestJob = useQuery(api.imports.latest, {});
   const [jobId, setJobId] = useState<Id<"importJobs"> | null>(null);
   const job = jobId && latestJob?._id === jobId ? latestJob : null;
-  const running =
+  const [now, setNow] = useState(() => Date.now());
+  const jobActive =
     !!job && (job.status === "queued" || job.status === "running");
+  const jobStaleAt = jobActive ? job.updatedAt + staleAfter : undefined;
+  const jobStalled = jobStaleAt !== undefined && now >= jobStaleAt;
+  const running = jobActive && !jobStalled;
+  useEffect(() => {
+    if (jobStaleAt === undefined) return;
+    const remaining = jobStaleAt - Date.now();
+    if (remaining <= 0) {
+      if (now < jobStaleAt) setNow(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => setNow(Date.now()), remaining);
+    return () => clearTimeout(timer);
+  }, [jobStaleAt, now]);
   const fileInput = useRef<HTMLInputElement>(null);
   const loadSequence = useRef(0);
   const [source, setSource] = useState<ImportSource | null>(null);
@@ -132,10 +147,13 @@ export function ImportTransactions({
     )?._id ??
     data.categories.find((c) => c.enabled)?._id ??
     "";
-  const resolved = {
-    ...options,
-    categoryId: options.categoryId || fallbackCategory,
-  };
+  const resolved = useMemo(
+    () => ({
+      ...options,
+      categoryId: options.categoryId || fallbackCategory,
+    }),
+    [options, fallbackCategory],
+  );
   const headers = sheet?.rows[options.headerRow - 1] ?? [];
   const exportFormat = detectExportFormat(headers);
   const balanceMode = exportFormat === "monarch-balances";
@@ -159,17 +177,7 @@ export function ImportTransactions({
     setValidating(true);
     const work = runImportWorker(
       "planImport",
-      [
-        sheet,
-        {
-          ...options,
-
-          categoryId: options.categoryId || fallbackCategory,
-        },
-        importAccounts,
-        importCategories,
-        choices,
-      ],
+      [sheet, resolved, importAccounts, importCategories, choices],
       controller.signal,
     ).then(setPlan);
     void work
@@ -186,10 +194,7 @@ export function ImportTransactions({
   }, [
     sheet,
     open,
-    balanceMode,
-    options,
-
-    fallbackCategory,
+    resolved,
     importAccounts,
     importCategories,
     choices,
@@ -211,8 +216,7 @@ export function ImportTransactions({
     setSheet(next);
     setJobId(null);
     setChoices({ accounts: {}, categories: {} });
-    setOptions((current) => ({
-      ...current,
+    setOptions({
       headerRow,
       mapping,
       amountMode,
@@ -225,7 +229,7 @@ export function ImportTransactions({
       fallbackYear: "",
       accountMap: {},
       categoryMap: {},
-    }));
+    });
     setPreviewTab("ready");
     setPage(0);
     setResult(null);
@@ -595,6 +599,18 @@ export function ImportTransactions({
                     ...suggestImportCategory(item.name),
                     ...choicesForImport.categories[item.name],
                   };
+                  const matchingGroups = data.groups.filter(
+                    (g) => g.kind === proposed.kind,
+                  );
+                  const existingGroupKeys = new Set(
+                    matchingGroups.map((g) => normalize(g.name)),
+                  );
+                  const existingGroup = matchingGroups.find(
+                    (g) => normalize(g.name) === normalize(proposed.group),
+                  );
+                  const groupNames = new Set(matchingGroups.map((g) => g.name));
+                  if (!existingGroup) groupNames.add(proposed.group);
+                  const selectedGroup = existingGroup?.name ?? proposed.group;
                   return (
                     <div className="import-new-details">
                       <span className="import-category-icon">
@@ -630,19 +646,10 @@ export function ImportTransactions({
                       <Select
                         aria-label={`Group for ${item.name}`}
                         disabled={locked}
-                        value={proposed.group}
-                        options={[
-                          ...new Map(
-                            [
-                              ...data.groups
-                                .filter((g) => g.kind === proposed.kind)
-                                .map((g) => g.name),
-                              proposed.group,
-                            ].map((name) => [name, name]),
-                          ).keys(),
-                        ].map((name) => ({
+                        value={selectedGroup}
+                        options={[...groupNames].map((name) => ({
                           value: name,
-                          label: data.groups.some((g) => g.name === name)
+                          label: existingGroupKeys.has(normalize(name))
                             ? name
                             : `${name} · new group`,
                         }))}
@@ -696,6 +703,33 @@ export function ImportTransactions({
   const balanceAccounts = balancePreview
     ? new Set(balancePreview.valid.map((row) => row.accountId)).size
     : 0;
+  function sampleButton(label: string) {
+    return (
+      <Button
+        tone="quiet"
+        icon={<FileSpreadsheet size={15} />}
+        disabled={locked}
+        onClick={() => setSample(true)}
+      >
+        {label}
+      </Button>
+    );
+  }
+  function yearInput(disabled: boolean) {
+    return (
+      <input
+        aria-label="Year for day-only dates"
+        inputMode="numeric"
+        placeholder="e.g. 2026"
+        maxLength={4}
+        disabled={disabled}
+        value={options.fallbackYear ?? ""}
+        onChange={(event) =>
+          changeOptions({ fallbackYear: event.target.value })
+        }
+      />
+    );
+  }
   return (
     <Modal
       open={open}
@@ -822,27 +856,13 @@ export function ImportTransactions({
             >
               Download template CSV
             </Button>
-            <Button
-              tone="quiet"
-              icon={<FileSpreadsheet size={15} />}
-              disabled={locked}
-              onClick={() => setSample(true)}
-            >
-              Export private layout sample
-            </Button>
+            {sampleButton("Export private layout sample")}
           </div>
         </details>
         {error && (
           <div role="alert" className="import-error">
             <p>{error}</p>
-            <Button
-              tone="quiet"
-              icon={<FileSpreadsheet size={15} />}
-              disabled={locked}
-              onClick={() => setSample(true)}
-            >
-              Export private layout sample
-            </Button>
+            {sampleButton("Export private layout sample")}
           </div>
         )}
         {source && (
@@ -1054,17 +1074,7 @@ export function ImportTransactions({
                   </Field>
                   {!expenseMode && options.mapping.month >= 0 && (
                     <Field label="Year for day-only dates">
-                      <input
-                        aria-label="Year for day-only dates"
-                        inputMode="numeric"
-                        placeholder="e.g. 2026"
-                        maxLength={4}
-                        disabled={locked}
-                        value={options.fallbackYear ?? ""}
-                        onChange={(event) =>
-                          changeOptions({ fallbackYear: event.target.value })
-                        }
-                      />
+                      {yearInput(locked)}
                       <small>
                         Only used when Date is a day number and the row has no
                         year. Full dates keep their own year.
@@ -1096,17 +1106,7 @@ export function ImportTransactions({
                     label="Year for day-only dates"
                     hint="For day numbers like 12. Full dates keep their own year."
                   >
-                    <input
-                      aria-label="Year for day-only dates"
-                      inputMode="numeric"
-                      placeholder="e.g. 2026"
-                      maxLength={4}
-                      disabled={busy || running}
-                      value={options.fallbackYear ?? ""}
-                      onChange={(event) =>
-                        changeOptions({ fallbackYear: event.target.value })
-                      }
-                    />
+                    {yearInput(busy || running)}
                   </Field>
                 )}
                 {needsAccount && (
@@ -1412,14 +1412,7 @@ export function ImportTransactions({
                     Only ready rows will be imported. Rejected rows stay out
                     until you correct the file or mapping.
                   </p>
-                  <Button
-                    tone="quiet"
-                    icon={<FileSpreadsheet size={15} />}
-                    disabled={locked}
-                    onClick={() => setSample(true)}
-                  >
-                    Share layout safely
-                  </Button>
+                  {sampleButton("Share layout safely")}
                 </div>
               )}
             </section>
@@ -1429,6 +1422,15 @@ export function ImportTransactions({
           <p role="status" className="import-progress">
             {progress}
           </p>
+        )}
+        {jobStalled && (
+          <div role="alert" className="import-error">
+            <p>
+              This import stopped reporting progress. Retry safely; previously
+              saved rows will be skipped and any accounts or categories already
+              created will be reused.
+            </p>
+          </div>
         )}
         {running && job && (
           <div className="import-running" role="status">

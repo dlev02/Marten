@@ -146,9 +146,6 @@ describe("financial entries", () => {
         accountId,
       },
     ]);
-    expect(result.reduce((sum, entry) => sum + entry.amountCents, 0)).toBe(
-      -12500,
-    );
   });
 });
 
@@ -184,6 +181,23 @@ describe("rule predicates", () => {
         "",
       ),
     ).toBe(true);
+  });
+
+  test("invalid comparisons never match by implicit equality", () => {
+    expect(
+      matchesRule(
+        rule(
+          [
+            { field: "amount", operator: "contains", value: "0" },
+            { field: "amount", operator: "equals", value: "  " },
+            { field: "merchant", operator: "greater", value: "Market" },
+          ],
+          "any",
+        ),
+        { ...transaction, amountCents: 0 },
+        "Market",
+      ),
+    ).toBe(false);
   });
 
   test("compares dollar amounts against stored signed cents", () => {

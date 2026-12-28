@@ -46,10 +46,7 @@ import {
   useData,
   useTransactions,
 } from "../lib/data";
-import {
-  matchesTransactionFilters,
-  type TransactionFilters,
-} from "../../convex/lib/transactionFilters";
+import { type TransactionFilters } from "../../convex/lib/transactionFilters";
 import { csv, dateLabel, download } from "../lib/format";
 import { lookups } from "../lib/lookups";
 import {
@@ -97,8 +94,8 @@ export function Transactions() {
     ),
     [category, setCategory] = useState(params.get("category") ?? ""),
     [tag, setTag] = useState(params.get("tag") ?? ""),
-    [review, setReview] = useState("all"),
-    [visibility, setVisibility] = useState("all"),
+    [review, setReview] = useState<"all" | "reviewed" | "unreviewed">("all"),
+    [visibility, setVisibility] = useState<"all" | "visible" | "hidden">("all"),
     [source, setSource] = useState("all"),
     [sort, setSort] = useState("newest"),
     [minimum, setMinimum] = useState(""),
@@ -172,23 +169,28 @@ export function Transactions() {
   }, [requestedTransaction]);
   useEffect(() => {
     setSearch(requestedSearch);
+  }, [requestedSearch]);
+  useEffect(() => {
     setMerchant(requestedMerchant);
+  }, [requestedMerchant]);
+  useEffect(() => {
     setAccount(requestedAccount);
+  }, [requestedAccount]);
+  useEffect(() => {
     setCategory(requestedCategory);
+  }, [requestedCategory]);
+  useEffect(() => {
     setTag(requestedTag);
+  }, [requestedTag]);
+  useEffect(() => {
     setFrom(requestedFrom);
+  }, [requestedFrom]);
+  useEffect(() => {
     setTo(requestedTo);
+  }, [requestedTo]);
+  useEffect(() => {
     setTab(requestedTab);
-  }, [
-    requestedSearch,
-    requestedMerchant,
-    requestedAccount,
-    requestedCategory,
-    requestedTag,
-    requestedFrom,
-    requestedTo,
-    requestedTab,
-  ]);
+  }, [requestedTab]);
   useEffect(() => {
     if (requestedImport) setImportOpen(true);
   }, [requestedImport]);
@@ -200,8 +202,8 @@ export function Transactions() {
       receipts: tab === "receipts" || undefined,
       categoryId: (category || undefined) as Id<"categories"> | undefined,
       tagId: (tag || undefined) as Id<"tags"> | undefined,
-      review: review === "all" ? undefined : (review as "reviewed"),
-      visibility: visibility === "all" ? undefined : (visibility as "hidden"),
+      review: review === "all" ? undefined : review,
+      visibility: visibility === "all" ? undefined : visibility,
       source: source === "all" ? undefined : source,
       minCents: amountCents(debouncedMinimum),
       maxCents: amountCents(debouncedMaximum),
@@ -245,18 +247,20 @@ export function Transactions() {
   const loadMoreSentinel = useRef<HTMLDivElement>(null);
   const transactions = useMemo(
     () =>
-      result.results
-        .filter((tx) => matchesTransactionFilters(tx, filterArgs))
-        .sort((a, b) =>
-          sort === "oldest"
-            ? a.date.localeCompare(b.date)
-            : sort === "largest"
-              ? b.amountCents - a.amountCents
-              : sort === "smallest"
-                ? a.amountCents - b.amountCents
-                : b.date.localeCompare(a.date),
-        ),
-    [result.results, filterArgs, sort],
+      [...result.results].sort((a, b) =>
+        sort === "oldest"
+          ? a.date.localeCompare(b.date)
+          : sort === "largest"
+            ? b.amountCents - a.amountCents
+            : sort === "smallest"
+              ? a.amountCents - b.amountCents
+              : b.date.localeCompare(a.date),
+      ),
+    [result.results, sort],
+  );
+  const selectedTransactions = useMemo(
+    () => transactions.filter((tx) => checked.has(tx._id)),
+    [transactions, checked],
   );
   // Sparse server-filtered pages scan up to 2,000 rows per call; advance until
   // at least a screenful of matches arrives so rare filters do not look empty.
@@ -354,7 +358,7 @@ export function Transactions() {
       setExportPending(false);
       exportRows();
     }
-    // exportRows reads the current filtered rows; re-running on each row change is intended.
+    // Export runs once when pagination exhausts, using the current rows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exportPending, result.status]);
   function exportRows() {
@@ -405,7 +409,17 @@ export function Transactions() {
     setDebouncedMaximum("");
     setAccount("");
     setMerchant("");
-    setParams({});
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("category");
+        next.delete("tag");
+        next.delete("account");
+        next.delete("merchant");
+        return next;
+      },
+      { replace: true },
+    );
   }
   const allChecked =
     transactions.length > 0 &&
@@ -498,7 +512,9 @@ export function Transactions() {
                 Review status
                 <Select
                   value={review}
-                  onValueChange={setReview}
+                  onValueChange={(value) =>
+                    setReview(value as "all" | "reviewed" | "unreviewed")
+                  }
                   aria-label="Review status"
                   options={[
                     { value: "all", label: "Any status" },
@@ -537,7 +553,9 @@ export function Transactions() {
                 Visibility
                 <Select
                   value={visibility}
-                  onValueChange={setVisibility}
+                  onValueChange={(value) =>
+                    setVisibility(value as "all" | "visible" | "hidden")
+                  }
                   aria-label="Transaction visibility"
                   options={[
                     { value: "all", label: "All transactions" },
@@ -597,7 +615,14 @@ export function Transactions() {
             <button
               onClick={() => {
                 setMerchant("");
-                setParams({});
+                setParams(
+                  (prev) => {
+                    const next = new URLSearchParams(prev);
+                    next.delete("merchant");
+                    return next;
+                  },
+                  { replace: true },
+                );
               }}
             >
               {data.merchants.find((m) => m._id === merchant)?.name}
@@ -608,7 +633,14 @@ export function Transactions() {
             <button
               onClick={() => {
                 setAccount("");
-                setParams({});
+                setParams(
+                  (prev) => {
+                    const next = new URLSearchParams(prev);
+                    next.delete("account");
+                    return next;
+                  },
+                  { replace: true },
+                );
               }}
             >
               {data.accounts.find((a) => a._id === account)?.name}
@@ -623,7 +655,9 @@ export function Transactions() {
         <div className="transaction-list-header">
           <div>
             <h2>
-              {selecting ? `${checked.size} selected` : "All transactions"}
+              {selecting
+                ? `${selectedTransactions.length} selected`
+                : "All transactions"}
             </h2>
             <small className="muted">
               {selecting ? (
@@ -645,18 +679,21 @@ export function Transactions() {
               aria-hidden={!selecting}
             >
               <Button
-                disabled={busy || !checked.size || !selecting}
+                disabled={busy || !selectedTransactions.length || !selecting}
                 onClick={() => setBulkOpen(true)}
               >
                 Edit selected
               </Button>
               <Button
-                disabled={busy || !checked.size}
+                disabled={busy || !selectedTransactions.length}
                 icon={<CheckCircle2 size={15} />}
                 onClick={() =>
                   void run(
                     () =>
-                      bulk({ ids: [...checked], patch: { reviewed: true } }),
+                      bulk({
+                        ids: selectedTransactions.map((tx) => tx._id),
+                        patch: { reviewed: true },
+                      }),
                     "Transactions reviewed",
                   )
                 }
@@ -942,7 +979,7 @@ export function Transactions() {
       </Panel>
       {bulkOpen && (
         <BulkTransactions
-          transactions={result.results.filter((tx) => checked.has(tx._id))}
+          transactions={selectedTransactions}
           onClose={() => setBulkOpen(false)}
           onSaved={() => {
             setBulkOpen(false);
@@ -971,22 +1008,18 @@ export function Transactions() {
         onClose={() => {
           setAdd(false);
           setAddAccount(undefined);
-          if (params.has("new")) {
-            const next = new URLSearchParams(params);
-            next.delete("new");
-            setParams(next, { replace: true });
-          }
         }}
         onCreated={(id) => openTx(id)}
       />
-      <AttachReceipt
-        open={attachOpen}
-        onClose={() => setAttachOpen(false)}
-        onAttached={(id) => {
-          setAttachOpen(false);
-          setSelected(id);
-        }}
-      />
+      {attachOpen && (
+        <AttachReceipt
+          onClose={() => setAttachOpen(false)}
+          onAttached={(id) => {
+            setAttachOpen(false);
+            setSelected(id);
+          }}
+        />
+      )}
       {params.get("import") === "sample" && (
         <LayoutSample
           onClose={() => {
@@ -1065,13 +1098,7 @@ const TransactionRow = memo(function TransactionRow({
             onChange={() => onToggle(tx._id)}
           />
         )}
-        <button
-          className="merchant-cell"
-          onClick={(e) => {
-            e.stopPropagation();
-            selecting ? onToggle(tx._id) : onOpen(tx._id);
-          }}
-        >
+        <button type="button" className="merchant-cell">
           <Avatar
             name={merchant?.name ?? tx.originalName}
             logo={merchant?.resolvedLogoUrl}
@@ -1163,7 +1190,6 @@ function InlineCategory({
   transaction: Doc<"transactions">;
   label: string;
 }) {
-  useAmountsHidden();
   const data = useData(),
     update = useMutation(api.transactions.update),
     { run } = useTask();

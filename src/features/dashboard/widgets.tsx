@@ -21,6 +21,7 @@ import { Button, Empty, Loading, Panel } from "../../components/folio/ui";
 import { NetWorthChart } from "../../components/folio/charts";
 import {
   allocationColors,
+  holdingAllocation,
   investmentMetrics,
   investmentRange,
   securityType,
@@ -29,7 +30,6 @@ import {
 const HISTORY_PERIOD = "6M";
 const ALLOCATION_ROWS = 4;
 
-/** Portfolio value, its six-month path, and how the holdings split by type. */
 export function InvestmentsWidget() {
   useAmountsHidden();
   const navigate = useNavigate();
@@ -62,19 +62,14 @@ export function InvestmentsWidget() {
       ? points[points.length - 1].value - points[0].value
       : null;
   const allocation = useMemo(() => {
-    const values = new Map<string, number>();
-    for (const position of overview?.holdings ?? []) {
-      if (position.currency !== "USD") continue;
-      const label = securityType(
+    const rows = holdingAllocation(overview?.holdings ?? [], (position) =>
+      securityType(
         position.security?.type,
         position.security?.isCashEquivalent,
-      );
-      values.set(label, (values.get(label) ?? 0) + position.valueCents);
-    }
-    const rows = [...values]
-      .map(([name, value]) => ({ name, value: Math.abs(value) }))
-      .filter((row) => row.value > 0)
-      .sort((a, b) => b.value - a.value);
+      ),
+    )
+      .rows.filter((row) => row.value > 0)
+      .map(({ id, value }) => ({ name: id, value }));
     const shown = rows.slice(0, ALLOCATION_ROWS);
     const rest = rows
       .slice(ALLOCATION_ROWS)
@@ -217,9 +212,7 @@ function gaugePoint(fraction: number) {
 }
 const GAUGE_PATH = `M ${gaugePoint(0).x} ${gaugePoint(0).y} A ${GAUGE_RADIUS} ${GAUGE_RADIUS} 0 0 1 ${gaugePoint(1).x} ${gaugePoint(1).y}`;
 
-/** The most recently updated score history, with the others listed beneath. */
 export function CreditScoreWidget() {
-  useAmountsHidden();
   const navigate = useNavigate();
   const entries = useQuery(api.creditScores.list, {});
   const groups = useMemo(() => {

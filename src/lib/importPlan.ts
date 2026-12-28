@@ -1,7 +1,9 @@
 import { categoryDefinitions } from "../../convex/lib/categoryDefaults";
 import { categoryIcons } from "./categoryIcons";
 import {
+  accountSuggestion,
   detectExportFormat,
+  headerKey,
   matchAccount,
   matchCategory,
   previewImport,
@@ -152,6 +154,12 @@ export function suggestImportAccount(name: string): NewImportAccount {
   return { name, kind, closed: /\b(closed|archived)\b/.test(label) };
 }
 
+function mappedId(map: Record<string, string>, name: string) {
+  return Object.prototype.hasOwnProperty.call(map, name)
+    ? map[name]
+    : undefined;
+}
+
 /** The worker plans destinations without writing anything. Real IDs replace these only on Import. */
 export function planImport(
   sheet: ImportSheet,
@@ -165,25 +173,37 @@ export function planImport(
     "monarch-balances";
   const accountColumn = balanceMode
     ? (sheet.rows[options.headerRow - 1] ?? []).findIndex(
-        (c) => String(c).trim().toLowerCase() === "account",
+        (c) => headerKey(c) === "account",
       )
     : options.mapping.account;
-  const names = (column: number) =>
-    column < 0
-      ? []
-      : [
-          ...new Set(
-            sheet.rows
-              .slice(options.headerRow)
-              .map((r) => String(r[column] ?? "").trim())
-              .filter(Boolean),
-          ),
-        ];
-  const accountNames = names(accountColumn);
-  const fallback = options.newAccount?.trim();
-  if (!balanceMode && fallback && !accountNames.includes(fallback))
-    accountNames.push(fallback);
-  const categoryNames = balanceMode ? [] : names(options.mapping.category);
+  const names = (
+    column: number,
+    overrides: Record<string, string>,
+    fallback?: string,
+  ) => {
+    const distinct = new Map<string, string>();
+    function add(name: string) {
+      const key = newImportId(name);
+      if (name && !distinct.has(key)) distinct.set(key, name);
+    }
+    if (column >= 0) {
+      for (let i = options.headerRow; i < sheet.rows.length; i++)
+        add(String(sheet.rows[i][column] ?? "").trim());
+    }
+    if (fallback) add(fallback);
+    for (const name of Object.keys(overrides)) {
+      const key = newImportId(name);
+      if (distinct.has(key)) distinct.set(key, name);
+    }
+    return distinct;
+  };
+  const requested = balanceMode ? undefined : options.newAccount?.trim();
+  const accountLabels = names(accountColumn, options.accountMap, requested);
+  const accountNames = [...accountLabels.values()];
+  const fallback = requested && accountLabels.get(newImportId(requested));
+  const categoryNames = balanceMode
+    ? []
+    : [...names(options.mapping.category, options.categoryMap).values()];
   if (accountNames.length > 200 || categoryNames.length > 500) {
     const error =
       "This file has more than 200 account names or 500 category names. Combine duplicate names in the file before importing.";
@@ -224,14 +244,9 @@ export function planImport(
   }
   const newAccounts = accountNames
     .filter((name) => {
-      const mapped = Object.prototype.hasOwnProperty.call(
-        options.accountMap,
-        name,
-      )
-        ? options.accountMap[name]
-        : undefined;
+      const mapped = mappedId(options.accountMap, name);
       return mapped === undefined
-        ? !matchAccount(name, accounts)
+        ? accountSuggestion(name, accounts) === ""
         : isNewImportId(mapped);
     })
     .map((name) => ({
@@ -240,12 +255,7 @@ export function planImport(
     }));
   const newCategories = categoryNames
     .filter((name) => {
-      const mapped = Object.prototype.hasOwnProperty.call(
-        options.categoryMap,
-        name,
-      )
-        ? options.categoryMap[name]
-        : undefined;
+      const mapped = mappedId(options.categoryMap, name);
       return mapped === undefined
         ? !matchCategory(name, categories)
         : isNewImportId(mapped);
@@ -266,28 +276,17 @@ export function planImport(
     });
   const plannedAccounts = [
     ...accounts,
-    ...new Map(
-      newAccounts.map((a) => [
-        newImportId(a.name),
-        { ...a, _id: newImportId(a.name) },
-      ]),
-    ).values(),
+    ...newAccounts.map((a) => ({ ...a, _id: newImportId(a.name) })),
   ];
   const plannedCategories = [
     ...categories,
-    ...new Map(
-      newCategories.map((c) => [
-        newImportId(c.name),
-        { ...c, _id: newImportId(c.name) },
-      ]),
-    ).values(),
+    ...newCategories.map((c) => ({ ...c, _id: newImportId(c.name) })),
   ];
   const resolved = {
     ...options,
     accountId: fallback
-      ? (Object.prototype.hasOwnProperty.call(options.accountMap, fallback)
-          ? options.accountMap[fallback]
-          : undefined) || matchAccount(fallback, plannedAccounts)
+      ? (mappedId(options.accountMap, fallback) ??
+        matchAccount(fallback, plannedAccounts))
       : options.accountId,
     accountMap: {
       ...options.accountMap,

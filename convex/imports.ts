@@ -23,8 +23,7 @@ import {
   type MerchantCountDeltas,
 } from "./lib/transactions";
 import { importBalancesForUser } from "./workspace";
-const normalize = (name: string) =>
-  name.trim().toLowerCase().replace(/\s+/g, " ");
+import { normalize } from "./lib/finance";
 
 export const prepareDestinations = userMutation({
   args: {
@@ -174,13 +173,12 @@ export const prepareDestinations = userMutation({
  * saves the rows in owned batches and records progress on the job row, so the
  * person can leave the page or close the tab. Row keys make retries safe.
  */
-const balanceRow = v.object({
-  accountId: v.id("accounts"),
-  date: v.string(),
-  balanceCents: v.number(),
-});
 type ImportedRow = Infer<typeof importedRow>;
-type BalanceRow = Infer<typeof balanceRow>;
+type BalanceRow = {
+  accountId: Id<"accounts">;
+  date: string;
+  balanceCents: number;
+};
 /** Bytes of row payload per batch; keeps each mutation far below its argument limit. */
 const batchBytes = 400_000;
 const batchRows = 100;
@@ -216,7 +214,15 @@ export const upload = httpAction(async (ctx, request) => {
       userId,
       operation: "dataImport",
     });
-    const body = await readBoundedBody(request.body, maxImportBytes);
+    let body: string;
+    try {
+      body = await readBoundedBody(request.body, maxImportBytes);
+    } catch {
+      return new Response("Import files must be at most 20 MB.", {
+        status: 413,
+        headers,
+      });
+    }
     let rows: unknown;
     try {
       rows = JSON.parse(body);
@@ -265,6 +271,30 @@ async function latestJob(
     .first();
 }
 
+async function activeJob(
+  ctx: Pick<QueryCtx, "db">,
+  userId: Id<"users">,
+  except?: Id<"importJobs">,
+) {
+  const cutoff = Date.now() - staleAfter;
+  return await ctx.db
+    .query("importJobs")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .order("desc")
+    .filter((q) =>
+      q.and(
+        q.neq(q.field("_id"), except),
+        q.gt(q.field("updatedAt"), cutoff),
+        q.or(
+          q.eq(q.field("status"), "queued"),
+          q.eq(q.field("status"), "running"),
+          q.eq(q.field("undoState"), "running"),
+        ),
+      ),
+    )
+    .first();
+}
+
 export const start = internalMutation({
   args: {
     userId: v.id("users"),
@@ -279,14 +309,7 @@ export const start = internalMutation({
       throw new ConvexError("Import between 1 and 50,000 rows at a time.");
     const meta = await ctx.db.system.get(args.storageId);
     if (!meta) throw new ConvexError("The uploaded rows were not found.");
-    const previous = await latestJob(ctx, args.userId);
-    if (
-      previous &&
-      (previous.status === "queued" ||
-        previous.status === "running" ||
-        previous.undoState === "running") &&
-      Date.now() - previous.updatedAt < staleAfter
-    )
+    if (await activeJob(ctx, args.userId))
       throw new ConvexError(
         "An import is already running. Wait for it to finish before starting another.",
       );
@@ -355,12 +378,9 @@ export const jobById = internalQuery({
 });
 
 const progressPatch = v.object({
-  status: v.optional(
-    v.union(v.literal("running"), v.literal("done"), v.literal("failed")),
-  ),
-  processed: v.optional(v.number()),
+  status: v.union(v.literal("done"), v.literal("failed")),
   error: v.optional(v.string()),
-  storageId: v.optional(v.union(v.id("_storage"), v.null())),
+  storageId: v.optional(v.null()),
 });
 export const recordProgress = internalMutation({
   args: { jobId: v.id("importJobs"), patch: progressPatch },
@@ -370,15 +390,15 @@ export const recordProgress = internalMutation({
     if (!job) return null;
     const { storageId, ...rest } = patch;
     // The transaction owns the pointer and cleanup, including failure paths.
-    if (storageId === null && job.storageId)
+    if (
+      storageId === null &&
+      job.storageId &&
+      (await ctx.db.system.get("_storage", job.storageId))
+    )
       await ctx.storage.delete(job.storageId);
     await ctx.db.patch(jobId, {
       ...rest,
-      ...(storageId === null
-        ? { storageId: undefined }
-        : storageId
-          ? { storageId }
-          : {}),
+      ...(storageId === null ? { storageId: undefined } : {}),
       updatedAt: Date.now(),
     });
     return null;
@@ -490,7 +510,11 @@ export const run = internalAction({
     if (!blob) {
       await ctx.runMutation(internal.imports.recordProgress, {
         jobId,
-        patch: { status: "failed", error: "The uploaded rows were not found." },
+        patch: {
+          status: "failed",
+          error: "The uploaded rows were not found.",
+          storageId: null,
+        },
       });
       return null;
     }
@@ -598,7 +622,8 @@ export const cleanup = internalMutation({
       )
       .take(100);
     for (const job of jobs) {
-      if (job.storageId) await ctx.storage.delete(job.storageId);
+      if (job.storageId && (await ctx.db.system.get("_storage", job.storageId)))
+        await ctx.storage.delete(job.storageId);
       await ctx.db.delete(job._id);
     }
     if (jobs.length === 100)
@@ -625,12 +650,7 @@ export const undoImport = userMutation({
       (job.undoState === "running" && Date.now() - job.updatedAt < 60000)
     )
       return null;
-    const latest = await latestJob(ctx, ctx.userId);
-    if (
-      latest &&
-      latest._id !== jobId &&
-      (latest.status === "running" || latest.status === "queued")
-    )
+    if (await activeJob(ctx, ctx.userId, jobId))
       throw new ConvexError("Wait for the current import to finish.");
     await ctx.db.patch(jobId, { undoState: "running", updatedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.imports.undoBatch, { jobId });

@@ -36,39 +36,45 @@ export function matchesRule(
   const results = rule.conditions.map((c) => {
     const actual = values[c.field];
     if (c.field === "amount") {
+      if (!c.value.trim()) return false;
       const n = Number(c.value);
       if (!Number.isFinite(n)) return false;
       return c.operator === "greater"
         ? Number(actual) > n
         : c.operator === "less"
           ? Number(actual) < n
-          : Number(actual) === n;
+          : c.operator === "equals" && Number(actual) === n;
     }
     return c.operator === "contains"
       ? normalize(String(actual)).includes(normalize(c.value))
-      : normalize(String(actual)) === normalize(c.value);
+      : c.operator === "equals" &&
+          normalize(String(actual)) === normalize(c.value);
   });
   return rule.match === "all" ? results.every(Boolean) : results.some(Boolean);
 }
+export function addCalendarDays(date: string, days: number) {
+  const result = new Date(`${date}T12:00:00Z`);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result.toISOString().slice(0, 10);
+}
+
 export function advanceDate(
   value: string,
   frequency: Doc<"recurring">["frequency"],
   anchorDay?: number,
 ): string {
-  const d = new Date(value + "T12:00:00Z");
   if (frequency === "weekly" || frequency === "biweekly")
-    d.setUTCDate(d.getUTCDate() + (frequency === "weekly" ? 7 : 14));
-  else {
-    const day = anchorDay ?? d.getUTCDate();
-    d.setUTCDate(1);
-    d.setUTCMonth(
-      d.getUTCMonth() + { monthly: 1, quarterly: 3, yearly: 12 }[frequency],
-    );
-    const last = new Date(
-      Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0),
-    ).getUTCDate();
-    d.setUTCDate(Math.min(day, last));
-  }
+    return addCalendarDays(value, frequency === "weekly" ? 7 : 14);
+  const d = new Date(value + "T12:00:00Z");
+  const day = anchorDay ?? d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(
+    d.getUTCMonth() + { monthly: 1, quarterly: 3, yearly: 12 }[frequency],
+  );
+  const last = new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  d.setUTCDate(Math.min(day, last));
   return d.toISOString().slice(0, 10);
 }
 export function recurringDates(

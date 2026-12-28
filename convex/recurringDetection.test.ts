@@ -16,6 +16,18 @@ function rows(dates: string[], amounts: number[] = [1607]) {
   }));
 }
 describe("recurring cadence evidence", () => {
+  test("counts only gaps inside a yearly series and caps small charge tolerances", () => {
+    const detect = (dates: string[]) =>
+      detectRecurringPatterns(rows(dates, [20, 110, 20]), [], "2026-08-28");
+    expect(detect(["2024-08-10", "2026-08-10"])).toEqual([]);
+    expect(detect(["2021-08-10", "2025-08-10", "2026-08-10"])[0]).toMatchObject(
+      {
+        frequency: "yearly",
+        amountCents: 20,
+        amountToleranceCents: 20,
+      },
+    );
+  });
   test("alternating one-cent charges form one monthly pattern, even when exact amounts each repeat", () => {
     const result = detectRecurringPatterns(
       rows(

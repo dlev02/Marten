@@ -96,13 +96,20 @@ export function Preferences() {
     deleteWord === "DELETE" &&
     !!deletion?.email &&
     normalizeEmail(deleteEmail) === normalizeEmail(deletion.email);
+  const connectedBridgeIds = new Set(
+    data.bridgeConnections
+      .filter((conn) => conn.status !== "disconnected")
+      .map((conn) => conn._id),
+  );
   // Investment accounts the bridge already serves; a backfill re-reads them
   // from their import start date once the preference is switched on.
   const bridgedInvestmentAccounts = data.accounts.filter(
     (account) =>
       account.kind === "investment" &&
       !!account.simplefinConnectionId &&
+      connectedBridgeIds.has(account.simplefinConnectionId) &&
       !!account.simplefinAccountId &&
+      !account.syncDetached &&
       !account.closed,
   );
   const importedInvestmentRows = investment?.count ?? 0;
@@ -123,23 +130,32 @@ export function Preferences() {
     }
   }
   function backfillInvestmentActivity() {
-    const fromDate = bridgedInvestmentAccounts
-      .map((account) => account.simplefinImportFromDate ?? "")
-      .filter(Boolean)
-      .sort()[0];
+    const fallbackFrom = new Date(Date.now() - 90 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const batches = new Map<
+      string,
+      {
+        provider: "simplefin" | "lunchflow";
+        fromDate: string;
+        accounts: typeof bridgedInvestmentAccounts;
+      }
+    >();
+    for (const account of bridgedInvestmentAccounts) {
+      const provider = account.bankProvider ?? "simplefin";
+      const fromDate = account.simplefinImportFromDate || fallbackFrom;
+      const key = `${provider}:${fromDate}`;
+      const batch = batches.get(key);
+      if (batch) batch.accounts.push(account);
+      else batches.set(key, { provider, fromDate, accounts: [account] });
+    }
     void task.run(async () => {
       let imported = 0;
-      for (const provider of ["simplefin", "lunchflow"] as const) {
-        const accounts = bridgedInvestmentAccounts.filter(
-          (account) => (account.bankProvider ?? "simplefin") === provider,
-        );
-        if (!accounts.length) continue;
+      for (const batch of batches.values()) {
         const result = await importInvestmentActivity({
-          provider,
-          fromDate:
-            fromDate ??
-            new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10),
-          accounts: accounts.map((account) => ({
+          provider: batch.provider,
+          fromDate: batch.fromDate,
+          accounts: batch.accounts.map((account) => ({
             externalAccountId: account.simplefinAccountId!,
             targetAccountId: account._id,
             kind: account.kind,
@@ -663,15 +679,9 @@ export function Preferences() {
                 onClick={() =>
                   void task.run(async () => {
                     setClearing(true);
+                    setDeleted(0);
                     try {
-                      let done = false,
-                        total = 0;
-                      while (!done) {
-                        const result = await clearSample({});
-                        done = result.done;
-                        total += result.deleted;
-                        setDeleted(total);
-                      }
+                      await runInBatches(() => clearSample({}), setDeleted);
                       setConfirm(false);
                     } finally {
                       setClearing(false);
@@ -715,9 +725,7 @@ function NavigationPreferences({
       .slice(0, 4)
       .map((item) => item.id),
   );
-  const customized = isCustomNavigation(
-    items.map(({ id, visible }) => ({ id, visible })),
-  );
+  const customized = isCustomNavigation(items);
   async function commit(next: typeof items) {
     const seq = ++saveSeq.current;
     itemsRef.current = next;

@@ -375,7 +375,10 @@ export const searchDestinations: SearchDestination[] = [
 ];
 
 export function searchMatches(items: SearchDestination[], query: string) {
-  const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const normalized = query.trim().toLocaleLowerCase();
+  const titleMatch = (item: SearchDestination) =>
+    Number(item.title.toLocaleLowerCase().includes(normalized));
+  const words = normalized.split(/\s+/).filter(Boolean);
   if (!words.length) return items;
   return items
     .filter((item) =>
@@ -385,17 +388,5 @@ export function searchMatches(items: SearchDestination[], query: string) {
           .includes(word),
       ),
     )
-    .sort(
-      (a, b) =>
-        Number(
-          b.title
-            .toLocaleLowerCase()
-            .includes(query.trim().toLocaleLowerCase()),
-        ) -
-        Number(
-          a.title
-            .toLocaleLowerCase()
-            .includes(query.trim().toLocaleLowerCase()),
-        ),
-    );
+    .sort((a, b) => titleMatch(b) - titleMatch(a));
 }

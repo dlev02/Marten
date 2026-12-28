@@ -72,6 +72,19 @@ describe("schedule-specific transaction matches", () => {
     ).toBe(true);
   });
 });
+const transactionDefaults = {
+  notes: "",
+  tagIds: [],
+  reviewed: true,
+  hidden: false,
+  pending: false,
+  splits: [],
+  source: "sample" as const,
+  searchText: "sample",
+  updatedAt: 1,
+  editedFields: [],
+};
+
 async function fixture() {
   const t = convexTest(schema, modules);
   const ids = await t.run(async (ctx) => {
@@ -148,16 +161,7 @@ test("detection finds multiple amounts at one merchant and an existing schedule 
           amountCents,
           date,
           originalName: "SAMPLE SUBSCRIPTION",
-          notes: "",
-          tagIds: [],
-          reviewed: true,
-          hidden: false,
-          pending: false,
-          splits: [],
-          source: "sample",
-          searchText: "sample",
-          updatedAt: 1,
-          editedFields: [],
+          ...transactionDefaults,
         });
     for (const amountCents of [12345, 1650])
       await ctx.db.insert("transactions", {
@@ -168,34 +172,17 @@ test("detection finds multiple amounts at one merchant and an existing schedule 
         amountCents,
         date: "2026-08-20",
         originalName: "SAMPLE ONE TIME ORDER",
-        notes: "",
-        tagIds: [],
-        reviewed: true,
-        hidden: false,
-        pending: false,
-        splits: [],
-        source: "sample",
-        searchText: "sample",
-        updatedAt: 1,
-        editedFields: [],
+        ...transactionDefaults,
       });
   });
-  expect(
-    (
-      await alice.query(api.recurring.detect, {
-        now: Date.parse("2026-09-01T12:00:00Z"),
-      })
-    ).proposals
-      .map((p) => p.amountCents)
-      .sort(),
-  ).toEqual([1600, 9500]);
-  expect(
-    (
-      await alice.query(api.recurring.detect, {
-        now: Date.parse("2026-09-01T12:00:00Z"),
-      })
-    ).proposals.map((p) => p.nextDate),
-  ).toEqual(["2026-09-10", "2026-09-10"]);
+  const { proposals } = await alice.query(api.recurring.detect, {
+    now: Date.parse("2026-09-01T12:00:00Z"),
+  });
+  expect(proposals.map((p) => p.amountCents).sort()).toEqual([1600, 9500]);
+  expect(proposals.map((p) => p.nextDate)).toEqual([
+    "2026-09-10",
+    "2026-09-10",
+  ]);
   expect(
     (
       await alice.query(api.recurring.detect, {
@@ -247,16 +234,7 @@ test.each([99, 101])(
             amountCents: 1600,
             date,
             originalName: "SAMPLE MEMBERSHIP",
-            notes: "",
-            tagIds: [],
-            reviewed: true,
-            hidden: false,
-            pending: false,
-            splits: [],
-            source: "sample",
-            searchText: "sample",
-            updatedAt: 1,
-            editedFields: [],
+            ...transactionDefaults,
           });
       }
     });

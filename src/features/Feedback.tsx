@@ -24,26 +24,40 @@ const kinds: { value: FeedbackKind; label: string }[] = [
 export function FeedbackDialog({
   open,
   onClose,
-  initialKind = "bug",
 }: {
   open: boolean;
   onClose: () => void;
-  initialKind?: FeedbackKind;
 }) {
   const toast = useToast();
-  const [kind, setKind] = useState<FeedbackKind>(initialKind);
+  const [kind, setKind] = useState<FeedbackKind>("bug");
   const [title, setTitle] = useState("");
   const [details, setDetails] = useState("");
   const [includeEnvironment, setIncludeEnvironment] = useState(true);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (open) {
-      setKind(initialKind);
+      setKind("bug");
       setCopied(false);
     }
-  }, [open, initialKind]);
-  const environment = open ? environmentDetails() : null;
-  const report = { kind, title, details, includeEnvironment };
+  }, [open]);
+  const environment = open && kind !== "idea" ? environmentDetails() : null;
+  const report = {
+    kind,
+    title,
+    details,
+    includeEnvironment: kind !== "idea" && includeEnvironment,
+  };
+  async function copyReport() {
+    try {
+      if (!navigator.clipboard?.writeText)
+        throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(issueMarkdown(report));
+      setCopied(true);
+      toast("Copied. Paste it into a GitHub issue or an email.");
+    } catch {
+      toast("Couldn’t copy on this device.", true);
+    }
+  }
   const placeholder = {
     bug: "What happened, and what did you expect instead? Steps help a lot.",
     idea: "What would you like Marten to do, and what are you trying to get done?",
@@ -107,15 +121,7 @@ export function FeedbackDialog({
         <div className="feedback-actions">
           <Button
             icon={copied ? <Check size={15} /> : <Copy size={15} />}
-            onClick={() => {
-              void navigator.clipboard
-                .writeText(issueMarkdown(report))
-                .then(() => {
-                  setCopied(true);
-                  toast("Copied. Paste it into a GitHub issue or an email.");
-                })
-                .catch(() => toast("Couldn’t copy on this device.", true));
-            }}
+            onClick={() => void copyReport()}
           >
             {copied ? "Copied" : "Copy instead"}
           </Button>

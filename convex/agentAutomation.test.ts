@@ -135,6 +135,11 @@ async function connect(
   expect(response.status).toBe(200);
   return (await response.json()) as Tokens;
 }
+async function connectedFixture() {
+  const f = await fixture();
+  return { f, tokens: await connect(f) };
+}
+
 async function token(
   f: Fixture,
   clientId: string,
@@ -209,8 +214,7 @@ describe("discovery for unattended clients", () => {
     });
   });
   test("requesting every advertised scope still defaults to read-only", async () => {
-    const f = await fixture();
-    const tokens = await connect(f);
+    const { f, tokens } = await connectedFixture();
     expect(tokens.scope).toBe("finance:read offline_access");
     expect(tokens.refresh_token).toMatch(/^marten_refresh_/);
     const write = await call(f, tokens.access_token, "update_account", {
@@ -263,7 +267,10 @@ describe("grant lifetimes", () => {
     const created = now;
     for (let week = 0; week < 4; week++) {
       now += 7 * DAY;
-      tokens = (await (await refresh(f, tokens.refresh_token)).json()) as Tokens;
+      const renewed = await refresh(f, tokens.refresh_token);
+      expect(renewed.status).toBe(200);
+      tokens = (await renewed.json()) as Tokens;
+      expect(tokens.refresh_token).toBeTruthy();
     }
     expect((await grants(f))[0].expiresAt).toBe(created + 30 * DAY);
     now = created + 30 * DAY;
@@ -292,8 +299,7 @@ describe("grant lifetimes", () => {
     ).toEqual([]);
   });
   test("the hourly sweep removes expired and replay-window token rows", async () => {
-    const f = await fixture();
-    const tokens = await connect(f);
+    const { f, tokens } = await connectedFixture();
     await refresh(f, tokens.refresh_token);
     const count = async () =>
       (await f.t.run((ctx) => ctx.db.query("agentTokens").collect())).length;
@@ -307,8 +313,7 @@ describe("grant lifetimes", () => {
 
 describe("pending account deletion", () => {
   test("stops existing tokens, refresh, consent and key creation", async () => {
-    const f = await fixture();
-    const tokens = await connect(f);
+    const { f, tokens } = await connectedFixture();
     await f.t.run((ctx) =>
       ctx.db.patch(f.seed.alice.profileId, { deletionRequestedAt: now }),
     );
@@ -426,6 +431,7 @@ describe("dynamic client registration", () => {
       { ...grok, redirect_uris: [] },
       { ...grok, grant_types: ["client_credentials"] },
       { ...grok, response_types: ["token"] },
+      { ...grok, response_types: [] },
       [grok],
     ]) {
       const response = await register(f, body);
@@ -471,12 +477,27 @@ describe("dynamic client registration", () => {
     const f = await fixture();
     const unused = await (await register(f, grok)).json();
     const used = await (await register(f, grok, "198.51.100.9")).json();
+    await f.t.run(async (ctx) => {
+      for (const clientId of [unused.client_id, used.client_id])
+        for (let i = 0; i < 201; i++)
+          await ctx.db.insert("agentGrants", {
+            userId: f.seed.alice.userId,
+            clientId,
+            clientName: "Expired",
+            scopes: [],
+            resource,
+            issuer: base,
+            createdAt: now - DAY,
+            expiresAt: now,
+          });
+    });
     await connect(f, {
       clientId: used.client_id,
       redirect: grok.redirect_uris[0],
     });
     now += 2 * DAY;
     await f.t.mutation(internal.agentClients.sweep, { cursor: null });
+    await f.t.finishAllScheduledFunctions(vi.runAllTimers);
     const remaining = await f.t.run((ctx) =>
       ctx.db.query("agentClients").collect(),
     );
@@ -571,6 +592,9 @@ describe("personal access keys", () => {
         })
       ).status,
     ).toBe(200);
+    expect(
+      (await f.t.run((ctx) => ctx.db.get(f.seed.alice.accountId)))?.name,
+    ).toBe("Everyday");
     now += 30 * DAY;
     expect((await call(f, key, "get_accounts")).status).toBe(401);
     await expect(

@@ -10,8 +10,17 @@ describe("money axis ticks", () => {
   it("never repeats a label for a narrow range in the thousands", () => {
     // $1,980 to $2,519 used to render as "$2K $2K $2K $3K".
     const result = labels([198_000, 206_900, 251_875]);
-    expect(new Set(result).size).toBe(result.length);
     expect(result).toEqual(["$1.8K", "$2K", "$2.2K", "$2.4K", "$2.6K"]);
+  });
+
+  it("distinguishes dollar steps at a million dollars", () => {
+    expect(labels([100_000_000, 100_000_400])).toEqual([
+      "$1M",
+      "$1.000001M",
+      "$1.000002M",
+      "$1.000003M",
+      "$1.000004M",
+    ]);
   });
 
   it("uses round steps and covers every value", () => {
@@ -31,8 +40,8 @@ describe("money axis ticks", () => {
   });
 
   it("anchors bar charts at zero, including negative flows", () => {
-    expect(moneyTicks([1_200_00, 0], { includeZero: true })[0]).toBe(0);
-    const ticks = moneyTicks([-675, 0], { includeZero: true });
+    expect(moneyTicks([120_000, 125_000], { includeZero: true })[0]).toBe(0);
+    const ticks = moneyTicks([-675, -500], { includeZero: true });
     expect(ticks[ticks.length - 1]).toBe(0);
     expect(ticks.map(axisMoneyFormatter(ticks))).toEqual([
       "-$8",
@@ -65,6 +74,10 @@ describe("money axis ticks", () => {
     expect(format(150_000)).toBe("$1.5K");
     expect(format(200_000)).toBe("$2K");
     expect(format(250_000_000)).toBe("$2.5M");
+    const billion = 100_000_000_000;
+    expect(axisMoneyFormatter([billion, billion + 100])(billion + 100)).toBe(
+      "$1.000000001B",
+    );
     expect(axisMoneyFormatter([0, 50_000])(50_000)).toBe("$500");
   });
 

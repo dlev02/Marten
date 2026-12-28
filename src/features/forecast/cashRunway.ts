@@ -17,7 +17,7 @@ export type RunwaySchedule = Pick<
   | "nextDate"
   | "name"
 >;
-export type RunwayPayment = Pick<
+type RunwayPayment = Pick<
   Doc<"recurringPayments">,
   "recurringId" | "date" | "paid"
 >;

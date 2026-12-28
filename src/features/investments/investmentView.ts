@@ -13,6 +13,31 @@ export type PositionValue = {
   currency: string;
 };
 
+// Exposure is gross even when holdings in the same group offset one another.
+export function holdingAllocation<
+  T extends Pick<PositionValue, "currency" | "valueCents">,
+>(positions: T[], group: (position: T) => string) {
+  const values = new Map<string, number>();
+  let total = 0;
+  let hasShort = false;
+  for (const position of positions) {
+    if (position.currency !== "USD") continue;
+    const id = group(position);
+    const value = Math.abs(position.valueCents);
+    values.set(id, (values.get(id) ?? 0) + value);
+    total += value;
+    hasShort ||= position.valueCents < 0;
+  }
+  const rows = [...values]
+    .map(([id, value]) => ({
+      id,
+      value,
+      percent: total ? (value / total) * 100 : 0,
+    }))
+    .sort((a, b) => b.value - a.value);
+  return { rows, hasShort };
+}
+
 export function investmentMetrics(positions: PositionValue[]) {
   const usd = positions.filter((position) => position.currency === "USD");
   const known = usd.filter((position) => position.basisCents !== null);

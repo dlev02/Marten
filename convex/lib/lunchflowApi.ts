@@ -1,3 +1,4 @@
+import { safeLogo } from "./plaidApi";
 import { ConvexError } from "convex/values";
 import type { ConnectionAttention } from "./bankProviders";
 import { date } from "./access";
@@ -83,16 +84,6 @@ function cents(value: unknown) {
     throw new LunchflowFailure("INVALID");
   }
 }
-function safeLogo(value: unknown): string | undefined {
-  try {
-    const url = new URL(text(value, 2000));
-    if (url.protocol === "https:" && !url.username && !url.password)
-      return url.href;
-  } catch {
-    /* An absent or malformed logo never prevents importing an account. */
-  }
-  return undefined;
-}
 async function request(
   key: string,
   path: string,
@@ -154,7 +145,9 @@ export function parseLunchflowAccounts(value: unknown): ParsedAccount[] {
       balanceCents: null,
       holdings: 0,
       transactions: [],
-      logoUrl: safeLogo(row.institution_logo),
+      logoUrl: safeLogo(text(row.institution_logo, 2000), {
+        rejectCredentials: true,
+      }),
       connectionProvider: text(row.provider, 40) || undefined,
     };
   });

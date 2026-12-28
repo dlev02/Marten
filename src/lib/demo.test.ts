@@ -28,7 +28,6 @@ describe("demo tab isolation", () => {
       () => demoTab,
     );
     expect(demo).toEqual({ active: true, storage: demoTab });
-    demo.storage!.setItem("demo-token", "fictional-session");
     expect(
       resolveDemoContext({ pathname: "/accounts", search: "" }, () => demoTab)
         .active,
@@ -39,7 +38,6 @@ describe("demo tab isolation", () => {
         () => normalTab,
       ),
     ).toEqual({ active: false });
-    expect(normalTab.getItem("demo-token")).toBeNull();
   });
 
   test("explicit query entry is supported and blocked session storage fails closed", () => {

@@ -1,10 +1,5 @@
 import { layoutSample } from "./layoutSample";
-import {
-  loadImportSource,
-  loadImportSheet,
-  previewImport,
-  previewBalanceImport,
-} from "./transactionImport";
+import { loadImportSource, loadImportSheet } from "./transactionImport";
 
 import { planImport } from "./importPlan";
 
@@ -13,8 +8,6 @@ const operations = {
   planImport,
   loadImportSource,
   loadImportSheet,
-  previewImport,
-  previewBalanceImport,
 };
 self.onmessage = async ({ data }) => {
   try {

@@ -87,15 +87,6 @@
   border-top: 1px solid var(--border);
   line-height: 1.6;
 }
-.money-flow-insight strong,
-.money-flow-insight b {
-  color: var(--text);
-  font-weight: 500;
-}
-.money-flow-insight b {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
 .money-flow-dot {
   display: inline-block;
   width: 7px;
@@ -218,11 +209,6 @@
 @media (max-width: 440px) {
   .money-flow {
     padding-inline: 16px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .money-flow-ribbon {
-    transition: none;
   }
 }
 

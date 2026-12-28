@@ -2,8 +2,48 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import schema from "./schema";
 const modules = import.meta.glob("./**/*.ts");
+
+function transactionSeed(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  merchantId: Id<"merchants">,
+) {
+  return (
+    owner: Id<"users">,
+    fields: {
+      date: string;
+      amountCents: number;
+      categoryId: Id<"categories">;
+      pending?: boolean;
+      attachmentCount?: number;
+      reviewed?: boolean;
+      hidden?: boolean;
+      removedFromBank?: boolean;
+      splits?: { categoryId: Id<"categories">; amountCents: number }[];
+    },
+  ) =>
+    ctx.db.insert("transactions", {
+      userId: owner,
+      accountId,
+      merchantId,
+      originalName: "Fictional market",
+      notes: "",
+      tagIds: [],
+      pending: false,
+      source: "manual",
+      searchText: "fictional market",
+      updatedAt: 0,
+      editedFields: [],
+      reviewed: true,
+      hidden: false,
+      splits: [],
+      ...fields,
+    });
+}
 
 async function fixture() {
   const t = convexTest(schema, modules);
@@ -49,35 +89,7 @@ async function fixture() {
       color: "#123456",
       transactionCount: 0,
     });
-    const insert = (
-      owner: typeof userId,
-      fields: {
-        date: string;
-        amountCents: number;
-        categoryId: typeof groceries;
-        reviewed?: boolean;
-        hidden?: boolean;
-        removedFromBank?: boolean;
-        splits?: { categoryId: typeof groceries; amountCents: number }[];
-      },
-    ) =>
-      ctx.db.insert("transactions", {
-        userId: owner,
-        accountId,
-        merchantId,
-        originalName: "Fictional market",
-        notes: "",
-        tagIds: [],
-        pending: false,
-        source: "manual",
-        searchText: "fictional market",
-        updatedAt: 0,
-        editedFields: [],
-        reviewed: true,
-        hidden: false,
-        splits: [],
-        ...fields,
-      });
+    const insert = transactionSeed(ctx, accountId, merchantId);
     await insert(userId, {
       date: "2026-09-02",
       amountCents: 4200,
@@ -115,7 +127,7 @@ async function fixture() {
       amountCents: 7777,
       categoryId: groceries,
     });
-    return { userId, groceries };
+    return { userId, groceries, accountId, merchantId };
   });
   return { t, ids };
 }
@@ -125,6 +137,18 @@ test("the transactions summary totals exactly the filtered rows", async () => {
   const alice = t.withIdentity({ subject: ids.userId });
   const september = { from: "2026-09-01", to: "2026-09-30" };
 
+  const recent = await alice.query(api.transactions.list, {
+    ...september,
+    paginationOpts: { cursor: null, numItems: 1 },
+  });
+  expect(recent.page.map((row) => row.date)).toEqual(["2026-09-12"]);
+  expect(
+    await alice.query(api.transactions.reportSummary, {
+      ...september,
+      categoryId: ids.groceries,
+      groupBy: "category",
+    }),
+  ).toMatchObject({ count: 2, expense: 5200 });
   expect(await alice.query(api.transactions.summary, september)).toEqual({
     count: 3,
     totalCents: 9000,
@@ -154,7 +178,7 @@ test("the transactions summary totals exactly the filtered rows", async () => {
 test("reportSummary, reportDrilldown, and server-side list filters/sort match finance rules", async () => {
   const { t, ids } = await fixture();
   const alice = t.withIdentity({ subject: ids.userId });
-  const extra = await t.run(async (ctx) => {
+  await t.run(async (ctx) => {
     const incomeGroup = await ctx.db.insert("groups", {
       userId: ids.userId,
       name: "Income",
@@ -183,70 +207,33 @@ test("reportSummary, reportDrilldown, and server-side list filters/sort match fi
       enabled: true,
       order: 0,
     });
-    const account = (
-      await ctx.db
-        .query("accounts")
-        .withIndex("by_userId", (q) => q.eq("userId", ids.userId))
-        .first()
-    )!;
-    const merchant = (
-      await ctx.db
-        .query("merchants")
-        .withIndex("by_userId", (q) => q.eq("userId", ids.userId))
-        .first()
-    )!;
-    const insertTx = (fields: {
-      date: string;
-      amountCents: number;
-      categoryId: typeof paycheck;
-      pending?: boolean;
-      hidden?: boolean;
-      attachmentCount?: number;
-    }) =>
-      ctx.db.insert("transactions", {
-        userId: ids.userId,
-        accountId: account._id,
-        merchantId: merchant._id,
-        originalName: "Fictional market",
-        notes: "",
-        tagIds: [],
-        pending: false,
-        source: "manual",
-        searchText: "fictional market",
-        updatedAt: 0,
-        editedFields: [],
-        reviewed: true,
-        hidden: false,
-        splits: [],
-        ...fields,
-      });
-    await insertTx({
+    const insert = transactionSeed(ctx, ids.accountId, ids.merchantId);
+    await insert(ids.userId, {
       date: "2026-09-01",
       amountCents: -20000,
       categoryId: paycheck,
     });
-    await insertTx({
+    await insert(ids.userId, {
       date: "2026-09-03",
       amountCents: 5000,
       categoryId: transfer,
     });
-    await insertTx({
+    await insert(ids.userId, {
       date: "2026-09-04",
       amountCents: 1500,
       categoryId: ids.groceries,
       pending: true,
     });
-    await insertTx({
+    await insert(ids.userId, {
       date: "2026-09-05",
       amountCents: 2500,
       categoryId: ids.groceries,
       hidden: true,
       attachmentCount: 1,
     });
-    return { merchantId: merchant._id };
   });
 
-  // Server-side reportSummary computes primary period + wider timeline in one query.
+  // Server-side reportSummary computes the selected period and monthly timeline in one query.
   const report = await alice.query(api.transactions.reportSummary, {
     from: "2026-09-01",
     to: "2026-09-30",
@@ -291,7 +278,7 @@ test("reportSummary, reportDrilldown, and server-side list filters/sort match fi
     groupBy: "merchant",
   });
   expect(byMerchant.spending[0]).toMatchObject({
-    id: `expense:${extra.merchantId}`,
+    id: `expense:${ids.merchantId}`,
     name: "Fictional market",
     value: 9000,
   });

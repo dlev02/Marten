@@ -1,3 +1,4 @@
+import { namedMonth } from "./format";
 import { cleanMerchantName } from "../../convex/lib/merchantNames";
 export type ImportCell = string | number | null;
 export type ImportSource = {
@@ -157,7 +158,7 @@ export async function loadImportSource(file: File): Promise<ImportSource> {
       "Choose Excel, CSV or TSV. For .numbers or older .xls files, save a copy as .xlsx first.",
     );
   const bytes = await file.arrayBuffer();
-  const { read } = await import("xlsx");
+  const { read, utils } = await import("xlsx");
   const workbook = read(bytes, {
     bookSheets: true,
     cellHTML: false,
@@ -168,7 +169,6 @@ export async function loadImportSource(file: File): Promise<ImportSource> {
   const sheets = workbook.SheetNames;
   let preferred = sheets[0];
   if (sheets.length > 1) {
-    const { utils } = await import("xlsx");
     const sample = read(bytes, {
       sheetRows: 80,
       cellHTML: false,
@@ -304,7 +304,7 @@ export type ExportFormat =
   | "monarch-balances"
   | "expense-sheet"
   | null;
-function headerKey(header: ImportCell) {
+export function headerKey(header: ImportCell) {
   return normalized(
     cellText(header)
       .replace(/\((?:usd|\$|us\$)\)/gi, "")
@@ -348,27 +348,39 @@ export function detectExportFormat(headers: ImportCell[]): ExportFormat {
  * then by the last digits against the account mask. Ambiguous labels return "".
  */
 export function matchAccount(label: string, accounts: ImportLookup[]): string {
+  return accountSuggestion(label, accounts) ?? "";
+}
+
+// A conflicting mask needs a choice, even when only one account is in scope.
+export function accountSuggestion(
+  label: string,
+  accounts: ImportLookup[],
+): string | null {
   const full = normalized(label);
   if (!full) return "";
   const unique = (matches: ImportLookup[]) =>
     matches.length === 1 ? matches[0]._id : "";
-  const exact = unique(
-    accounts.filter(
-      (a) => normalized(a.name) === full || a.importName === full,
-    ),
+  const exact = accounts.filter(
+    (a) => normalized(a.name) === full || a.importName === full,
   );
-  if (exact) return exact;
   const suffix = /^(.*?)\s*\(\s*(?:\.{3}|…)?\s*[x*#•]*(\d{2,})\s*\)$/i.exec(
     label.trim(),
   );
-  if (!suffix) return "";
+  if (!suffix) return unique(exact);
   const base = normalized(suffix[1]),
     digits = suffix[2].slice(-4);
-  const byName = unique(accounts.filter((a) => normalized(a.name) === base));
-  if (byName) return byName;
+  const named = exact.length
+    ? exact
+    : accounts.filter((a) => normalized(a.name) === base);
+  const conflicts = named.some((a) => {
+    const mask = a.mask?.replace(/\D/g, "").slice(-4);
+    return mask && !mask.endsWith(digits) && !digits.endsWith(mask);
+  });
+  if (!conflicts && named.length === 1) return named[0]._id;
   const byMask = accounts.filter(
     (a) => a.mask && a.mask.replace(/\D/g, "").slice(-4) === digits,
   );
+  if (conflicts) return unique(byMask.filter((a) => named.includes(a))) || null;
   if (byMask.length === 1) return byMask[0]._id;
   return unique(
     byMask.filter((a) => {
@@ -478,7 +490,7 @@ export function suggestMapping(headers: ImportCell[]): ImportMapping {
     notes: find("notes", "note", "memo"),
     tags: find("tags", "tag", "labels"),
     reviewed: find("reviewed", "review status"),
-    id: find("id", "transaction id", "external id", "reference"),
+    id: find("id", "transaction id", "external id"),
   };
 }
 
@@ -535,32 +547,12 @@ export function parseImportRowDate(
   if (!/^\d{1,2}$/.test(dayText) || mapping.month < 0)
     return parseImportDate(value, options.dateOrder, date1904);
   const text = cellText(row[mapping.month]).toLowerCase().replace(/\.$/, "");
-  const names = [
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-  ];
   const withYear = /^(\d{4})[-/](\d{1,2})$/.exec(text);
   const parts = /^(\d{1,2}|[a-z]+)\.?(?:[\s,/-]+(\d{4}))?$/.exec(text);
   const monthText = withYear?.[2] ?? parts?.[1] ?? "";
-  const namedMonth = names.findIndex(
-    (name) =>
-      name === monthText ||
-      name.slice(0, 3) === monthText ||
-      (name === "september" && monthText === "sept"),
-  );
   const month = /^\d{1,2}$/.test(monthText)
     ? Number(monthText)
-    : namedMonth + 1;
+    : namedMonth(monthText);
   if (month < 1 || month > 12)
     throw new Error(
       "Choose a Month column containing a month name or number (1–12).",
@@ -582,7 +574,8 @@ export function parseImportMoney(value: ImportCell | undefined): number {
     const cents = Math.round(value * 100);
     if (
       !Number.isFinite(value) ||
-      Math.abs(value * 100 - cents) > 0.000001 ||
+      Math.abs(value * 100 - cents) >
+        Math.max(1e-6, Math.abs(cents) * Number.EPSILON) ||
       Math.abs(cents) > 1e13
     )
       throw new Error("Amount must have no more than two decimal places.");
@@ -606,13 +599,11 @@ export function parseImportMoney(value: ImportCell | undefined): number {
     parts[1] === "-" ||
     parts[2] === "-" ||
     /^(CR|-)$/i.test(parts[5] ?? "");
-  const result =
+  return (
     parseImportMoney(
       Number(parts[3].replace(/,/g, "") + "." + (parts[4] ?? "")),
-    ) * (negative ? -1 : 1);
-  if (!Number.isSafeInteger(result) || Math.abs(result) > 1e13)
-    throw new Error("Amount is too large.");
-  return result;
+    ) * (negative ? -1 : 1)
+  );
 }
 
 export function parseImportDate(
@@ -658,15 +649,7 @@ export function parseImportDate(
   else if (dot) [, day, month, year] = dot.map(Number);
   else if (named) {
     const label = (named[1] || named[4]).toLowerCase().replace(/\.$/, "");
-    month =
-      "january february march april may june july august september october november december"
-        .split(" ")
-        .findIndex(
-          (m) =>
-            m === label ||
-            m.slice(0, 3) === label ||
-            (m === "september" && label === "sept"),
-        ) + 1;
+    month = namedMonth(label);
     day = Number(named[2] || named[3]);
     year = Number(named[5]);
   } else if (slash) {
@@ -773,6 +756,32 @@ export function analyzeSheet(
 const blankAmount = (cell: ImportCell | undefined) =>
   /^(?:-|—|n\/a)?$/i.test(cellText(cell));
 
+function nameResolver(
+  cache: Map<string, ImportNameMatch>,
+  overrides: Record<string, string>,
+  destinations: ImportLookup[],
+  match: typeof matchAccount,
+) {
+  const labels = new Map(
+    Object.keys(overrides).map((name) => [normalized(name), name]),
+  );
+  return (label: string) => {
+    const key = normalized(label);
+    const known = cache.get(key);
+    if (known) {
+      known.rows++;
+      return known.id;
+    }
+    const name = labels.get(key) ?? label;
+    const chosen = Object.prototype.hasOwnProperty.call(overrides, name)
+      ? overrides[name]
+      : undefined;
+    const id = chosen ?? match(name, destinations);
+    cache.set(key, { name, id, rows: 1, automatic: chosen === undefined });
+    return id;
+  };
+}
+
 export function previewImport(
   sheet: ImportSheet,
   options: ImportOptions,
@@ -799,14 +808,15 @@ export function previewImport(
     accountNames: [...accountNames.values()],
     categoryNames: [...categoryNames.values()],
   });
+  const failure = (error: string) => ({
+    valid,
+    rejected,
+    duplicates,
+    ...summary(),
+    error,
+  });
   if (count > MAX_IMPORT_ROWS)
-    return {
-      valid,
-      rejected,
-      duplicates,
-      ...summary(),
-      error: "Import at most 50,000 rows per file.",
-    };
+    return failure("Import at most 50,000 rows per file.");
   if (
     mapping.date < 0 ||
     (mapping.description < 0 && !expenseSheet) ||
@@ -814,57 +824,23 @@ export function previewImport(
       ? mapping.amount < 0
       : mapping.debit < 0 || mapping.credit < 0)
   )
-    return {
-      valid,
-      rejected,
-      duplicates,
-      ...summary(),
-      error: "Map the date, description, and amount columns to see a preview.",
-    };
+    return failure(
+      "Map the date, description, and amount columns to see a preview.",
+    );
   if (options.amountMode === "separate" && mapping.debit === mapping.credit)
-    return {
-      valid,
-      rejected,
-      duplicates,
-      ...summary(),
-      error: "Choose different columns for money out and money in.",
-    };
-  // Each distinct account or category label resolves once: the preview's
-  // explicit choice wins, otherwise the automatic name match.
-  function resolveAccount(label: string) {
-    const known = accountNames.get(label);
-    if (known) {
-      known.rows++;
-      return known.id;
-    }
-    const chosen = Object.prototype.hasOwnProperty.call(
-      options.accountMap,
-      label,
-    )
-      ? options.accountMap[label]
-      : undefined;
-    const automatic = chosen === undefined;
-    const id = automatic ? matchAccount(label, accounts) : chosen;
-    accountNames.set(label, { name: label, id, rows: 1, automatic });
-    return id;
-  }
-  function resolveCategory(label: string) {
-    const known = categoryNames.get(label);
-    if (known) {
-      known.rows++;
-      return known.id;
-    }
-    const chosen = Object.prototype.hasOwnProperty.call(
-      options.categoryMap,
-      label,
-    )
-      ? options.categoryMap[label]
-      : undefined;
-    const automatic = chosen === undefined;
-    const id = automatic ? matchCategory(label, categories) : chosen;
-    categoryNames.set(label, { name: label, id, rows: 1, automatic });
-    return id;
-  }
+    return failure("Choose different columns for money out and money in.");
+  const resolveAccount = nameResolver(
+    accountNames,
+    options.accountMap,
+    accounts,
+    matchAccount,
+  );
+  const resolveCategory = nameResolver(
+    categoryNames,
+    options.categoryMap,
+    categories,
+    matchCategory,
+  );
   sourceRows.forEach((row, index) => {
     if (!row.some((cell) => cellText(cell))) return;
     const rowNumber = index + options.headerRow + 1;
@@ -1038,6 +1014,12 @@ export function previewBalanceImport(
   const valid: BalanceImportRow[] = [],
     rejected: { rowNumber: number; description: string; reason: string }[] = [];
   const accountNames = new Map<string, ImportNameMatch>();
+  const resolveAccount = nameResolver(
+    accountNames,
+    options.accountMap,
+    accounts,
+    matchAccount,
+  );
   const latest = new Map<string, number>();
   let skipped = 0;
   const sourceRows = sheet.rows.slice(options.headerRow);
@@ -1063,24 +1045,7 @@ export function previewBalanceImport(
     const label = cellText(row[columns.account]);
     try {
       if (!label) throw new Error("Account is missing.");
-      let match = accountNames.get(label);
-      if (!match) {
-        const chosen = Object.prototype.hasOwnProperty.call(
-          options.accountMap,
-          label,
-        )
-          ? options.accountMap[label]
-          : undefined;
-        match = {
-          name: label,
-          id: chosen === undefined ? matchAccount(label, accounts) : chosen,
-          rows: 0,
-          automatic: chosen === undefined,
-        };
-        accountNames.set(label, match);
-      }
-      match.rows++;
-      const chosenId = match.id;
+      const chosenId = resolveAccount(label);
       const account = accounts.find((a) => a._id === chosenId);
       if (/^\d{1,2}$/.test(cellText(row[columns.date])))
         throw new Error("Use a full date.");

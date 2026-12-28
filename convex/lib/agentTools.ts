@@ -124,40 +124,42 @@ const accountSnapshot = z
       Object.keys(row).some((key) => key !== "accountId" && key !== "asOf"),
     "Include a balance or statement value.",
   );
+const forecastMoney = money.min(0);
+const forecastAge = z.number().min(0).max(120);
 const forecastInputs = z.strictObject({
   schemaVersion: z.union([z.literal(1), z.literal(2)]),
   asOfDate: day,
-  currentAge: z.number(),
-  retirementAge: z.number(),
-  endAge: z.number(),
-  cashCents: money,
-  investmentCents: money,
-  retirementCents: money,
-  retirementAccessAge: z.number(),
-  monthlyIncomeCents: money,
-  monthlySpendingCents: money,
-  retirementMonthlyIncomeCents: money,
-  retirementMonthlySpendingCents: money,
-  extraMonthlySavingsCents: money,
-  annualReturnPct: z.number(),
-  inflationPct: z.number(),
-  incomeGrowthPct: z.number(),
-  legacyTargetCents: money,
-  monthlyContributionCents: money.optional(),
-  retirementContributionCents: money.optional(),
+  currentAge: forecastAge.min(18),
+  retirementAge: forecastAge,
+  endAge: forecastAge,
+  cashCents: forecastMoney,
+  investmentCents: forecastMoney,
+  retirementCents: forecastMoney,
+  retirementAccessAge: forecastAge,
+  monthlyIncomeCents: forecastMoney,
+  monthlySpendingCents: forecastMoney,
+  retirementMonthlyIncomeCents: forecastMoney,
+  retirementMonthlySpendingCents: forecastMoney,
+  extraMonthlySavingsCents: forecastMoney,
+  annualReturnPct: z.number().min(-50).max(30),
+  inflationPct: z.number().min(0).max(30),
+  incomeGrowthPct: z.number().min(-50).max(30),
+  legacyTargetCents: forecastMoney,
+  monthlyContributionCents: forecastMoney.optional(),
+  retirementContributionCents: forecastMoney.optional(),
   travelPlans: z
     .array(
       z.strictObject({
-        id,
-        name: z.string().max(120),
-        tripsPerYear: z.number(),
-        costPerTripCents: money,
-        startAge: z.number(),
-        endAge: z.number(),
-        month: z.number(),
+        id: id.max(100),
+        name: z.string().min(1).max(120),
+        tripsPerYear: z.number().int().min(0).max(100),
+        costPerTripCents: forecastMoney.max(1e11),
+        startAge: forecastAge,
+        endAge: forecastAge,
+        month: z.number().int().min(1).max(12),
       }),
     )
-    .max(100),
+    .max(20),
 });
 
 /** The same schemas and descriptions serve browser WebMCP and remote MCP. */
@@ -594,7 +596,7 @@ const descriptions: Record<
   run_forecast: {
     title: "Model a forecast",
     description:
-      "Run Marten's monthly forecast engine with explicit assumptions without saving; returns annual rows, totals, warnings and returnAssumptionApplies. annualReturnPct compounds investmentCents and retirementCents only; cashCents never grows, so put invested money in those fields or the return assumption is a no-op. This is a modeled scenario, not a prediction or investment recommendation.",
+      "Run Marten's monthly forecast engine with explicit assumptions without saving; returns annual rows, totals, warnings and returnAssumptionApplies. annualReturnPct compounds investmentCents and retirementCents including later contributions. Cash does not earn a return. This is a modeled scenario, not a prediction or investment recommendation.",
     readOnly: true,
   },
   save_forecast: {

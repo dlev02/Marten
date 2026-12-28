@@ -2,7 +2,10 @@ import { reconcilePlaidAccount } from "./lib/importedAccounts";
 import {
   excludedAccountIds,
   redundantAliases,
+  resolveDefaultCategory,
   rotatedPlaidIds,
+  splitDriftMessage,
+  type CategoryCache,
 } from "./lib/accountSync";
 import {
   connectionAttention,
@@ -29,7 +32,7 @@ import {
   pendingReconnectMessage,
   safeError,
   defaultBankCategory,
-  plaidAllowedFor,
+  plaidAccessFor,
   plaidRestrictedMessage,
 } from "./lib/plaidApi";
 import {
@@ -104,7 +107,7 @@ export const context = internalQuery({
     await liveProfile(ctx, args.userId);
     if (args.link) {
       const user = await ctx.db.get(args.userId);
-      if (!plaidAllowedFor(user?.email, user?.emailVerificationTime))
+      if (plaidAccessFor(user?.email, user?.emailVerificationTime) !== "allowed")
         throw new ConvexError(plaidRestrictedMessage);
     }
     if (!args.itemId) return null;
@@ -129,7 +132,6 @@ export const saveItem = internalMutation({
   returns: v.object({
     itemId: v.id("plaidItems"),
     duplicate: v.boolean(),
-    sameItem: v.boolean(),
   }),
   handler: async (ctx, args) => {
     await liveProfile(ctx, args.userId);
@@ -153,7 +155,7 @@ export const saveItem = internalMutation({
       await ctx.scheduler.runAfter(0, internal.plaid.syncItem, {
         itemId: exact._id,
       });
-      return { itemId: exact._id, duplicate: false, sameItem: true };
+      return { itemId: exact._id, duplicate: false };
     }
     const same = await ctx.db
       .query("plaidItems")
@@ -174,7 +176,7 @@ export const saveItem = internalMutation({
         syncVersion: (existing.syncVersion ?? 0) + 1,
         syncLease: undefined,
       });
-      return { itemId: existing._id, duplicate: true, sameItem: false };
+      return { itemId: existing._id, duplicate: true };
     }
     const itemId = await ctx.db.insert("plaidItems", {
       ...args,
@@ -183,7 +185,7 @@ export const saveItem = internalMutation({
       syncVersion: 0,
     });
     await ctx.scheduler.runAfter(0, internal.plaid.syncItem, { itemId });
-    return { itemId, duplicate: false, sameItem: false };
+    return { itemId, duplicate: false };
   },
 });
 // A working token doesn't establish that the owner renewed access. Keep the
@@ -507,10 +509,29 @@ export const updateAccounts = internalMutation({
     return null;
   },
 });
-type CategoryCache = {
-  categories?: Omit<Doc<"categories">, "_creationTime">[];
-  groups?: Omit<Doc<"groups">, "_creationTime">[];
-};
+async function findPlaidTransaction(
+  ctx: Pick<QueryCtx, "db">,
+  userId: Id<"users">,
+  plaidTransactionId: string,
+  accountId: Id<"accounts">,
+): Promise<Doc<"transactions"> | null> {
+  const rows = await ctx.db
+    .query("transactions")
+    .withIndex("by_userId_and_plaidTransactionId", (q) =>
+      q.eq("userId", userId).eq("plaidTransactionId", plaidTransactionId),
+    )
+    .take(2);
+  if (rows.length > 1)
+    throw new ConvexError(
+      "A bank transaction ID is duplicated across records. Reconnect or merge the accounts before syncing again.",
+    );
+  const row = rows[0] ?? null;
+  if (row && row.accountId !== accountId)
+    throw new ConvexError(
+      "A bank transaction identity is already used on another account.",
+    );
+  return row;
+}
 
 async function defaultCategory(
   ctx: MutationCtx,
@@ -519,44 +540,8 @@ async function defaultCategory(
   primary: string,
   amount: number,
 ) {
-  const categories = (cache.categories ??= await ctx.db
-    .query("categories")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(500));
   const { name, kind } = defaultBankCategory(primary, amount);
-  const found = categories.find((c) => c.name === name);
-  if (found) return found._id;
-  const groups = (cache.groups ??= await ctx.db
-    .query("groups")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .take(100));
-  let groupId = groups.find((g) => g.kind === kind)?._id;
-  if (!groupId) {
-    const group = {
-      userId,
-      name:
-        kind === "expense"
-          ? "Expenses"
-          : kind === "income"
-            ? "Income"
-            : "Transfers",
-      kind,
-      order: groups.length,
-    };
-    groupId = await ctx.db.insert("groups", group);
-    groups.push({ ...group, _id: groupId });
-  }
-  const category = {
-    userId,
-    groupId,
-    name,
-    emoji: kind === "transfer" ? "↔" : "•",
-    order: categories.length,
-    enabled: true,
-  };
-  const categoryId = await ctx.db.insert("categories", category);
-  categories.push({ ...category, _id: categoryId });
-  return categoryId;
+  return resolveDefaultCategory(ctx, cache, userId, { kind, name });
 }
 export const ingestTransactions = internalMutation({
   args: {
@@ -616,28 +601,20 @@ export const ingestTransactions = internalMutation({
       // Investment activity is opt-in; see profiles.investmentActivity.
       if (account.kind === "investment" && !profile?.investmentActivity)
         continue;
-      const postedRow = await ctx.db
-        .query("transactions")
-        .withIndex("by_userId_and_plaidTransactionId", (q) =>
-          q
-            .eq("userId", item.userId)
-            .eq("plaidTransactionId", incoming.transactionId),
-        )
-        .unique();
-      const pendingRow = incoming.pendingTransactionId
-        ? await ctx.db
-            .query("transactions")
-            .withIndex("by_userId_and_plaidTransactionId", (q) =>
-              q
-                .eq("userId", item.userId)
-                .eq("plaidTransactionId", incoming.pendingTransactionId),
-            )
-            .unique()
+      const posted = await findPlaidTransaction(
+        ctx,
+        item.userId,
+        incoming.transactionId,
+        account._id,
+      );
+      const pending = incoming.pendingTransactionId
+        ? await findPlaidTransaction(
+            ctx,
+            item.userId,
+            incoming.pendingTransactionId,
+            account._id,
+          )
         : null;
-      const posted =
-        postedRow && postedRow.accountId === account._id ? postedRow : null;
-      const pending =
-        pendingRow && pendingRow.accountId === account._id ? pendingRow : null;
       const existing = posted ?? pending;
       if (existing) {
         // If both posted and pending rows somehow exist separately on this account,
@@ -688,7 +665,7 @@ export const ingestTransactions = internalMutation({
           await ctx.db.insert("activity", {
             userId: item.userId,
             transactionId: existing._id,
-            message: `The bank changed the amount from ${(existing.amountCents / 100).toFixed(2)} to ${(fields.amountCents / 100).toFixed(2)} USD. Your original split allocations are saved for review. Reports use the posted total until the split is reconciled.`,
+            message: splitDriftMessage(existing.amountCents, fields.amountCents),
           });
         }
         await ctx.db.patch(existing._id, {
@@ -923,12 +900,17 @@ export const removeTransactions = internalMutation({
     const merchantDeltas: MerchantCountDeltas = new Map();
     const accounts = new Map<Id<"accounts">, Doc<"accounts"> | null>();
     for (const plaidId of args.transactionIds) {
-      const row = await ctx.db
+      const rows = await ctx.db
         .query("transactions")
         .withIndex("by_userId_and_plaidTransactionId", (q) =>
           q.eq("userId", item.userId).eq("plaidTransactionId", plaidId),
         )
-        .unique();
+        .take(2);
+      if (rows.length > 1)
+        throw new ConvexError(
+          "A bank transaction ID is duplicated across records. Reconnect or merge the accounts before syncing again.",
+        );
+      const row = rows[0] ?? null;
       if (row && !row.removedFromBank) {
         let account = accounts.get(row.accountId);
         if (account === undefined) {

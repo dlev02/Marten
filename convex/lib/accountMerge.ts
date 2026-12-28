@@ -56,6 +56,8 @@ export async function accountMergeEligibility(
       return "Choose an account with the same account type and USD currency.";
     if (target.mergeState)
       return `Finish merging ${target.name} before merging another account into it.`;
+    if ((await isSyncing(ctx, source)) || (await isSyncing(ctx, target)))
+      return "This bank is syncing. Wait for it to finish, then merge.";
     if (source.mergeState)
       // An interrupted merge already stopped the source; only finishing it helps.
       return source.mergeState.targetId === target._id
@@ -75,8 +77,6 @@ export async function accountMergeEligibility(
       return "Keep the connected account and merge the other one into it.";
     if (sourceActive && !bothActiveSameConnection)
       return "Stop syncing the older account first, then merge them.";
-    if ((await isSyncing(ctx, source)) || (await isSyncing(ctx, target)))
-      return "This bank is syncing. Wait for it to finish, then merge.";
     return undefined;
   })();
   return { blockReason, targetActive, bothActiveSameConnection };

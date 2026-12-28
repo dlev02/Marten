@@ -4,12 +4,10 @@ import { request } from "node:https";
 
 /** IPv4 only: deny all special-use, private, loopback, link-local and multicast ranges. */
 export function publicIpv4(address: string) {
-  const parts = address.split(".").map(Number);
-  if (
-    parts.length !== 4 ||
-    parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
-  )
+  if (!/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(address))
     return false;
+  const parts = address.split(".").map(Number);
+  if (parts.some((n) => n > 255)) return false;
   const [a, b, c] = parts;
   return !(
     a === 0 ||
@@ -19,7 +17,10 @@ export function publicIpv4(address: string) {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99))) ||
+    (a === 192 &&
+      (b === 168 ||
+        (b === 0 && (c === 0 || c === 2)) ||
+        (b === 88 && c === 99))) ||
     (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
     (a === 203 && b === 0 && c === 113)
   );

@@ -59,7 +59,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       planning,
     ],
   );
-  // A whole-screen wait, so it sits centered like the auth check before it.
   if (data === undefined)
     return (
       <Loading full text={isDemoSession() ? demoLoadingText : undefined} />
@@ -151,11 +150,6 @@ export function accountNetWorth(account: Doc<"accounts">) {
     : account.kind === "credit" || account.kind === "loan"
       ? -account.balanceCents
       : account.balanceCents;
-}
-export function txCategory(tx: Doc<"transactions">, data: Metadata) {
-  return tx.categoryId
-    ? lookups(data).categories.get(tx.categoryId)
-    : undefined;
 }
 export function txMerchant(tx: Doc<"transactions">, data: Metadata) {
   return tx.merchantId ? lookups(data).merchants.get(tx.merchantId) : undefined;

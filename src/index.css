@@ -1871,13 +1871,6 @@ label select {
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
-.category-emoji {
-  width: 20px;
-  text-align: center;
-  display: inline-block;
-  font-size: 17px;
-  flex-shrink: 0;
-}
 .tabs {
   display: flex;
   align-items: center;
@@ -2002,9 +1995,6 @@ label select {
 }
 .global-results > button > span {
   flex: 1;
-}
-.global-results small {
-  color: var(--muted);
 }
 .search-footer {
   display: flex;
@@ -2310,12 +2300,6 @@ label select {
   padding: 7px 10px !important;
   font-size: 12px !important;
 }
-.table-tools > .picker {
-  min-width: 150px;
-  font-size: 12px;
-  min-height: 32px;
-  padding: 6px 9px;
-}
 .select-wrapper {
   display: flex;
   align-items: center;
@@ -2325,16 +2309,6 @@ label select {
   padding: 0 7px;
   height: 33px;
   background: var(--surface);
-}
-.select-wrapper > select {
-  border: 0;
-  font-size: 12px;
-  min-height: 28px;
-  height: 28px;
-  padding: 0 20px 0 0;
-  min-width: 100px;
-  width: auto;
-  background: transparent;
 }
 .table-scroll {
   overflow: auto;
@@ -2457,9 +2431,6 @@ label select {
 .transactions-table .inline-picker:focus-visible > svg {
   opacity: 1;
 }
-.transactions-table .inline-picker .category-emoji {
-  font-size: 17px;
-}
 .split-category {
   font-size: 12px;
 }
@@ -2471,18 +2442,6 @@ label select {
   gap: 7px;
   min-width: 125px;
 }
-.bank-dot {
-  font-size: 9px;
-  border-radius: 4px;
-  width: 17px;
-  height: 17px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #648aa8;
-  color: white;
-  font-weight: 600;
-}
 .transactions-table td.amount {
   font-size: 13px;
   font-weight: 500;
@@ -2491,10 +2450,6 @@ label select {
   width: 27px;
   padding: 0 14px 0 0 !important;
   color: var(--muted);
-}
-.transactions-table .check-cell {
-  width: 34px;
-  padding-right: 0 !important;
 }
 .pending-badge {
   display: inline-flex;
@@ -2645,11 +2600,6 @@ label select {
   gap: 5px;
 }
 .merchant-links button.text-link {
-  background: none;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  font-family: inherit;
   font-size: 12px;
 }
 .merchant-transactions-link {
@@ -2979,16 +2929,6 @@ label select {
   font-size: 12px;
   margin-left: 4px;
 }
-.auth-privacy {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border-top: 1px solid var(--border);
-  padding-top: 19px;
-  color: var(--muted);
-  font-size: 10px;
-  justify-content: center;
-}
 .auth-page > footer {
   margin-top: 35px;
   font-size: 12px;
@@ -3274,8 +3214,7 @@ label select {
 .import-job-status span {
   font-variant-numeric: tabular-nums;
 }
-.toasts:has(+ .import-job-status),
-.import-job-status ~ .toasts {
+body:has(.import-job-status):not(:has(.modal-overlay)) .toasts {
   bottom: 96px;
 }
 .loading-dot {
@@ -3750,21 +3689,10 @@ label select {
     width: 100%;
     justify-content: flex-start;
     margin: 0;
-    gap: 7px;
+    gap: 8px;
   }
   .table-tools .f-button {
     padding: 6px 9px !important;
-  }
-  .table-tools .select-wrapper {
-    margin-left: auto;
-  }
-  .table-tools > .icon-button {
-    margin-left: auto;
-  }
-  .table-tools .select-wrapper select {
-    min-width: 75px;
-    width: 97px;
-    font-size: 11px;
   }
   .transactions-table .merchant-cell {
     min-width: 150px;
@@ -3787,26 +3715,6 @@ label select {
   }
   .transactions-table tr.date-group td {
     padding-left: 13px;
-  }
-  .transactions-table th.amount,
-  .transactions-table td.amount {
-    position: sticky;
-    right: 0;
-    background: var(--surface);
-    box-shadow: -5px 0 8px var(--surface);
-    padding-right: 15px;
-    min-width: 92px;
-  }
-  .transactions-table .end-cell {
-    display: none;
-  }
-  @media (hover: hover) {
-    .transactions-table tr:hover td.amount {
-      background: var(--hover);
-    }
-  }
-  .transactions-table tr.selected td.amount {
-    background: color-mix(in srgb, var(--blue) 9%, var(--surface));
   }
   .drawer {
     width: 100%;
@@ -3908,8 +3816,7 @@ label select {
     left: 15px;
     width: auto;
   }
-  .toasts:has(+ .import-job-status),
-  .import-job-status ~ .toasts {
+  body:has(.import-job-status):not(:has(.modal-overlay)) .toasts {
     bottom: calc(92px + var(--bottom-bar));
   }
   .toast {
@@ -3917,9 +3824,6 @@ label select {
   }
   .global-results > button {
     font-size: 13px;
-  }
-  .global-results small {
-    font-size: 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -4200,10 +4104,6 @@ body,
   flex-wrap: wrap;
   min-width: 0;
 }
-.report-select-label,
-.report-filters > label {
-  flex-direction: row;
-}
 .settings-content {
   animation: page-arrive 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -4260,26 +4160,6 @@ body,
   .transaction-list-header > div,
   .table-tools {
     min-width: 0;
-  }
-  .table-tools {
-    margin-left: 0;
-    gap: 8px;
-  }
-  .transaction-table-scroll {
-    max-width: 100%;
-    overflow-x: auto;
-  }
-  .report-select-label,
-  .report-filters > label {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .report-filters > .report-stack {
-    flex-direction: row;
-    align-items: center;
-  }
-  .report-select-label select {
-    max-width: 100%;
   }
   .segments {
     max-width: 100%;
@@ -4477,9 +4357,6 @@ body,
   }
   .table-tools-mode {
     gap: 8px;
-  }
-  .table-tools-mode .select-wrapper {
-    margin-left: 0;
   }
   .table-tools-mode > .icon-button {
     margin-left: 0;

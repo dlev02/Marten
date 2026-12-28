@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { faqQuestions } from "../../lib/faqQuestions";
-import { ChevronDown, Search } from "lucide-react";
+import { ChevronDown, ExternalLink, Search } from "lucide-react";
 import "./faq.css";
 
 export default function FAQ() {
@@ -55,7 +55,8 @@ export default function FAQ() {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {item.sourceLabel} ↗
+                  {item.sourceLabel}{" "}
+                  <ExternalLink size={12} aria-hidden="true" />
                 </a>
               )}
             </div>

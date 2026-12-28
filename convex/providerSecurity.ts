@@ -11,6 +11,7 @@ export const reserve = internalMutation({
       v.literal("plaidExchange"),
       v.literal("bankSync"),
       v.literal("bankPreview"),
+      v.literal("simplefinConnect"),
     ),
   },
   returns: v.null(),

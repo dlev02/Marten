@@ -24,7 +24,6 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   now = Date.parse("2026-09-29T14:00:00Z");
   vi.setSystemTime(now);
-  vi.spyOn(Date, "now").mockImplementation(() => now);
   vi.stubEnv("CONVEX_SITE_URL", base);
   vi.stubEnv("AGENT_APP_ORIGIN", "http://localhost:5173");
   vi.stubGlobal(
@@ -210,6 +209,12 @@ async function fixture() {
   return { t, seed, alice, call, enable, balances, get };
 }
 
+async function editableFixture() {
+  const f = await fixture();
+  await f.enable();
+  return f;
+}
+
 /** An MCP tool call with a personal access key, parsed from the response. */
 async function mcp(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -242,8 +247,7 @@ async function mcp(
 
 describe("record_account_snapshot", () => {
   test("upserts one balance per account and date, so a rerun changes nothing", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const snapshot = {
       snapshots: [
         {
@@ -303,9 +307,37 @@ describe("record_account_snapshot", () => {
     expect((await f.get(f.seed.alice.cash)).balanceCents).toBe(52000);
   });
 
+  test("partial statement edits cannot leave the minimum above the balance", async () => {
+    const f = await editableFixture();
+    const { card, simplefinCard } = f.seed.alice;
+    const asOf = "2026-09-29";
+    await f.call("record_account_snapshot", {
+      snapshots: [
+        {
+          accountId: simplefinCard,
+          asOf,
+          dueDate: "2026-10-15",
+          statementCents: 9000,
+          minimumCents: 2500,
+        },
+      ],
+    });
+    const result = await f.call("record_account_snapshot", {
+      snapshots: [card, simplefinCard].map((accountId) => ({
+        accountId,
+        asOf,
+        statementCents: 1000,
+      })),
+    });
+    expect(result.refused).toBe(2);
+    expect((await f.get(card)).statementCents).toBe(9000);
+    expect((await f.get(simplefinCard)).statementReminder?.statementCents).toBe(
+      9000,
+    );
+  });
+
   test("refuses bank-connected balances and statements the feed supplies", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const result = await f.call("record_account_snapshot", {
       snapshots: [
         {
@@ -358,8 +390,7 @@ describe("record_account_snapshot", () => {
   });
 
   test("statement fields feed reminders and Recurring, and stale statements are refused", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const result = await f.call("record_account_snapshot", {
       snapshots: [
         {
@@ -386,7 +417,6 @@ describe("record_account_snapshot", () => {
     const reminders = dueReminders({
       schedules: [],
       accounts: [card],
-      paid: new Set(),
       timing: defaultReminderPreferences,
       now,
     });
@@ -437,8 +467,7 @@ describe("record_account_snapshot", () => {
   });
 
   test("validates dates, signs, kinds and duplicates per account", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const result = await f.call("record_account_snapshot", {
       snapshots: [
         {
@@ -500,8 +529,7 @@ describe("record_account_snapshot", () => {
 
 describe("create_account and record_balance_history", () => {
   test("creates a manual account once, dated when observed", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const input = {
       name: "Fictional Store Card",
       institution: "Fictional Retail Credit",
@@ -552,9 +580,22 @@ describe("create_account and record_balance_history", () => {
     ).rejects.toThrow("subtype for credit accounts");
   });
 
+  test("display edits leave history alone and an equal latest balance retains its writer", async () => {
+    const f = await editableFixture();
+    const id = f.seed.alice.cash;
+    await f.t.run((ctx) => ctx.db.patch(id, { currency: "EUR" }));
+    await f.call("update_account", { id, patch: { name: " Savings " } });
+    expect((await f.get(id)).name).toBe("Savings");
+    expect(await f.balances(id)).toEqual([]);
+    await f.call("record_balance_history", {
+      accountId: id,
+      rows: [{ date: "2026-09-28", balanceCents: 50000 }],
+    });
+    expect((await f.get(id)).writtenBy?.name).toBe("Browser assistant");
+  });
+
   test("backfills history idempotently and only for manual accounts", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const rows = [
       { date: "2026-07-31", balanceCents: 45000 },
       { date: "2026-08-31", balanceCents: 47000 },
@@ -598,8 +639,7 @@ describe("create_account and record_balance_history", () => {
   });
 
   test("an owner's edit makes the balance theirs again", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     await f.call("record_account_snapshot", {
       snapshots: [
         {
@@ -639,8 +679,7 @@ describe("create_account and record_balance_history", () => {
 
 describe("save_credit_score", () => {
   test("upserts on bureau, model and date and never replaces the owner's entry", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const score = {
       bureau: "Experian",
       model: "VantageScore 3.0",
@@ -761,8 +800,7 @@ describe("consent, ownership and tool hints", () => {
   });
 
   test("another owner's accounts are unavailable and untouched", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const result = await f.call("record_account_snapshot", {
       snapshots: [
         { accountId: f.seed.bob.cash, asOf: "2026-09-29", balanceCents: 1 },
@@ -892,8 +930,7 @@ describe("provenance and audit log", () => {
   });
 
   test("keeps before/after bounded and truncates long text", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const ids = await f.t.run(async (ctx) => {
       const base = await ctx.db.get(f.seed.alice.transactionId);
       const { _id, _creationTime, ...fields } = base!;
@@ -925,8 +962,7 @@ describe("provenance and audit log", () => {
   });
 
   test("apply_rule records its count and tags each changed transaction", async () => {
-    const f = await fixture();
-    await f.enable();
+    const f = await editableFixture();
     const rule = await f.call("save_rule", {
       name: "Grocer is dining",
       match: "all",

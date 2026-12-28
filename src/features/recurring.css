@@ -340,7 +340,6 @@
 }
 .recurring-statement-footer {
   flex-wrap: wrap;
-  gap: 10px;
 }
 .recurring-match-settings {
   border: 1px solid var(--border);
@@ -560,9 +559,6 @@
     border-left: 0;
     border-top: 1px solid var(--border);
   }
-  .recurring-summary span {
-    font-size: 13px;
-  }
   .recurring-summary strong {
     grid-column: 2;
     grid-row: 1 / span 2;
@@ -576,9 +572,6 @@
   .recurring-month h2 {
     min-width: 155px;
     font-size: 17px;
-  }
-  .recurring-toolbar {
-    gap: 16px;
   }
   .recurring-month > .f-button {
     margin-left: 3px;

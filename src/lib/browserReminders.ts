@@ -41,7 +41,11 @@ export function browserReminderEnabled(userId: string) {
   }
 }
 export function setBrowserReminderEnabled(userId: string, enabled: boolean) {
-  localStorage.setItem(key(userId), enabled ? "1" : "0");
+  try {
+    localStorage.setItem(key(userId), enabled ? "1" : "0");
+  } catch {
+    // A blocked preference write must not interrupt delivery finalization.
+  }
   window.dispatchEvent(new Event(changed));
 }
 function subscribe(listener: () => void) {

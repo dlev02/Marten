@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   planImport,
+  type NewImportCategory,
   newImportId,
   suggestImportCategory,
   suggestImportGroup,
@@ -141,7 +142,47 @@ describe("import destination planning", () => {
       choices,
     );
     expect(result.preview?.valid).toHaveLength(2);
-    expect(new Set(result.preview?.valid.map((r) => r.accountId)).size).toBe(1);
+    expect(result.newAccounts.map((a) => a.name)).toEqual(["Apple Card"]);
+    expect(result.newCategories.map((c) => c.name)).toEqual(["Hotels"]);
+    expect(result.preview?.accountNames).toEqual([
+      {
+        name: "Apple Card",
+        id: newImportId("Apple Card"),
+        rows: 2,
+        automatic: false,
+      },
+    ]);
+    expect(result.preview?.categoryNames).toEqual([
+      { name: "Hotels", id: newImportId("Hotels"), rows: 2, automatic: false },
+    ]);
+    for (const item of result.preview!.valid) {
+      expect(item.accountId).toBe(newImportId("Apple Card"));
+      expect(item.categoryId).toBe(newImportId("Hotels"));
+    }
+  });
+  test("conflicting masks need review and an explicit skip covers case variants", () => {
+    const sheet = {
+      date1904: false,
+      rows: [
+        ["Date", "Balance", "Account"],
+        ["2026-09-01", "100", "Checking (...2222)"],
+        ["2026-09-02", "200", "checking (...2222)"],
+      ],
+    };
+    const accounts = [{ _id: "owned", name: "Checking", mask: "1111" }];
+    const review = planImport(sheet, options, accounts, categories, choices);
+    expect(review.newAccounts).toEqual([]);
+    expect(review.balancePreview?.skipped).toBe(2);
+    const skip = planImport(
+      sheet,
+      { ...options, accountMap: { "checking (...2222)": "" } },
+      [],
+      categories,
+      choices,
+    );
+    expect(skip.newAccounts).toEqual([]);
+    expect(skip.balancePreview?.skipped).toBe(2);
+    expect(skip.balancePreview?.accountNames[0].automatic).toBe(false);
   });
   test("invalid data remains rejected and creates no empty destinations", () => {
     const bad = row("Apple Card", "Hotels");
@@ -161,8 +202,9 @@ describe("import destination planning", () => {
     const result = planImport(
       {
         rows: [
-          ["Date", "Balance", "Account"],
+          ["Date", "Balance", "Account:"],
           ["2026-09-01", "-100", "Apple Card"],
+          ["2026-09-02", "-200", "apple card"],
         ],
         date1904: false,
       },
@@ -170,7 +212,10 @@ describe("import destination planning", () => {
       [],
       categories,
       {
-        accounts: { "Apple Card": { kind: "credit", closed: true } },
+        accounts: {
+          "Apple Card": { kind: "credit", closed: true },
+          "apple card": { kind: "cash", closed: false },
+        },
         categories: {},
       },
     );
@@ -178,7 +223,12 @@ describe("import destination planning", () => {
       accountId: newImportId("Apple Card"),
       balanceCents: 10000,
     });
-    expect(result.newAccounts[0].closed).toBe(true);
+    expect(result.newAccounts).toEqual([
+      { name: "Apple Card", kind: "credit", closed: true },
+    ]);
+    expect(result.balancePreview?.valid.map((r) => r.balanceCents)).toEqual([
+      10000, 20000,
+    ]);
   });
   test("income and transfers use category meaning, with editable safe fallback", () => {
     expect(suggestImportCategory("Credit Card Payment").kind).toBe("transfer");
@@ -240,7 +290,7 @@ test("a Monarch manual entry without original statement retains the merchant as 
 
 describe("imported category groups", () => {
   test("Monarch-style names land in the matching starter group", () => {
-    const cases: [string, string, string][] = [
+    const cases: [string, NewImportCategory["kind"], string][] = [
       ["Hostels, Hotels, & BnBs", "expense", "Travel"],
       [
         "Public Transit, Trains, Rideshare, & Scooters",
@@ -257,10 +307,7 @@ describe("imported category groups", () => {
       ["Stellina Expenses", "expense", "Other"],
     ];
     for (const [name, kind, group] of cases)
-      expect([name, suggestImportGroup(name, kind as never)]).toEqual([
-        name,
-        group,
-      ]);
+      expect(suggestImportGroup(name, kind), name).toBe(group);
     // A preset name keeps its own starter group.
     expect(suggestImportCategory("Groceries")).toMatchObject({
       kind: "expense",

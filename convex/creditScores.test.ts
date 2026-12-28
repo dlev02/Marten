@@ -54,6 +54,18 @@ test("score bounds, dates, source and same-day duplicates are validated before w
     await expect(
       alice.mutation(api.creditScores.save, { ...value, date }),
     ).rejects.toThrow();
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const dayAfter = new Date(Date.now() + 2 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const tzScoreId = await alice.mutation(api.creditScores.save, {
+    ...value,
+    date: tomorrow,
+  });
+  await alice.mutation(api.creditScores.remove, { id: tzScoreId });
+  await expect(
+    alice.mutation(api.creditScores.save, { ...value, date: dayAfter }),
+  ).rejects.toThrow();
   await expect(
     alice.mutation(api.creditScores.save, { ...value, source: " " }),
   ).rejects.toThrow();

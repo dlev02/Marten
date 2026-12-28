@@ -50,7 +50,7 @@ html[data-category-icons="system"] .category-icon .category-native-emoji {
   display: grid;
   place-items: center;
   border: 1px solid transparent;
-  background: var(--bg);
+  background: var(--canvas);
   border-radius: 7px;
   cursor: pointer;
 }

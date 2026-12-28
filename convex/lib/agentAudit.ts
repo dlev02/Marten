@@ -46,6 +46,8 @@ export function auditValue(value: unknown): string | null {
 }
 const quote = (value: unknown) =>
   typeof value === "string" && value ? `“${clip(value, NAME_LIMIT)}”` : "";
+const countKey = (kind: string) =>
+  kind === "category" ? "categories" : `${kind}s`;
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? "" : "s"}`;
 const obj = (value: unknown): Row =>
@@ -138,35 +140,26 @@ export function auditWrite(
     case "update_transactions": {
       const fields = (out.changed as string[] | undefined) ?? [];
       const rows = (out.rows as Row[] | undefined) ?? [];
-      const requested = args.tagChange
-        ? [...new Set([...Object.keys(obj(args.patch)), "tagIds"])]
-        : Object.keys(obj(args.patch));
-      // Name only fields that changed on some row, so "mark reviewed" on rows
-      // that already were does not read as a change.
+      const changes = rows.flatMap((row) =>
+        diff(
+          `transaction ${String(row.id)}`,
+          obj(row.before),
+          obj(row.after),
+          fields,
+        ),
+      );
+      const changed = new Set(changes.map((change) => change.field));
       const summaryFields = rows.length
-        ? requested.filter((field) =>
-            rows.some(
-              (row) =>
-                JSON.stringify(obj(row.before)[field]) !==
-                JSON.stringify(obj(row.after)[field]),
-            ),
-          )
-        : requested;
+        ? fields.filter((field) => changed.has(field))
+        : fields;
       const count = Number(out.updated ?? rows.length);
       return bounded({
         summary:
           rows.length && !summaryFields.length
             ? `Left ${plural(count, "transaction")} unchanged`
             : transactionSummary(summaryFields, count, obj(args.patch)),
-        counts: { transactions: Number(out.updated ?? rows.length) },
-        changes: rows.flatMap((row) =>
-          diff(
-            `transaction ${String(row.id)}`,
-            obj(row.before),
-            obj(row.after),
-            fields,
-          ),
-        ),
+        counts: { transactions: count },
+        changes,
       });
     }
     case "update_account":
@@ -182,7 +175,7 @@ export function auditWrite(
         summary: renamed
           ? `Renamed ${kind} ${quote(before.name)} to ${quote(after.name)}`
           : `Changed ${kind} ${quote(after.name ?? before.name)}`.trim(),
-        counts: { [`${kind}s`]: 1 },
+        counts: { [countKey(kind)]: 1 },
         changes: diff(`${kind} ${String(args.id)}`, before, after, fields),
       });
     }
@@ -195,11 +188,11 @@ export function auditWrite(
       return out.created
         ? {
             summary: `Added ${kind} ${quote(created.name)}`,
-            counts: { [`${kind}s`]: 1 },
+            counts: { [countKey(kind)]: 1 },
           }
         : {
             summary: `Found existing ${kind} ${quote(existing.name)}`,
-            counts: { [`${kind}s`]: 0 },
+            counts: { [countKey(kind)]: 0 },
           };
     }
     case "merge_merchants":
@@ -210,7 +203,10 @@ export function auditWrite(
       );
       return {
         summary: `Merged ${kind} ${quote(obj(out.merged).name)} into ${quote(obj(out.into).name)}${out.done ? "" : " (continuing)"} · ${plural(moved, "transaction")} moved`,
-        counts: { transactions: moved, [`${kind}sMerged`]: out.done ? 1 : 0 },
+        counts: {
+          transactions: moved,
+          [`${countKey(kind)}Merged`]: out.done ? 1 : 0,
+        },
       };
     }
     case "set_merchant_logo":

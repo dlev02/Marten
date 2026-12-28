@@ -1,3 +1,4 @@
+import { addCalendarDays } from "./finance";
 import { ConvexError, v, type Infer } from "convex/values";
 import { accountKind } from "../validators";
 import { resolveProviderMerchant } from "./merchantNames";
@@ -40,8 +41,8 @@ export const simplefinTransaction = v.object({
   merchant: v.string(),
   category: v.string(),
 });
-export type SimplefinAccount = Infer<typeof simplefinAccount>;
-export type SimplefinTransaction = Infer<typeof simplefinTransaction>;
+type SimplefinAccount = Infer<typeof simplefinAccount>;
+type SimplefinTransaction = Infer<typeof simplefinTransaction>;
 export type SimplefinSelection = Infer<typeof simplefinSelection>;
 
 export class SimplefinFailure extends Error {
@@ -85,7 +86,7 @@ export function simplefinError(error: unknown): string {
 const MAX_BODY = 10_000_000;
 const TIMEOUT_MS = 30000;
 /** The bridge recommends at most 45 days per request and may cap longer ranges. */
-export const WINDOW_DAYS = 45;
+const WINDOW_DAYS = 45;
 /** Repeat imports re-read a few days so late-posting records are not missed. */
 export const OVERLAP_DAYS = 5;
 
@@ -143,7 +144,7 @@ export function decodeSetupToken(token: string): string {
     throw new SimplefinFailure("SETUP_TOKEN");
   return url.href;
 }
-export type AccessCredentials = {
+type AccessCredentials = {
   /** Origin plus base path, without credentials or a trailing slash. */
   base: string;
   authorization: string;
@@ -194,24 +195,13 @@ async function readBody(response: Response): Promise<string> {
   }
   return body + decoder.decode();
 }
-async function timedFetch(input: string, init: RequestInit) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    return await fetch(input, {
-      ...init,
-      redirect: "error",
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 /** Exchanges a claim URL for an access URL. This succeeds at most once per token. */
 export async function claimAccessUrl(claimUrl: string): Promise<string> {
-  const response = await timedFetch(claimUrl, {
+  const response = await fetch(claimUrl, {
     method: "POST",
     headers: { "Content-Length": "0" },
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (response.status === 403) throw new SimplefinFailure("CLAIMED");
   if (response.status === 402) throw new SimplefinFailure("PAYMENT");
@@ -221,7 +211,7 @@ export async function claimAccessUrl(claimUrl: string): Promise<string> {
   parseAccessUrl(body);
   return body;
 }
-export type AccountsQuery = {
+type AccountsQuery = {
   startDate?: string;
   endDate?: string;
   accountIds?: string[];
@@ -245,12 +235,14 @@ export async function simplefinAccounts(
   if (query.balancesOnly) params.set("balances-only", "1");
   for (const id of query.accountIds ?? []) params.append("account", id);
   const suffix = [...params].length ? `?${params.toString()}` : "";
-  const response = await timedFetch(`${credentials.base}/accounts${suffix}`, {
+  const response = await fetch(`${credentials.base}/accounts${suffix}`, {
     method: "GET",
     headers: {
       Authorization: credentials.authorization,
       Accept: "application/json",
     },
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (response.status === 401 || response.status === 403)
     throw new SimplefinFailure("AUTH");
@@ -265,7 +257,7 @@ export async function simplefinAccounts(
   }
 }
 
-export type ProviderObject = Record<string, unknown>;
+type ProviderObject = Record<string, unknown>;
 function object(value: unknown): ProviderObject {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new SimplefinFailure("INVALID_RESPONSE");
@@ -283,9 +275,7 @@ export function decimalCents(value: unknown): number {
     typeof value === "number" && Number.isFinite(value)
       ? value.toFixed(2)
       : string(value, 40);
-  const match = /^([+-])?(\d+)(?:\.(\d+))?$/.test(text)
-    ? text.match(/^([+-])?(\d+)(?:\.(\d+))?$/)!
-    : null;
+  const match = text.match(/^([+-])?(\d+)(?:\.(\d+))?$/);
   if (!match) throw new SimplefinFailure("INVALID_RESPONSE");
   const sign = match[1] === "-" ? -1 : 1;
   const whole = Number(match[2]);
@@ -332,6 +322,7 @@ export type ParsedAccount = {
   holdingPositions?: SimplefinHolding[] | null;
   holdingsWarning?: string;
   transactions: ParsedTransaction[];
+  skippedUnsupportedIds?: string[];
 };
 export const simplefinHolding = v.object({
   id: v.string(),
@@ -383,18 +374,19 @@ export function parseSimplefinHoldings(
     };
   });
 }
-export type AccountSet = { errors: string[]; accounts: ParsedAccount[] };
+type AccountSet = { errors: string[]; accounts: ParsedAccount[] };
 /** Validates the documented account-set shape; nothing else is trusted. */
 export function parseAccountSet(value: unknown): AccountSet {
   const set = object(value);
-  const errorList = set.errors ?? set.errlist;
-  const errors = rows(
-    Array.isArray(errorList) ? errorList.map((row) => ({ message: row })) : [],
-    50,
-  ).map((row) =>
-    typeof row.message === "string"
-      ? row.message.slice(0, 300)
-      : string(object(row.message).message, 300),
+  const rawErrors = set.errors ?? set.errlist;
+  if (rawErrors !== undefined && rawErrors !== null && !Array.isArray(rawErrors))
+    throw new SimplefinFailure("INVALID_RESPONSE");
+  const errorList = rawErrors ?? [];
+  if (errorList.length > 50) throw new SimplefinFailure("RESPONSE_LIMIT");
+  const errors = errorList.map((row) =>
+    typeof row === "string"
+      ? row.slice(0, 300)
+      : string(object(row).message, 300),
   );
   const accounts: ParsedAccount[] = [];
   const seen = new Set<string>();
@@ -419,6 +411,7 @@ export function parseAccountSet(value: unknown): AccountSet {
     }
     const available = row["available-balance"];
     const transactions: ParsedTransaction[] = [];
+    const skippedUnsupportedIds: string[] = [];
     const ids = new Set<string>();
     for (const tx of rows(row.transactions, 20000)) {
       const txId = string(tx.id, 200);
@@ -429,6 +422,7 @@ export function parseAccountSet(value: unknown): AccountSet {
       try {
         amountCents = decimalCents(tx.amount);
       } catch {
+        if (tx.pending !== true) skippedUnsupportedIds.push(txId);
         continue;
       }
       // Extra data is provider-specific and optional; malformed hints must not
@@ -474,6 +468,7 @@ export function parseAccountSet(value: unknown): AccountSet {
       holdingPositions,
       holdingsWarning,
       transactions,
+      ...(skippedUnsupportedIds.length ? { skippedUnsupportedIds } : {}),
     });
   }
   return { errors, accounts };
@@ -530,7 +525,7 @@ function parseMcc(value: unknown): string {
         : "";
   return /^\d{4}$/.test(code) ? code : "";
 }
-export function mccCategory(mcc: string): string {
+function mccCategory(mcc: string): string {
   const code = Number(mcc);
   if (!Number.isInteger(code)) return "";
   if (code === 5411 || code === 5422 || code === 5499) return "Groceries";
@@ -600,7 +595,10 @@ export function normalizeSimplefinAccount(
             : selection.kind === "loan"
               ? "loan"
               : "other",
-    balanceCents: debt ? -account.balanceCents : account.balanceCents,
+    balanceCents:
+      debt && account.balanceCents !== 0
+        ? -account.balanceCents
+        : account.balanceCents,
     currency: "USD",
     ...(account.logoUrl ? { logoUrl: account.logoUrl } : {}),
     ...(account.connectionProvider
@@ -622,7 +620,7 @@ export function normalizeSimplefinTransactions(
 ) {
   const transactions: SimplefinTransaction[] = [];
   let skippedPending = 0,
-    skippedUnsupported = 0;
+    skippedUnsupported = account.skippedUnsupportedIds?.length ?? 0;
   for (const row of account.transactions) {
     if (row.pending) {
       skippedPending++;
@@ -639,7 +637,7 @@ export function normalizeSimplefinTransactions(
       externalId: row.id,
       externalAccountId: account.id,
       date,
-      amountCents: -row.amountCents,
+      amountCents: row.amountCents === 0 ? 0 : -row.amountCents,
       name,
       merchant: resolveProviderMerchant(row.payee, name),
       category: mccCategory(row.mcc) || row.category || "",
@@ -652,21 +650,11 @@ export function importWindows(fromDate: string, toDate: string) {
   const windows: { from: string; to: string }[] = [];
   let cursor = fromDate;
   while (cursor <= toDate) {
-    const end = new Date(`${cursor}T00:00:00Z`);
-    end.setUTCDate(end.getUTCDate() + WINDOW_DAYS - 1);
-    const to =
-      end.toISOString().slice(0, 10) < toDate
-        ? end.toISOString().slice(0, 10)
-        : toDate;
+    const end = addCalendarDays(cursor, WINDOW_DAYS - 1);
+    const to = end < toDate ? end : toDate;
     windows.push({ from: cursor, to });
-    const next = new Date(`${to}T00:00:00Z`);
-    next.setUTCDate(next.getUTCDate() + 1);
-    cursor = next.toISOString().slice(0, 10);
+    cursor = addCalendarDays(to, 1);
   }
   return windows;
 }
-export function shiftDate(date: string, days: number) {
-  const value = new Date(`${date}T00:00:00Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
-}
+export { addCalendarDays as shiftDate };

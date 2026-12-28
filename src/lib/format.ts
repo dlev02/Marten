@@ -30,6 +30,21 @@ export const dateLabel = (
     year: "numeric",
   },
 ) => new Date(value + "T12:00:00").toLocaleDateString("en-US", options);
+const months =
+  "january february march april may june july august september october november december".split(
+    " ",
+  );
+export function namedMonth(label: string) {
+  return (
+    months.findIndex(
+      (name) =>
+        name === label ||
+        name.slice(0, 3) === label ||
+        (name === "september" && label === "sept"),
+    ) + 1
+  );
+}
+
 export const monthStart = (date = new Date()) =>
   localDate(new Date(date.getFullYear(), date.getMonth(), 1));
 export const monthEnd = (date = new Date()) =>
@@ -39,10 +54,10 @@ export const monthOffset = (month: string, delta: number) => {
   return localDate(new Date(d.getFullYear(), d.getMonth() + delta, 1));
 };
 export const parseMoney = (s: string) => {
-  const value = s.trim().replace(/[$,]/g, "");
-  if (!/^-?\d+(\.\d{0,2})?$/.test(value))
+  const value = s.trim();
+  if (!/^(?:-?\$?|\$-)(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(value))
     throw new Error("Enter an amount with up to two decimal places.");
-  return Math.round(Number(value) * 100);
+  return Math.round(Number(value.replace(/[$,]/g, "")) * 100);
 };
 /**
  * Turns any thrown value into a sentence a person can act on. Messages the
@@ -97,23 +112,34 @@ export function parseCsv(input: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [],
     field = "",
-    quoted = false;
+    quoted = false,
+    closed = false;
+  input = input.replace(/^\uFEFF/, "");
   for (let i = 0; i < input.length; i++) {
     const c = input[i];
     if (c === '"') {
       if (quoted && input[i + 1] === '"') {
         field += '"';
         i++;
-      } else quoted = !quoted;
+      } else if (quoted) {
+        quoted = false;
+        closed = true;
+      } else if (!field && !closed) quoted = true;
+      else throw new Error("The CSV has a misplaced quote.");
     } else if (c === "," && !quoted) {
       row.push(field);
       field = "";
+      closed = false;
     } else if ((c === "\n" || c === "\r") && !quoted) {
       if (c === "\r" && input[i + 1] === "\n") i++;
       row.push(field);
       if (row.some(Boolean)) rows.push(row);
       row = [];
       field = "";
+      closed = false;
+    } else if (closed) {
+      if (!/\s/.test(c))
+        throw new Error("Unexpected text after a closing quote.");
     } else field += c;
   }
   if (quoted) throw new Error("The CSV has an unclosed quote.");

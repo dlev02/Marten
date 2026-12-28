@@ -5,16 +5,15 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { internal } from "./_generated/api";
-import type { QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import { userMutation, userQuery, owned, date } from "./lib/access";
 import { seedInvestmentSample } from "./lib/investmentSample";
 import { providerRateLimiter } from "./lib/providerLimits";
+import type { UserRead } from "./lib/transactions";
 
 const accountFilter = { accountId: v.optional(v.id("accounts")) };
-type Read = QueryCtx & { userId: Id<"users"> };
-async function investmentAccounts(ctx: Read, accountId?: Id<"accounts">) {
+async function investmentAccounts(ctx: UserRead, accountId?: Id<"accounts">) {
   if (accountId) {
     const account = await owned(ctx, accountId);
     if (account.kind !== "investment")
@@ -53,7 +52,7 @@ const connection = v.object({
   error: v.union(v.string(), v.null()),
 });
 export async function investmentOverviewForUser(
-  ctx: Read,
+  ctx: UserRead,
   args: { accountId?: Id<"accounts"> },
 ) {
   const { all, selected } = await investmentAccounts(ctx, args.accountId);
@@ -154,7 +153,7 @@ export const overview = userQuery({
 });
 
 export async function investmentActivityForUser(
-  ctx: Read,
+  ctx: UserRead,
   args: {
     accountId?: Id<"accounts">;
     from: string;

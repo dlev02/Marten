@@ -187,146 +187,129 @@ export function Modal({
     }
     onClose();
   }, [busy, dirty, onClose]);
+  function checkDismiss(event: { preventDefault: () => void }) {
+    if (busy || confirmDiscard || dirty) event.preventDefault();
+    if (!busy && !confirmDiscard && dirty) setConfirmDiscard(true);
+  }
   return (
-    <>
-      <Dialog.Root
-        open={open}
-        onOpenChange={(v) => {
-          if (!v) requestClose();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="modal-overlay" />
-          <Dialog.Content
-            ref={setPortalContainer}
-            className={`${drawer ? "drawer" : `modal ${wide ? "wide" : ""}`} ${className}`}
-            {...(!description ? { "aria-describedby": undefined } : {})}
-            onEscapeKeyDown={(event) => {
-              // Escape cancels an active reorder before it dismisses the dialog.
-              if (portalContainer?.querySelector("[data-active-drag]")) {
-                event.preventDefault();
-                return;
-              }
-              if (busy || confirmDiscard) {
-                event.preventDefault();
-                return;
-              }
-              if (dirty) {
-                event.preventDefault();
-                setConfirmDiscard(true);
-              }
-            }}
-            onPointerDownOutside={(event) => {
-              if (busy || confirmDiscard) {
-                event.preventDefault();
-                return;
-              }
-              if (dirty) {
-                event.preventDefault();
-                setConfirmDiscard(true);
-              }
-            }}
-            onInteractOutside={(event) => {
-              if (busy || dirty || confirmDiscard) event.preventDefault();
-            }}
-            onOpenAutoFocus={(event) => {
-              returnFocus.current =
-                document.activeElement instanceof HTMLElement
-                  ? document.activeElement
-                  : null;
-              if (onOpenAutoFocus) return onOpenAutoFocus(event);
-              // Starting at Close focuses its tooltip, which consumes the first Escape.
-              const content = event.target;
-              if (!(content instanceof HTMLElement)) return;
+    <Dialog.Root
+      open={open}
+      onOpenChange={(v) => {
+        if (!v) requestClose();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-overlay" />
+        <Dialog.Content
+          ref={setPortalContainer}
+          className={`${drawer ? "drawer" : `modal ${wide ? "wide" : ""}`} ${className}`}
+          {...(!description ? { "aria-describedby": undefined } : {})}
+          onEscapeKeyDown={(event) => {
+            // Escape cancels an active reorder before it dismisses the dialog.
+            if (portalContainer?.querySelector("[data-active-drag]")) {
               event.preventDefault();
-              // Avoid popping up the virtual keyboard on touch devices when opening an editor.
-              if (window.matchMedia?.("(pointer: coarse)").matches) {
-                content.focus({ preventScroll: true });
-                return;
-              }
-              const firstInput = Array.from(
-                content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-                  'input:not([type="hidden"]):not([type="file"]):not([disabled]), textarea:not([disabled])',
-                ),
-              ).find((input) => input.getClientRects().length);
-              (firstInput ?? content).focus({ preventScroll: true });
-            }}
-            onCloseAutoFocus={(event) => {
-              if (onCloseAutoFocus) return onCloseAutoFocus(event);
-              event.preventDefault();
-              const target = returnFocus.current;
-              if (target?.isConnected) target.focus({ preventScroll: true });
-            }}
-          >
-            <div className="modal-heading">
-              <Dialog.Title>{title}</Dialog.Title>
-              <IconButton
-                label="Close"
-                tooltip={false}
-                disabled={busy}
-                onClick={requestClose}
-              >
-                <X size={20} />
-              </IconButton>
-            </div>
-            {description && (
-              <Dialog.Description className="muted modal-description">
-                {description}
-              </Dialog.Description>
-            )}
-            <PickerPortalContext.Provider value={portalContainer}>
-              {children}
-            </PickerPortalContext.Provider>
-            {confirmDiscard && (
-              <Dialog.Root
-                open
-                onOpenChange={(v) => {
-                  if (!v) setConfirmDiscard(false);
-                }}
-              >
-                <Dialog.Portal>
-                  <Dialog.Overlay className="modal-overlay" />
-                  <Dialog.Content className="modal">
-                    <div className="modal-heading">
-                      <Dialog.Title>Discard changes?</Dialog.Title>
-                      <IconButton
-                        label="Keep editing"
-                        tooltip={false}
-                        onClick={() => setConfirmDiscard(false)}
-                      >
-                        <X size={20} />
-                      </IconButton>
-                    </div>
-                    <Dialog.Description className="muted modal-description">
-                      {dirtyLabel
-                        ? `Your changes to ${dirtyLabel} haven’t been saved.`
-                        : "Your changes haven’t been saved."}
-                    </Dialog.Description>
-                    <div className="modal-actions">
-                      <Button
-                        autoFocus
-                        onClick={() => setConfirmDiscard(false)}
-                      >
-                        Keep editing
-                      </Button>
-                      <Button
-                        tone="danger"
-                        onClick={() => {
-                          setConfirmDiscard(false);
-                          onClose();
-                        }}
-                      >
-                        Discard
-                      </Button>
-                    </div>
-                  </Dialog.Content>
-                </Dialog.Portal>
-              </Dialog.Root>
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-    </>
+              return;
+            }
+            checkDismiss(event);
+          }}
+          onPointerDownOutside={checkDismiss}
+          onInteractOutside={(event) => {
+            if (busy || dirty || confirmDiscard) event.preventDefault();
+          }}
+          onOpenAutoFocus={(event) => {
+            returnFocus.current =
+              document.activeElement instanceof HTMLElement
+                ? document.activeElement
+                : null;
+            if (onOpenAutoFocus) return onOpenAutoFocus(event);
+            // Starting at Close focuses its tooltip, which consumes the first Escape.
+            const content = event.target;
+            if (!(content instanceof HTMLElement)) return;
+            event.preventDefault();
+            // Avoid popping up the virtual keyboard on touch devices when opening an editor.
+            if (window.matchMedia?.("(pointer: coarse)").matches) {
+              content.focus({ preventScroll: true });
+              return;
+            }
+            const firstInput = Array.from(
+              content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+                'input:not([type="hidden"]):not([type="file"]):not([disabled]), textarea:not([disabled])',
+              ),
+            ).find((input) => input.getClientRects().length);
+            (firstInput ?? content).focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(event) => {
+            if (onCloseAutoFocus) return onCloseAutoFocus(event);
+            event.preventDefault();
+            const target = returnFocus.current;
+            if (target?.isConnected) target.focus({ preventScroll: true });
+          }}
+        >
+          <div className="modal-heading">
+            <Dialog.Title>{title}</Dialog.Title>
+            <IconButton
+              label="Close"
+              tooltip={false}
+              disabled={busy}
+              onClick={requestClose}
+            >
+              <X size={20} />
+            </IconButton>
+          </div>
+          {description && (
+            <Dialog.Description className="muted modal-description">
+              {description}
+            </Dialog.Description>
+          )}
+          <PickerPortalContext.Provider value={portalContainer}>
+            {children}
+          </PickerPortalContext.Provider>
+          {confirmDiscard && (
+            <Dialog.Root
+              open
+              onOpenChange={(v) => {
+                if (!v) setConfirmDiscard(false);
+              }}
+            >
+              <Dialog.Portal>
+                <Dialog.Overlay className="modal-overlay" />
+                <Dialog.Content className="modal">
+                  <div className="modal-heading">
+                    <Dialog.Title>Discard changes?</Dialog.Title>
+                    <IconButton
+                      label="Keep editing"
+                      tooltip={false}
+                      onClick={() => setConfirmDiscard(false)}
+                    >
+                      <X size={20} />
+                    </IconButton>
+                  </div>
+                  <Dialog.Description className="muted modal-description">
+                    {dirtyLabel
+                      ? `Your changes to ${dirtyLabel} haven’t been saved.`
+                      : "Your changes haven’t been saved."}
+                  </Dialog.Description>
+                  <div className="modal-actions">
+                    <Button autoFocus onClick={() => setConfirmDiscard(false)}>
+                      Keep editing
+                    </Button>
+                    <Button
+                      tone="danger"
+                      onClick={() => {
+                        setConfirmDiscard(false);
+                        onClose();
+                      }}
+                    >
+                      Discard
+                    </Button>
+                  </div>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 export function Field({
@@ -381,7 +364,6 @@ export function Picker({
     [search, setSearch] = useState("");
   const portalContainer = useContext(PickerPortalContext);
   const menuRef = useRef<HTMLDivElement>(null);
-  const optionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const suppressCloseFocusRef = useRef(false);
   const menuId = useId();
@@ -398,12 +380,13 @@ export function Picker({
   }, [open, options, search]);
   const visible = filtered.slice(0, limit);
   const trimmedSearch = search.trim();
+  const normalizedSearch = trimmedSearch.replace(/\s+/g, " ").toLocaleLowerCase();
   const hasExactMatch =
-    !!trimmedSearch &&
+    !!normalizedSearch &&
     options.some(
       (o) =>
-        o.label.trim().toLocaleLowerCase() ===
-        trimmedSearch.toLocaleLowerCase(),
+        o.label.trim().replace(/\s+/g, " ").toLocaleLowerCase() ===
+        normalizedSearch,
     );
   const showCreate = !!onCreate && !hasExactMatch;
   return (
@@ -494,7 +477,6 @@ export function Picker({
           <div
             className="picker-options"
             id={menuId}
-            ref={optionsRef}
             onScroll={(event) => {
               const list = event.currentTarget;
               if (
@@ -515,7 +497,6 @@ export function Picker({
                   disabled={o.disabled}
                   aria-pressed={value === o.value}
                   onClick={() => {
-                    if (o.disabled) return;
                     onChange(o.value);
                     setOpen(false);
                   }}

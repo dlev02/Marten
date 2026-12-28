@@ -380,11 +380,34 @@ describe("agent consent and owned data", () => {
         nested: {
           simplefinAccountId: "private",
           plaidSecurityId: "private",
+          cancelTransactionId: "private",
           accessToken: "private",
           amountCents: 123,
         },
       }),
     ).toEqual({ notes: "Keep this", nested: { amountCents: 123 } });
+  });
+  test("category creation stops at the workspace read limit", async () => {
+    const f = await fixture();
+    await f.enable(true);
+    const { userId, groupId } = f.seed.alice;
+    await f.t.run(async (ctx) => {
+      for (let order = 1; order < 499; order++)
+        await ctx.db.insert("categories", {
+          userId,
+          groupId,
+          name: `Category ${order}`,
+          emoji: "",
+          order,
+          enabled: true,
+        });
+    });
+    await f.call("create_category", { groupId, name: "Last category" });
+    await expect(
+      f.call("create_category", { groupId, name: "Overflow" }),
+    ).rejects.toThrow("500 categories");
+    const workspace = await f.alice.query(api.workspace.metadata, {});
+    expect(workspace.categories).toHaveLength(500);
   });
   test("requires separate edit consent, rejects cross-owner annotations, and preserves atomic validation", async () => {
     const f = await fixture();
@@ -511,20 +534,15 @@ describe("agent consent and owned data", () => {
       after: { _id: Id<"forecastScenarios">; revision: number };
     }>("save_forecast", { name: "Reviewed assumptions", inputs: forecast });
     expect(saved.after.revision).toBe(1);
-    await f.call("save_forecast", {
-      id: saved.after._id,
-      expectedRevision: 1,
-      name: "Updated",
-      inputs: forecast,
-    });
-    await expect(
+    const update = (name: string) =>
       f.call("save_forecast", {
         id: saved.after._id,
         expectedRevision: 1,
-        name: "Stale",
+        name,
         inputs: forecast,
-      }),
-    ).rejects.toThrow("changed elsewhere");
+      });
+    await update("Updated");
+    await expect(update("Stale")).rejects.toThrow("changed elsewhere");
     expect(
       (await f.t.run((ctx) => ctx.db.get(saved.after._id)))?.revision,
     ).toBe(2);
@@ -606,6 +624,7 @@ describe("agent consent and owned data", () => {
       complete: true,
       currency: "USD",
       nonUsdTransactionsExcluded: 1,
+      transactionCount: 208,
       summary: { income: 30000, expense: 20500, savings: 9500 },
     });
     await expect(
@@ -643,9 +662,19 @@ describe("agent consent and owned data", () => {
         updatedAt: now,
       });
     });
-    expect(await f.call("list_credit_scores")).toMatchObject({
+    const scores = await f.call<{ observations: unknown[] }>(
+      "list_credit_scores",
+    );
+    expect(scores.observations).toHaveLength(2);
+    expect(scores).toMatchObject({
       complete: true,
-      observations: [{ bureau: "Experian" }, { bureau: "Experian" }],
+      observations: expect.arrayContaining([
+        expect.objectContaining({ bureau: "Experian", model: "FICO Score 8" }),
+        expect.objectContaining({
+          bureau: "Experian",
+          model: "VantageScore 3.0",
+        }),
+      ]),
     });
     await f.t.run((ctx) =>
       ctx.db.patch(f.seed.alice.profileId, { demo: true }),
@@ -1470,7 +1499,7 @@ describe("expanded agent tool surface", () => {
     await f.t.run((ctx) =>
       ctx.db.insert("transactions", {
         ...alice.transaction,
-        amountCents: 700,
+        amountCents: -700,
         originalName: "OTHER SHOP",
         searchText: "other shop",
       }),
@@ -1480,6 +1509,7 @@ describe("expanded agent tool surface", () => {
       categoryId: hobby.created._id,
     });
     expect(scoped.transactionCount).toBe(1);
+    expect(scoped.warnings).toEqual([]);
     expect(scoped.summary.expense).toBe(1000);
     expect((await f.call<Row>("get_report", range)).transactionCount).toBe(2);
     await expect(
@@ -1490,14 +1520,16 @@ describe("expanded agent tool surface", () => {
         actions: { categoryId: bob.categoryId },
       }),
     ).rejects.toThrow("unavailable");
+    await f.bob.mutation(api.agentAccess.setBrowserAccess, {
+      enabled: true,
+      allowEdits: true,
+    });
     await expect(
-      f.call("apply_rule", { id: saved.after._id }).then(() =>
-        f.bob.action(api.agentAccess.execute, {
-          name: "get_rules",
-          arguments: {},
-        }),
-      ),
-    ).rejects.toThrow();
+      f.bob.action(api.agentAccess.execute, {
+        name: "apply_rule",
+        arguments: { id: saved.after._id },
+      }),
+    ).rejects.toThrow("unavailable");
   });
   test("warns about inflows in expense categories, non-growing forecast cash, and instruction-like stored text", async () => {
     const f = await fixture();
@@ -1519,16 +1551,27 @@ describe("expanded agent tool surface", () => {
     expect(report.warnings[0]).toMatch(/1 inflow entry totaling 50000 cents/);
     expect(report.warnings[0]).toContain("alice market → Groceries: 1");
     expect(report.summary.income).toBe(0);
-    const modeled = await f.call<Row>("run_forecast", {
-      inputs: {
-        ...forecast,
-        investmentCents: 0,
-        retirementCents: 0,
-        annualReturnPct: 6,
-      },
+    const inputs = { ...forecast, investmentCents: 0, retirementCents: 0 };
+    const flat = await f.call<Row>("run_forecast", { inputs });
+    const growing = { ...inputs, annualReturnPct: 6 };
+    const modeled = await f.call<Row>("run_forecast", { inputs: growing });
+    expect(modeled.warnings).toEqual([]);
+    expect(modeled.returnAssumptionApplies).toBe(true);
+    expect(modeled.endAssetsCents).toBeGreaterThan(flat.endAssetsCents);
+    const v2 = {
+      ...growing,
+      schemaVersion: 2,
+      monthlyContributionCents: 0,
+      retirementContributionCents: 0,
+    };
+    const saved = await f.call<Row>("save_forecast", {
+      name: "Payroll contributions",
+      inputs: { ...v2, retirementContributionCents: 10000 },
     });
-    expect(modeled.warnings[0]).toMatch(/annualReturnPct only compounds/);
-    expect(modeled.returnAssumptionApplies).toBe(false);
+    expect(saved).toMatchObject({ returnAssumptionApplies: true, warnings: [] });
+    const cashOnly = await f.call<Row>("run_forecast", { inputs: v2 });
+    expect(cashOnly.warnings[0]).toMatch(/annualReturnPct only compounds/);
+    expect(cashOnly.returnAssumptionApplies).toBe(false);
     expect(list0Has(await f.call<Row>("list_transactions", {}))).toBe(true);
     expect(
       (await f.call<Row>("run_forecast", { inputs: forecast })).warnings,

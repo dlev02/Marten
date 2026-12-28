@@ -115,15 +115,12 @@
   line-height: 1.65;
 }
 .agent-trust-badge {
-  display: inline-flex;
   align-items: center;
   gap: 5px;
   border: 1px solid #d7b46599;
   border-radius: 999px;
   padding: 2px 8px;
-  font-size: 11px;
   font-weight: 600;
-  color: var(--text);
   background: var(--panel);
   white-space: nowrap;
 }
@@ -141,11 +138,6 @@
   font-size: 11px;
   line-height: 1.4;
   color: var(--text);
-}
-.agent-trust-badge.verified {
-  border-color: var(--border);
-  color: var(--muted);
-  font-weight: 500;
 }
 .agent-back-link {
   color: var(--accent);
@@ -192,17 +184,12 @@
   overflow-wrap: anywhere;
 }
 
-/* Consent: title, one trust line, then a single list of what approving
-   means (destination, reading, editing, lifetime) with the full scope lists
-   and client ID folded into the last row. */
 .agent-consent-card > .agent-consent-lede {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   margin: 0 0 22px;
-  font-size: 14px;
   line-height: 1.55;
-  color: var(--muted);
 }
 .agent-consent-card > .agent-consent-lede.unverified {
   color: var(--text);
@@ -350,9 +337,6 @@
   }
 }
 
-/* Shared copy pattern: the value sits in a read-only monospace field and the
-   Copy action stands beside it (or is the dialog's primary action), turning
-   into "Copied" with a check for two seconds. */
 .agent-copy-field {
   display: flex;
   gap: 8px;
@@ -364,7 +348,7 @@
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
-  background: var(--bg);
+  background: var(--canvas);
   color: var(--text);
 }
 .agent-secret {

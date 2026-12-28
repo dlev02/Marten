@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { SiteBlock, SiteDocument } from "./content/types";
 import { Inline } from "./inline";
 import { SiteLayout } from "./SiteLayout";
@@ -59,9 +59,11 @@ function Block({ block }: { block: SiteBlock }) {
 }
 
 /** Tracks which section heading is nearest the top for the side navigation. */
-function useCurrentSection(ids: string[]) {
+// eslint-disable-next-line react-refresh/only-export-components
+export function useScrollSpy(ids: readonly string[], rootMargin: string) {
   const [current, setCurrent] = useState(ids[0] ?? "");
   useEffect(() => {
+    setCurrent(ids[0] ?? "");
     const elements = ids
       .map((id) => document.getElementById(id))
       .filter((element): element is HTMLElement => element !== null);
@@ -73,21 +75,24 @@ function useCurrentSection(ids: string[]) {
           .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
         if (visible[0]) setCurrent(visible[0].target.id);
       },
-      { rootMargin: "-80px 0px -70% 0px" },
+      { rootMargin },
     );
     elements.forEach((element) => observer.observe(element));
     return () => observer.disconnect();
-  }, [ids]);
+  }, [ids, rootMargin]);
   return current;
 }
 
 export function DocumentPage({ document }: { document: SiteDocument }) {
   useDocumentTitle(`${document.title} · Marten`, document.summary);
-  const ids = document.sections.map((section) => section.id);
-  const current = useCurrentSection(ids);
+  const ids = useMemo(
+    () => document.sections.map((section) => section.id),
+    [document.sections],
+  );
+  const current = useScrollSpy(ids, "-80px 0px -70% 0px");
   const essay = document.layout === "essay";
   return (
-    <SiteLayout tone="paper">
+    <SiteLayout>
       <div className={`doc ${essay ? "doc-essay" : ""}`}>
         {!essay && (
           <aside className="doc-aside" aria-label="On this page">

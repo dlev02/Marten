@@ -138,6 +138,38 @@ describe("transaction note persistence", () => {
     });
   });
 
+  test("reverting to the saved note before a write rejects leaves a clean draft whose retry clears the error", async () => {
+    vi.useFakeTimers();
+    let rejectWrite!: (reason?: unknown) => void;
+    const failing = new Promise<void>((_, reject) => {
+      rejectWrite = reject;
+    });
+    const persist = vi
+      .fn<(_: string) => Promise<void>>()
+      .mockReturnValueOnce(failing);
+    const draft = createNotesDraft("A", persist);
+    draft.setValue("B");
+    const closing = draft.flush();
+    await Promise.resolve();
+    draft.setValue("A");
+    rejectWrite(new Error("Connection unavailable"));
+    expect(await closing).toBe(false);
+    expect(draft.getSnapshot()).toEqual({
+      value: "A",
+      dirty: false,
+      status: "error",
+      error: "Connection unavailable",
+    });
+    expect(await draft.flush()).toBe(true);
+    expect(draft.getSnapshot()).toEqual({
+      value: "A",
+      dirty: false,
+      status: "saved",
+      error: null,
+    });
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
   test("metadata refreshes do not overwrite a draft or repeatedly resave acknowledged notes", async () => {
     vi.useFakeTimers();
     const persist = vi

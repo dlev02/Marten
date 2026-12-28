@@ -1,3 +1,4 @@
+import { lookups } from "../lib/lookups";
 import { defaultCharts } from "../../convex/lib/chartDefaults";
 import {
   useAmountsHidden,
@@ -125,15 +126,12 @@ function useReport(
           from,
           to,
           groupBy,
-          accountId: filters.accountId,
-          categoryId: filters.categoryId,
-          merchantId: filters.merchantId,
-          tagId: filters.tagId,
+          ...filters,
         },
   );
   const summary: Summary = reportData ?? emptySummary;
-  const complete = !skip && reportData !== undefined;
-  const partial = complete && !reportData.complete;
+  const loaded = !skip && reportData !== undefined;
+  const partial = reportData?.complete === false;
   const timeline = useMemo(() => {
     if (skip || from > to) return [];
     const result: Summary["months"] = [],
@@ -160,7 +158,7 @@ function useReport(
   }, [summary.months, from, to, skip]);
   return {
     summary,
-    complete,
+    loaded,
     partial,
     timeline,
     count: reportData?.count ?? 0,
@@ -217,8 +215,6 @@ function GroupPicker({
   value: GroupBy;
   onChange: (value: GroupBy) => void;
 }) {
-  useAmountsHidden();
-  // The options read "By category", so the control needs no separate label.
   return (
     <Select
       aria-label="Group report by"
@@ -348,11 +344,12 @@ function BreakdownDonut({
   total: number;
   report: ReportKind;
   selected: string | null;
-  onSelect: (name: string) => void;
+  onSelect: (id: string) => void;
 }) {
   useAmountsHidden();
   const [active, setActive] = useState<string | null>(null);
   const positive = rows.filter((row) => row.value > 0);
+  const activeRow = positive.find((row) => row.id === active);
   const title = report === "income" ? "Income" : "Spending";
   return positive.length ? (
     <div className="report-donut-layout">
@@ -374,30 +371,20 @@ function BreakdownDonut({
               stroke="none"
               isAnimationActive={false}
               onMouseEnter={(_, index) =>
-                setActive(positive[index]?.name ?? null)
+                setActive(positive[index]?.id ?? null)
               }
               onClick={(_, index) => {
                 const row = positive[index];
-                if (row) onSelect(row.name);
+                if (row) onSelect(row.id);
               }}
             >
               {positive.map((row) => {
-                const highlighted =
-                  active === row.name ||
-                  (active === null && selected === row.name);
+                const highlighted = (active ?? selected) === row.id;
                 return (
                   <Cell
                     key={row.id}
                     fill={row.color}
-                    opacity={
-                      active === null
-                        ? selected === null || selected === row.name
-                          ? 1
-                          : 0.4
-                        : active === row.name
-                          ? 1
-                          : 0.4
-                    }
+                    opacity={highlighted || !(active ?? selected) ? 1 : 0.4}
                     stroke={highlighted ? "var(--text)" : "none"}
                     strokeWidth={highlighted ? 2 : 0}
                   />
@@ -415,15 +402,8 @@ function BreakdownDonut({
           </PieChart>
         </ResponsiveContainer>
         <div className="report-donut-center">
-          <span>{active ?? `Total ${title.toLowerCase()}`}</span>
-          <strong>
-            {money(
-              active
-                ? (positive.find((row) => row.name === active)?.value ?? total)
-                : total,
-              false,
-            )}
-          </strong>
+          <span>{activeRow?.name ?? `Total ${title.toLowerCase()}`}</span>
+          <strong>{money(activeRow?.value ?? total, false)}</strong>
         </div>
       </div>
       <BreakdownLegend
@@ -464,22 +444,15 @@ function ReportChart({
   selected: string | null;
   onSelect: (id: string) => void;
 }) {
-  useAmountsHidden();
   const rows = report === "income" ? summary.earnings : summary.spending;
-  // Chart shapes are name-keyed; the page tracks the breakdown row id.
-  const selectedName = rows.find((row) => row.id === selected)?.name ?? null;
-  const selectByName = (name: string) => {
-    const row = rows.find((item) => item.name === name);
-    if (row) onSelect(row.id);
-  };
   if (chart === "sankey") return <MoneyFlow {...summary} />;
   if (chart === "treemap")
     return (
       <BreakdownTreemap
         data={rows}
         label={report === "income" ? "Income" : "Spending"}
-        selected={selectedName}
-        onSelect={selectByName}
+        selected={selected}
+        onSelect={onSelect}
       />
     );
   return chart === "donut" ? (
@@ -487,8 +460,8 @@ function ReportChart({
       rows={rows}
       total={report === "income" ? summary.income : summary.expense}
       report={report}
-      selected={selectedName}
-      onSelect={selectByName}
+      selected={selected}
+      onSelect={onSelect}
     />
   ) : (
     <FlowChart data={timeline} stacked={stacked} report={report} />
@@ -519,7 +492,6 @@ function ChartSwitcher({
   stacked: boolean;
   onStackedChange: (value: boolean) => void;
 }) {
-  useAmountsHidden();
   return (
     <div className="report-chart-controls">
       {chart === "bar" && report === "cashflow" && (
@@ -565,7 +537,6 @@ function chartTitle(report: ReportKind, chart: ChartKind) {
         : "Cash flow";
   return `${subject} ${chart === "bar" ? "over time" : "breakdown"}`;
 }
-/** Sits in the chart header so the basis for the numbers is beside them. */
 function ReportBasis({ count, partial }: { count: number; partial?: boolean }) {
   return (
     <span className="report-basis">
@@ -659,15 +630,7 @@ function Drilldown({
   onOpen: (id: Id<"transactions">) => void;
 }) {
   useAmountsHidden();
-  const data = useData();
-  const merchants = useMemo(
-      () => new Map(data.merchants.map((m) => [m._id, m])),
-      [data.merchants],
-    ),
-    accounts = useMemo(
-      () => new Map(data.accounts.map((a) => [a._id, a])),
-      [data.accounts],
-    );
+  const { merchants, accounts } = lookups(useData());
   // Keep the last row while the drawer animates closed.
   const shown = useRef(row);
   if (row) shown.current = row;
@@ -677,7 +640,7 @@ function Drilldown({
   const total = loading || partial ? (current?.value ?? 0) : loadedTotal;
   const largest = sorted.reduce(
     (max, entry) => Math.max(max, entry.amountCents),
-    0,
+    sorted[0]?.amountCents ?? 0,
   );
   const stats = [
     {
@@ -727,7 +690,7 @@ function Drilldown({
               </small>
             </div>
             <strong
-              className={`report-drilldown-total ${income ? "positive" : ""}`}
+              className={`report-drilldown-total ${income && total > 0 ? "positive" : ""}`}
             >
               {money(total)}
             </strong>
@@ -791,10 +754,10 @@ function Drilldown({
                         </small>
                       </span>
                       <span
-                        className={`report-drilldown-amount ${income ? "positive" : ""}`}
+                        className={`report-drilldown-amount ${income && amountCents > 0 ? "positive" : ""}`}
                       >
-                        {income ? "+" : ""}
-                        {money(Math.abs(amountCents))}
+                        {income && amountCents > 0 ? "+" : ""}
+                        {money(amountCents)}
                       </span>
                     </button>
                   );
@@ -851,7 +814,6 @@ function DrilldownSection({
   from: string;
   to: string;
 }) {
-  useAmountsHidden();
   const [sort, setSort] = useState<DrillSort>("date-desc");
   const row = rows.find((item) => item.id === drill.selected) ?? null;
   const drillData = useQuery(
@@ -862,10 +824,7 @@ function DrilldownSection({
           to,
           groupBy,
           rowId: row.id,
-          accountId: filters?.accountId,
-          categoryId: filters?.categoryId,
-          merchantId: filters?.merchantId,
-          tagId: filters?.tagId,
+          ...filters,
         }
       : "skip",
   );
@@ -905,8 +864,121 @@ function DrilldownSection({
   );
 }
 
+function ReportBody({
+  report,
+  from,
+  to,
+  timeline,
+  filters,
+  summary,
+  loaded,
+  partial,
+  count,
+  chart,
+  setChart,
+  stacked,
+  setStacked,
+  groupBy,
+  drill,
+}: {
+  report: ReportKind;
+  from: string;
+  to: string;
+  timeline: Summary["months"];
+  filters?: ReportFilters;
+  summary: Summary;
+  loaded: boolean;
+  partial: boolean;
+  count: number;
+  chart: ChartKind;
+  setChart: (chart: ChartKind) => void;
+  stacked: boolean;
+  setStacked: (stacked: boolean) => void;
+  groupBy: GroupBy;
+  drill: ReturnType<typeof useDrilldown>;
+}) {
+  return (
+    <>
+      <Panel
+        title={chartTitle(report, chart)}
+        className="report-chart-panel"
+        action={
+          <div className="report-chart-actions">
+            {loaded && <ReportBasis count={count} partial={partial} />}
+            <ChartSwitcher
+              chart={chart}
+              report={report}
+              onChange={setChart}
+              stacked={stacked}
+              onStackedChange={setStacked}
+            />
+          </div>
+        }
+      >
+        <div className={`report-chart-body chart-${chart}`}>
+          {loaded ? (
+            summary.spending.length || summary.earnings.length ? (
+              <ReportChart
+                summary={summary}
+                timeline={timeline}
+                chart={chart}
+                report={report}
+                stacked={stacked}
+                selected={drill.selected}
+                onSelect={drill.toggle}
+              />
+            ) : (
+              <Empty
+                icon={<TrendingUp size={26} />}
+                title="No activity in this date range"
+                description="Choose a different period or add transactions to build your report."
+              />
+            )
+          ) : (
+            <Loading text="Loading all transactions for this report…" />
+          )}
+        </div>
+      </Panel>
+      {loaded && (
+        <>
+          <div className={report === "cashflow" ? "report-breakdowns" : ""}>
+            {report !== "income" && (
+              <Breakdown
+                rows={summary.spending}
+                total={summary.expense}
+                title="Expenses"
+                selected={drill.selected}
+                onSelect={drill.toggle}
+              />
+            )}
+            {report !== "spending" && (
+              <Breakdown
+                rows={summary.earnings}
+                total={summary.income}
+                title="Income"
+                selected={drill.selected}
+                onSelect={drill.toggle}
+              />
+            )}
+          </div>
+          <DrilldownSection
+            drill={drill}
+            rows={[
+              ...(report !== "income" ? summary.spending : []),
+              ...(report !== "spending" ? summary.earnings : []),
+            ]}
+            groupBy={groupBy}
+            filters={filters}
+            from={from}
+            to={to}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
 export function CashFlow() {
-  useAmountsHidden();
   const data = useData();
   const [anchor, setAnchor] = useState(monthStart()),
     [period, setPeriod] = useState<Period>("monthly"),
@@ -924,8 +996,8 @@ export function CashFlow() {
     timelineTo: range.to,
     groupBy,
   });
-  const complete = reportData !== undefined;
-  const partial = complete && !reportData.complete;
+  const loaded = reportData !== undefined;
+  const partial = reportData?.complete === false;
   const summary: Summary = reportData ?? emptySummary;
   const timeline = useMemo(
     () => aggregatePeriods(reportData?.timelineMonths ?? [], periods),
@@ -934,16 +1006,10 @@ export function CashFlow() {
   const count = reportData?.count ?? 0;
   const drill = useDrilldown(`${range.from}|${range.to}|${groupBy}`);
   const move = (direction: number) => {
-    const date = new Date(`${anchor}T12:00:00`);
     setAnchor(
-      localDate(
-        new Date(
-          date.getFullYear(),
-          date.getMonth() +
-            direction *
-              (period === "yearly" ? 12 : period === "quarterly" ? 3 : 1),
-          1,
-        ),
+      monthOffset(
+        anchor,
+        direction * (period === "yearly" ? 12 : period === "quarterly" ? 3 : 1),
       ),
     );
   };
@@ -952,7 +1018,7 @@ export function CashFlow() {
       <PageHeader title="Cash Flow">
         <Button
           icon={<Download size={16} />}
-          disabled={!complete}
+          disabled={!loaded || partial}
           onClick={() =>
             exportReport(summary, range.from, range.to, "cashflow")
           }
@@ -982,7 +1048,7 @@ export function CashFlow() {
         </div>
       </div>
       <Panel title="Cash flow over time" className="cashflow-history-panel">
-        {complete ? (
+        {loaded ? (
           <CashFlowTimeline
             data={timeline}
             selectedIndex={timeline.length - 1}
@@ -995,74 +1061,32 @@ export function CashFlow() {
       <div className="cashflow-period-heading">
         <h2>{range.label}</h2>
       </div>
-      <Totals summary={summary} complete={complete} />
+      <Totals summary={summary} complete={loaded} />
       <div className="report-section-heading">
         <h2>Period details</h2>
         <GroupPicker value={groupBy} onChange={setGroupBy} />
       </div>
-      {complete ? (
-        <>
-          <Panel
-            title={chartTitle("cashflow", chart)}
-            className="report-chart-panel"
-            action={
-              <div className="report-chart-actions">
-                <ReportBasis count={count} partial={partial} />
-                <ChartSwitcher
-                  chart={chart}
-                  report="cashflow"
-                  onChange={setChart}
-                  stacked={stacked}
-                  onStackedChange={setStacked}
-                />
-              </div>
-            }
-          >
-            <div className={`report-chart-body chart-${chart}`}>
-              <ReportChart
-                summary={summary}
-                timeline={summary.months}
-                chart={chart}
-                report="cashflow"
-                stacked={stacked}
-                selected={drill.selected}
-                onSelect={drill.toggle}
-              />
-            </div>
-          </Panel>
-          <div className="report-breakdowns">
-            <Breakdown
-              rows={summary.spending}
-              total={summary.expense}
-              title="Expenses"
-              selected={drill.selected}
-              onSelect={drill.toggle}
-            />
-            <Breakdown
-              rows={summary.earnings}
-              total={summary.income}
-              title="Income"
-              selected={drill.selected}
-              onSelect={drill.toggle}
-            />
-          </div>
-          <DrilldownSection
-            drill={drill}
-            rows={[...summary.spending, ...summary.earnings]}
-            groupBy={groupBy}
-            from={range.from}
-            to={range.to}
-          />
-        </>
-      ) : (
-        <Loading text="Calculating the complete period…" />
-      )}
+      <ReportBody
+        report="cashflow"
+        from={range.from}
+        to={range.to}
+        timeline={summary.months}
+        summary={summary}
+        loaded={loaded}
+        partial={partial}
+        count={count}
+        chart={chart}
+        setChart={setChart}
+        stacked={stacked}
+        setStacked={setStacked}
+        groupBy={groupBy}
+        drill={drill}
+      />
     </div>
   );
 }
 
 export function Reports() {
-  useAmountsHidden();
   const [params] = useSearchParams();
   const restoredLink = useRef<string | null>(null);
   const data = useData(),
@@ -1087,14 +1111,13 @@ export function Reports() {
   const selected =
     data.savedReports.find((saved) => saved._id === selectedId) ?? null;
   const valid = !!from && !!to && from <= to;
-  const {
-    summary,
-    complete: loaded,
-    partial,
-    timeline,
-    count,
-  } = useReport(from, to, groupBy, filters, !valid);
-  const complete = valid && loaded;
+  const { summary, loaded, partial, timeline, count } = useReport(
+    from,
+    to,
+    groupBy,
+    filters,
+    !valid,
+  );
   const drill = useDrilldown(
     `${from}|${to}|${groupBy}|${report}|${filters.accountId ?? ""}|${filters.categoryId ?? ""}|${filters.merchantId ?? ""}|${filters.tagId ?? ""}`,
   );
@@ -1163,7 +1186,7 @@ export function Reports() {
       <PageHeader title="Reports">
         <Button
           icon={<Download size={16} />}
-          disabled={!complete}
+          disabled={!loaded || partial}
           onClick={() => exportReport(summary, from, to, report)}
         >
           Export
@@ -1171,7 +1194,7 @@ export function Reports() {
         <Button
           tone="primary"
           icon={<Save size={16} />}
-          disabled={!complete}
+          disabled={!loaded}
           onClick={openSave}
         >
           Save report
@@ -1238,73 +1261,48 @@ export function Reports() {
       </div>
       {filtersOpen && (
         <div className="report-extra-filters" id="report-extra-filters">
-          <Field label="Account">
-            <Picker
-              value={filters.accountId ?? ""}
-              onChange={(value) =>
-                setFilters({
-                  ...filters,
-                  accountId: (value as Id<"accounts">) || undefined,
-                })
-              }
-              options={[
-                { value: "", label: "All accounts" },
-                ...accountOptions(data),
-              ]}
-              label="Report account"
-            />
-          </Field>
-          <Field label="Category">
-            <Picker
-              value={filters.categoryId ?? ""}
-              onChange={(value) =>
-                setFilters({
-                  ...filters,
-                  categoryId: (value as Id<"categories">) || undefined,
-                })
-              }
-              options={[
-                { value: "", label: "All categories" },
-                ...categoryOptions(data),
-              ]}
-              label="Report category"
-            />
-          </Field>
-          <Field label="Merchant">
-            <Picker
-              value={filters.merchantId ?? ""}
-              onChange={(value) =>
-                setFilters({
-                  ...filters,
-                  merchantId: (value as Id<"merchants">) || undefined,
-                })
-              }
-              options={[
-                { value: "", label: "All merchants" },
-                ...merchantOptions(data),
-              ]}
-              label="Report merchant"
-            />
-          </Field>
-          <Field label="Tag">
-            <Picker
-              value={filters.tagId ?? ""}
-              onChange={(value) =>
-                setFilters({
-                  ...filters,
-                  tagId: (value as Id<"tags">) || undefined,
-                })
-              }
-              options={[
-                { value: "", label: "All tags" },
-                ...data.tags.map((tag) => ({
+          {(
+            [
+              {
+                key: "accountId",
+                label: "Account",
+                all: "All accounts",
+                options: accountOptions(data),
+              },
+              {
+                key: "categoryId",
+                label: "Category",
+                all: "All categories",
+                options: categoryOptions(data),
+              },
+              {
+                key: "merchantId",
+                label: "Merchant",
+                all: "All merchants",
+                options: merchantOptions(data),
+              },
+              {
+                key: "tagId",
+                label: "Tag",
+                all: "All tags",
+                options: data.tags.map((tag) => ({
                   value: tag._id,
                   label: tag.name,
                 })),
-              ]}
-              label="Report tag"
-            />
-          </Field>
+              },
+            ] as const
+          ).map(({ key, label, all, options }) => (
+            <Field key={key} label={label}>
+              <Picker
+                value={filters[key] ?? ""}
+                onChange={(value) =>
+                  setFilters({ ...filters, [key]: value || undefined })
+                }
+                options={[{ value: "", label: all }, ...options]}
+                label={`Report ${label.toLowerCase()}`}
+              />
+            </Field>
+          ))}
           {filterCount > 0 && (
             <button
               type="button"
@@ -1322,82 +1320,24 @@ export function Reports() {
         </div>
       ) : (
         <>
-          <Totals summary={summary} complete={complete} />
-          <Panel
-            title={chartTitle(report, chart)}
-            className="report-chart-panel"
-            action={
-              <div className="report-chart-actions">
-                {complete && <ReportBasis count={count} partial={partial} />}
-                <ChartSwitcher
-                  chart={chart}
-                  report={report}
-                  onChange={setChart}
-                  stacked={stacked}
-                  onStackedChange={setStacked}
-                />
-              </div>
-            }
-          >
-            <div className={`report-chart-body chart-${chart}`}>
-              {complete ? (
-                summary.spending.length || summary.earnings.length ? (
-                  <ReportChart
-                    summary={summary}
-                    timeline={timeline}
-                    chart={chart}
-                    report={report}
-                    stacked={stacked}
-                    selected={drill.selected}
-                    onSelect={drill.toggle}
-                  />
-                ) : (
-                  <Empty
-                    icon={<TrendingUp size={26} />}
-                    title="No activity in this date range"
-                    description="Choose a different period or add transactions to build your report."
-                  />
-                )
-              ) : (
-                <Loading text="Loading all transactions for this report…" />
-              )}
-            </div>
-          </Panel>
-          {complete && (
-            <>
-              <div className={report === "cashflow" ? "report-breakdowns" : ""}>
-                {report !== "income" && (
-                  <Breakdown
-                    rows={summary.spending}
-                    total={summary.expense}
-                    title="Expenses"
-                    selected={drill.selected}
-                    onSelect={drill.toggle}
-                  />
-                )}
-                {report !== "spending" && (
-                  <Breakdown
-                    rows={summary.earnings}
-                    total={summary.income}
-                    title="Income"
-                    selected={drill.selected}
-                    onSelect={drill.toggle}
-                  />
-                )}
-              </div>
-              <DrilldownSection
-                drill={drill}
-                rows={[
-                  ...(report !== "income" ? summary.spending : []),
-                  ...(report !== "spending" ? summary.earnings : []),
-                ]}
-                groupBy={groupBy}
-                filters={filters}
-                from={from}
-                to={to}
-              />
-            </>
-          )}
+          <Totals summary={summary} complete={loaded} />
+          <ReportBody
+            report={report}
+            from={from}
+            to={to}
+            timeline={timeline}
+            filters={filters}
+            summary={summary}
+            loaded={loaded}
+            partial={partial}
+            count={count}
+            chart={chart}
+            setChart={setChart}
+            stacked={stacked}
+            setStacked={setStacked}
+            groupBy={groupBy}
+            drill={drill}
+          />
         </>
       )}
       <Modal

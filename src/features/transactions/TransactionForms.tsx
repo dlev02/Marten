@@ -4,6 +4,7 @@ import { Banknote } from "lucide-react";
 import { useMutation } from "../../lib/convex";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { normalize } from "../../../convex/lib/finance";
 import { accountOptions, merchantOptions, useData } from "../../lib/data";
 import { localDate, parseMoney } from "../../lib/format";
 import { useDirty } from "../../lib/useDirty";
@@ -86,14 +87,11 @@ export function NewTransaction({
     const opening = open && !wasOpen.current;
     wasOpen.current = open;
     if (opening) {
-      const allConnected =
-        !openAccounts.length || openAccounts.every((a) => !a.manual);
       const defaultAccount =
-        initialAccount === "cash" || allConnected
+        initialAccount === "cash"
           ? cashOptionValue
           : (initialAccount ||
               openAccounts.find((a) => a.manual)?._id ||
-              openAccounts[0]?._id ||
               cashOptionValue);
       setKind("expense");
       setAccountId(defaultAccount);
@@ -140,7 +138,7 @@ export function NewTransaction({
     }
     const trimmed = newMerchant.trim();
     const existing = data.merchants.find(
-      (m) => m.name.trim().toLocaleLowerCase() === trimmed.toLocaleLowerCase(),
+      (m) => normalize(m.name) === normalize(trimmed),
     );
     if (existing) {
       setMerchantId(existing._id);
@@ -207,7 +205,7 @@ export function NewTransaction({
                 (c) =>
                   c.enabled &&
                   data.groups.find((g) => g._id === c.groupId)?.kind === next,
-              )?._id ?? categoryId,
+              )?._id ?? "",
             );
           }}
           items={[
@@ -242,6 +240,7 @@ export function NewTransaction({
             {!merchantId && (
               <input
                 aria-label="New merchant name"
+                maxLength={120}
                 value={newMerchant}
                 onChange={(e) => setNewMerchant(e.target.value)}
                 placeholder="Or enter a new merchant"
@@ -302,6 +301,7 @@ export function NewTransaction({
           <label>
             Notes
             <textarea
+              maxLength={5000}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Add a note (optional)"

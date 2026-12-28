@@ -349,6 +349,23 @@ describe("Monarch-style imports", () => {
         targetId: sourceId,
       }),
     ).rejects.toThrow("different account");
+    await t.run((ctx) => ctx.db.patch(syncedId, { notes: "x".repeat(10000) }));
+    expect(
+      await alice.query(api.workspace.previewAccountMerge, {
+        sourceId,
+        targetId,
+      }),
+    ).toMatchObject({
+      eligible: false,
+      blockReason: expect.stringContaining("notes"),
+    });
+    await expect(
+      alice.mutation(api.workspace.mergeAccounts, { sourceId, targetId }),
+    ).rejects.toThrow("notes");
+    expect(
+      (await t.run((ctx) => ctx.db.get(sourceId)))?.mergeState,
+    ).toBeUndefined();
+    await t.run((ctx) => ctx.db.patch(syncedId, { notes: "" }));
     let done = false,
       moved = 0,
       matched = 0;
@@ -891,7 +908,7 @@ describe("receipt and archived transaction ownership", () => {
     ).toBe(false);
   });
   test("receipt uploads cannot target another household and attachment counts follow deletion", async () => {
-    const { alice, bob } = await fixture();
+    const { t, users, alice, bob } = await fixture();
     const accountId = await alice.mutation(
       api.workspace.saveAccount,
       accountFields,
@@ -946,6 +963,33 @@ describe("receipt and archived transaction ownership", () => {
       (await alice.query(api.transactions.detail, { id })).transaction
         .attachmentCount,
     ).toBe(0);
+
+    // Older merges could leave more than 20 receipts on a single purchase.
+    const blobs = await t.run(async (ctx) => {
+      const files = [];
+      for (let i = 0; i < 22; i++) {
+        const storageId = await ctx.storage.store(new Blob([String(i)]));
+        files.push(storageId);
+        await ctx.db.insert("attachments", {
+          transactionId: id,
+          userId: users.alice,
+          storageId,
+          name: upload.name,
+          contentType: upload.contentType,
+          size: String(i).length,
+        });
+      }
+      return files;
+    });
+    expect(
+      (await alice.query(api.transactions.detail, { id })).attachments,
+    ).toHaveLength(22);
+    await alice.mutation(api.transactions.remove, { id });
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("attachments").first()).toBeNull();
+      for (const file of blobs)
+        expect(await ctx.storage.getUrl(file)).toBeNull();
+    });
   });
   test("merging bank-removed rows keeps annotations without reviving merchant counts", async () => {
     const { alice, t } = await fixture();
@@ -1087,6 +1131,7 @@ describe("net worth history", () => {
       accountId: manual,
       rows: [
         { date: "2026-02-01", balanceCents: 50000 },
+        { date: "2026-02-03", balanceCents: 2500 },
         { date: "2026-02-03", balanceCents: 70000 },
         { date: "2026-02-02", balanceCents: 60000 },
       ],
@@ -1117,6 +1162,61 @@ describe("net worth history", () => {
     );
   });
 
+  test("merging a busy trading day preserves every trade and claims exact copies first", async () => {
+    const { t, users, alice } = await fixture();
+    const account = { ...accountFields, kind: "investment" as const };
+    const sourceId = await alice.mutation(api.workspace.saveAccount, account);
+    const targetId = await alice.mutation(api.workspace.saveAccount, {
+      ...account,
+      name: "Kept brokerage",
+    });
+    await t.run(async (ctx) => {
+      const trade = {
+        userId: users.alice,
+        securityId: null,
+        date: "2026-02-03",
+        name: "Fictional fund",
+        type: "buy",
+        subtype: "buy",
+        quantity: 1,
+        price: 10,
+        amountCents: 1000,
+        feesCents: 0,
+        currency: "USD",
+        cancelTransactionId: null,
+        canceled: false,
+        removed: false,
+      };
+      for (let i = 0; i < 125; i++)
+        await ctx.db.insert("investmentTransactions", {
+          ...trade,
+          accountId: sourceId,
+          providerTransactionId: `trade-${i}`,
+        });
+      await ctx.db.insert("investmentTransactions", {
+        ...trade,
+        accountId: targetId,
+        providerTransactionId: "trade-124",
+      });
+    });
+    for (let i = 0; i < 10; i++) {
+      const result = await alice.mutation(api.workspace.mergeAccounts, {
+        sourceId,
+        targetId,
+      });
+      if (result.done) break;
+    }
+    expect(await t.run((ctx) => ctx.db.get(sourceId))).toBeNull();
+    const trades = await t.run((ctx) =>
+      ctx.db.query("investmentTransactions").collect(),
+    );
+    expect(trades).toHaveLength(125);
+    expect(new Set(trades.map((row) => row.providerTransactionId)).size).toBe(
+      125,
+    );
+    expect(trades.every((row) => row.accountId === targetId)).toBe(true);
+  });
+
   test("duplicate bank account merge deduplicates 1-to-1, preserves edits, keeps identical same-day coffees, rewrites rules, and blocks two active links", async () => {
     const { t, users, alice } = await fixture();
     const metadata = await alice.query(api.workspace.metadata, {});
@@ -1127,26 +1227,19 @@ describe("net worth history", () => {
     });
     const { oldItemId, newItemId, oldAccountId, newAccountId } = await t.run(
       async (ctx) => {
-        const oldItemId = await ctx.db.insert("plaidItems", {
-          userId: users.alice,
-          plaidItemId: "item-old",
-          accessToken: "tok-old",
-          institutionId: "ins-1",
-          institution: "Sample Bank",
-          environment: "sandbox",
-          status: "connected",
-          products: ["transactions"],
-        });
-        const newItemId = await ctx.db.insert("plaidItems", {
-          userId: users.alice,
-          plaidItemId: "item-new",
-          accessToken: "tok-new",
-          institutionId: "ins-1",
-          institution: "Sample Bank",
-          environment: "sandbox",
-          status: "connected",
-          products: ["transactions"],
-        });
+        const insertItem = (suffix: string) =>
+          ctx.db.insert("plaidItems", {
+            userId: users.alice,
+            plaidItemId: `item-${suffix}`,
+            accessToken: `tok-${suffix}`,
+            institutionId: "ins-1",
+            institution: "Sample Bank",
+            environment: "sandbox",
+            status: "connected",
+            products: ["transactions"],
+          });
+        const oldItemId = await insertItem("old");
+        const newItemId = await insertItem("new");
         const oldAccountId = await ctx.db.insert("accounts", {
           ...accountFields,
           userId: users.alice,
@@ -1180,9 +1273,7 @@ describe("net worth history", () => {
         targetId: newAccountId,
       }),
     ).rejects.toThrow("Stop syncing the older account first");
-    // Disconnect the older Plaid item.
     await t.run((ctx) => ctx.db.patch(oldItemId, { status: "disconnected" }));
-    // Add an account-scoped rule pointing at oldAccountId.
     const ruleId = await alice.mutation(api.settings.saveRule, {
       name: "Old checking rule",
       enabled: true,
@@ -1193,9 +1284,6 @@ describe("net worth history", () => {
       ],
       actions: { categoryId: catB._id },
     });
-    // Seed: (1) matching duplicate purchase with user notes on oldAccount,
-    // (2) unique older purchase on oldAccount, (3) stale pending row on oldAccount,
-    // (4) two identical $5.00 same-day coffees on newAccount + one $5.00 coffee on oldAccount (ambiguous -> preserved!).
     await t.run(async (ctx) => {
       const base = {
         userId: users.alice,
@@ -1290,6 +1378,17 @@ describe("net worth history", () => {
       netWorthImpactCents: -400000,
       sameInstitutionAndMask: true,
     });
+    const merge = { sourceId: oldAccountId, targetId: newAccountId };
+    expect(
+      (await alice.mutation(api.workspace.mergeAccounts, merge)).done,
+    ).toBe(false);
+    await t.run((ctx) =>
+      ctx.db.patch(newItemId, { syncLease: Date.now() + 60000 }),
+    );
+    await expect(
+      alice.mutation(api.workspace.mergeAccounts, merge),
+    ).rejects.toThrow("syncing");
+    await t.run((ctx) => ctx.db.patch(newItemId, { syncLease: undefined }));
     let done = false;
     while (!done) {
       const step = await alice.mutation(api.workspace.mergeAccounts, {
@@ -1310,7 +1409,6 @@ describe("net worth history", () => {
     });
     const rule = await t.run((ctx) => ctx.db.get(ruleId));
     expect(rule?.conditions[0].value).toBe(newAccountId);
-    expect(newItemId).toBeTruthy();
   });
 
   test("createCash creates one excluded $0 Cash account on first use and reuses it", async () => {

@@ -195,7 +195,6 @@ const authorize = httpAction(async (ctx, request) => {
     });
   if (
     (state?.length ?? 0) > 2000 ||
-    params.getAll("resource").length !== 1 ||
     params.get("resource") !== config.mcpUrl ||
     params.get("response_type") !== "code" ||
     params.get("code_challenge_method") !== "S256" ||

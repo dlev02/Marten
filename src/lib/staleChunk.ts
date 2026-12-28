@@ -20,7 +20,7 @@ export function reloadForStaleChunk() {
     if (Date.now() - last < 60_000) return false;
     sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
   } catch {
-    // Without storage we still try once; the boundary shows the screen next time.
+    return false;
   }
   window.location.reload();
   return true;

@@ -34,6 +34,23 @@ const base: ForecastInputs = {
 };
 
 describe("monthly forecast accounting", () => {
+  test("retirement and access can begin exactly at the final whole month", () => {
+    const endAge = 314 / 12;
+    const result = runForecast({
+      ...base,
+      currentAge: 18,
+      endAge,
+      retirementAge: endAge,
+      retirementAccessAge: endAge,
+    });
+    expect(result.months[97].retired).toBe(false);
+    expect(result.months[98]).toMatchObject({
+      age: endAge,
+      retired: true,
+      accessibleCents: result.endAssetsCents,
+    });
+    expect(result.retirementAssetsCents).toBe(result.endAssetsCents);
+  });
   test("conserves money, funds contributions from actual surplus, and aggregates annual rows", () => {
     const result = runForecast(base);
     expect(result.endAssetsCents).toBe(3100000);
@@ -231,10 +248,12 @@ describe("forecast persistence and observed baseline", () => {
       name: "Other plan",
       inputs: base,
     });
-    for (let step = 0; step < 50; step++) {
+    let done = false;
+    for (let step = 0; step < 50 && !done; step++) {
       const result = await alice.mutation(api.workspace.clearSample, {});
-      if (result.done) break;
+      done = result.done;
     }
+    expect(done).toBe(true);
     expect(await alice.query(api.forecasting.list, {})).toEqual([]);
     expect(await bob.query(api.forecasting.list, {})).toHaveLength(1);
   });
@@ -326,6 +345,15 @@ describe("forecast persistence and observed baseline", () => {
         subtype: "roth ira",
         balanceCents: 700000,
       });
+      for (const flag of ["closed", "hidden", "excludeNetWorth"])
+        for (const kind of ["loan", "asset"] as const)
+          await ctx.db.insert("accounts", {
+            ...fields,
+            name: flag,
+            kind,
+            [flag]: true,
+            balanceCents: 12345,
+          });
       const categories = [];
       for (const kind of ["income", "expense", "transfer"] as const) {
         const groupId = await ctx.db.insert("groups", {
@@ -411,6 +439,7 @@ describe("forecast persistence and observed baseline", () => {
       complete: true,
     });
     expect(result.excludedDebtCents).toBe(300000);
+    expect(result.excludedAssetCents).toBe(0);
     expect(
       (await bob.query(api.forecasting.baseline, { asOfDate: "2026-09-11" }))
         .inputs.cashCents,

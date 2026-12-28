@@ -125,34 +125,29 @@ export function MoneyFlow(summary: MoneyFlowSummary) {
             for its value. The complete breakdown is available under View all
             movements.
           </desc>
-          {sources.map((node) => (
-            <path
-              key={`link:${node.id}`}
-              d={ribbon(174, node.y, 375, node.center, node.size)}
-              fill={node.color}
-              fillOpacity={
-                hovered ? (hovered.id === node.id ? 0.55 : 0.1) : 0.28
-              }
-              data-flow-id={node.id}
-              data-active={hovered?.id === node.id}
-              stroke={node.color}
-              className="money-flow-ribbon"
-            />
-          ))}
-          {destinations.map((node) => (
-            <path
-              key={`link:${node.id}`}
-              d={ribbon(385, node.center, 586, node.y, node.size)}
-              fill={node.color}
-              fillOpacity={
-                hovered ? (hovered.id === node.id ? 0.55 : 0.1) : 0.28
-              }
-              data-flow-id={node.id}
-              data-active={hovered?.id === node.id}
-              stroke={node.color}
-              className="money-flow-ribbon"
-            />
-          ))}
+          {[
+            { nodes: sources, left: true },
+            { nodes: destinations, left: false },
+          ].map(({ nodes, left }) =>
+            nodes.map((node) => (
+              <path
+                key={`link:${node.id}`}
+                d={
+                  left
+                    ? ribbon(174, node.y, 375, node.center, node.size)
+                    : ribbon(385, node.center, 586, node.y, node.size)
+                }
+                fill={node.color}
+                fillOpacity={
+                  hovered ? (hovered.id === node.id ? 0.55 : 0.1) : 0.28
+                }
+                data-flow-id={node.id}
+                data-active={hovered?.id === node.id}
+                stroke={node.color}
+                className="money-flow-ribbon"
+              />
+            )),
+          )}
           <rect
             x={375}
             y={centerY}

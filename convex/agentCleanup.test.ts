@@ -176,13 +176,13 @@ async function fixture() {
         );
       return ids;
     });
+  await enable();
   return { t, seed, alice, call, enable, bulk };
 }
 
 describe("audited agent bugs", () => {
   test("apply_rule scans newest first and resumes from its cursor on long histories", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     // 6,100 older rows plus 50 recent ones: more than one call's 60 × 100 pages.
     await f.bulk(6100, (index) => ({
@@ -227,7 +227,6 @@ describe("audited agent bugs", () => {
 
   test("merge_categories resumes past one call, rewrites split drafts, and deletes the source last", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const duplicate = await f.call("create_category", {
       groupId: alice.groupId,
@@ -238,16 +237,18 @@ describe("audited agent bugs", () => {
       date: daysAgo(index),
       categoryId: sourceId,
     }));
-    const drafted = await f.t.run((ctx) =>
-      ctx.db.insert("transactions", {
-        ...alice.base,
-        date: daysAgo(3000),
-        splitDraft: [
-          { categoryId: sourceId, amountCents: 600 },
-          { categoryId: alice.groceriesId, amountCents: 400 },
-        ],
-      }),
-    );
+    const insertDraft = (date: string) =>
+      f.t.run((ctx) =>
+        ctx.db.insert("transactions", {
+          ...alice.base,
+          date,
+          splitDraft: [
+            { categoryId: sourceId, amountCents: 600 },
+            { categoryId: alice.groceriesId, amountCents: 400 },
+          ],
+        }),
+      );
+    const drafted = await insertDraft(daysAgo(3000));
     const first = await f.call("merge_categories", {
       sourceId,
       targetId: alice.groceriesId,
@@ -256,16 +257,7 @@ describe("audited agent bugs", () => {
     expect(first.next).toContain("cursor");
     expect(await f.t.run((ctx) => ctx.db.get(sourceId))).not.toBeNull();
     // A late bank import with an invalidated split falls behind the date cursor.
-    const late = await f.t.run((ctx) =>
-      ctx.db.insert("transactions", {
-        ...alice.base,
-        date: daysAgo(4000),
-        splitDraft: [
-          { categoryId: sourceId, amountCents: 600 },
-          { categoryId: alice.groceriesId, amountCents: 400 },
-        ],
-      }),
-    );
+    const late = await insertDraft(daysAgo(4000));
     const resume = (cursor: string) =>
       f.call("merge_categories", {
         sourceId,
@@ -328,7 +320,6 @@ describe("audited agent bugs", () => {
       expect.stringContaining("Stored actionNames on f"),
     ]);
     const f = await fixture();
-    await f.enable();
     await f.t.run((ctx) =>
       ctx.db.patch(f.seed.alice.merchantId, { name: injected }),
     );
@@ -343,7 +334,6 @@ describe("audited agent bugs", () => {
 
   test("merchantSearch reports incomplete when statement hits were capped", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const merchants = await f.t.run(async (ctx) => {
       const ids: Id<"merchants">[] = [];
@@ -405,7 +395,6 @@ describe("audited agent bugs", () => {
       "Review the tool input: patch.notes allows at most 10000 characters.",
     );
     const f = await fixture();
-    await f.enable();
     await expect(
       f.call("update_transactions", {
         ids: [f.seed.alice.transactionId],
@@ -419,7 +408,6 @@ describe("audited agent bugs", () => {
 
   test("renames and merges survive the next bank sync and spreadsheet import", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const connection = await f.t.run(async (ctx) => {
       const connectionId = await ctx.db.insert("simplefinConnections", {
@@ -517,7 +505,6 @@ describe("audited agent bugs", () => {
 
   test("create_tag, create_category and save_rule do not read every merchant", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     // More merchants than the whole-workspace read allows.
     await f.t.run(async (ctx) => {
@@ -560,7 +547,6 @@ describe("audited agent bugs", () => {
 describe("cleanup tools", () => {
   test("answers what needs review since the last run in one compact call", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const lastRun = now;
     now += 60_000;
@@ -620,14 +606,18 @@ describe("cleanup tools", () => {
     await expect(
       f.call("list_transactions", { tagId: f.seed.bob.tagId }),
     ).rejects.toThrow("unavailable");
-    await expect(
-      f.call("list_transactions", { updatedSince: "last tuesday" }),
-    ).rejects.toThrow("updatedSince");
+    for (const updatedSince of [
+      "last tuesday",
+      "2026-02-31",
+      "2026-09-01T24:00Z",
+    ])
+      await expect(
+        f.call("list_transactions", { updatedSince }),
+      ).rejects.toThrow("updatedSince");
   });
 
   test("filtered pages stay bounded and continue with a cursor", async () => {
     const f = await fixture();
-    await f.enable();
     await f.bulk(2500, (index) => ({ date: daysAgo(index), reviewed: true }));
     const needle = await f.bulk(1, () => ({ date: daysAgo(4000) }));
     const first = await f.call("list_transactions", {
@@ -652,7 +642,6 @@ describe("cleanup tools", () => {
 
   test("adds and removes tags without replacing the others", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const annual = await f.call("create_tag", { name: "Annual renewal" });
     await f.call("update_transaction", {
@@ -690,7 +679,6 @@ describe("cleanup tools", () => {
 
   test("merchant logos: hasLogo, missingLogo, and a first-party website fetch", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const withLogo = await f.t.run((ctx) =>
       ctx.db.insert("merchants", {
@@ -763,24 +751,43 @@ describe("cleanup tools", () => {
       "https://fictional-grocer.com/",
       "https://fictional-grocer.com/touch.png",
     ]);
-    // Another owner's merchant is refused and the stored image is removed.
-    const before = await f.t.run((ctx) =>
-      ctx.db.system.query("_storage").collect(),
-    );
+    const requestCount = requested.length;
     await expect(
       f.call("set_merchant_logo", {
         merchantId: f.seed.bob.merchantId,
         domain: "fictional-grocer.com",
       }),
     ).rejects.toThrow("unavailable");
+    expect(requested).toHaveLength(requestCount);
+  });
+
+  test("removes a stored logo when edit access is withdrawn during download", async () => {
+    const f = await fixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await f.enable(false);
+        return new Response(
+          new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1, 2, 3,
+          ]),
+          { status: 200, headers: { "Content-Type": "image/png" } },
+        );
+      }),
+    );
+    await expect(
+      f.call("set_merchant_logo", {
+        merchantId: f.seed.alice.merchantId,
+        domain: "fictional-grocer.com",
+      }),
+    ).rejects.toThrow("read-only");
     expect(
       await f.t.run((ctx) => ctx.db.system.query("_storage").collect()),
-    ).toHaveLength(before.length);
+    ).toEqual([]);
   });
 
   test("create_merchant is idempotent and merge_merchants moves every reference", async () => {
     const f = await fixture();
-    await f.enable();
     const { alice } = f.seed;
     const created = await f.call("create_merchant", { name: "Peet's Coffee" });
     expect(created.created).toMatchObject({ name: "Peet's Coffee" });
@@ -841,7 +848,6 @@ describe("cleanup tools", () => {
 
   test("reorders rules without offering deletion, and every new edit needs edit consent", async () => {
     const f = await fixture();
-    await f.enable();
     const save = (name: string) =>
       f.call("save_rule", {
         name,

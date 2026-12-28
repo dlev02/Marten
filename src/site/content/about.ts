@@ -1,7 +1,6 @@
 import type { SiteDocument } from "./types";
 
 export const aboutStory: SiteDocument = {
-  slug: "about",
   title: "About Marten",
   summary:
     "Why I built a free finance app, what the name means, how it is paid for, and where the code lives.",

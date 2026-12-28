@@ -1,17 +1,13 @@
-import { ConvexError, type Infer } from "convex/values";
-import { v } from "convex/values";
+import { ConvexError, type ObjectType } from "convex/values";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
-import { transactionFields } from "../validators";
+import type { transactionFields } from "../validators";
 import { owned, cents, date, text } from "./access";
 import { TRANSACTION_LIMITS } from "./limits";
 import type { AgentActor } from "./agentActor";
 import { matchesRule, normalize, validateSplits } from "./finance";
 
-export type TransactionFields = Infer<ReturnType<typeof transactionValidator>>;
-function transactionValidator() {
-  return v.object(transactionFields);
-}
+export type TransactionFields = ObjectType<typeof transactionFields>;
 export type UserRead = QueryCtx & { userId: Id<"users"> };
 /** `agent` is set when an AI connection makes the change. */
 export type UserWrite = MutationCtx & {
@@ -216,13 +212,6 @@ export async function applyRules(
       ),
     );
     result = { ...result, ...allowed };
-    // A fixed split rule only applies to transactions with the same total.
-    if (
-      result.splits.length &&
-      result.splits.reduce((n, s) => n + s.amountCents, 0) !==
-        result.amountCents
-    )
-      result.splits = fields.splits;
   }
   await validateTransaction(ctx, result, refs);
   return result;
@@ -338,7 +327,7 @@ export async function findMatchingTransaction(
 }
 /** Adds new tag ids to a transaction's list without repeating any. */
 export function unionTags(current: Id<"tags">[], added: Id<"tags">[]) {
-  return [...current, ...added.filter((id) => !current.includes(id))];
+  return [...new Set([...current, ...added])];
 }
 
 /**
@@ -372,7 +361,7 @@ export function replayTwins<T extends { date: string; amountCents: number }>(
 }
 /**
  * Whether a saved row may adopt an incoming bank purchase. On a reconciled
- * account that is any earlier row; otherwise only history merged in from a
+ * account that is earlier bank history; otherwise only history merged in from a
  * retired copy, on the same day, since that copy was this same account.
  */
 export function canAdoptBankRow(
@@ -380,11 +369,15 @@ export function canAdoptBankRow(
   incoming: { date: string; source: Doc<"transactions">["source"] },
   reconciledAt: number | undefined,
 ) {
-  if (row.pending) return false;
+  if (
+    row.pending ||
+    row.source === "manual" ||
+    row.source === "csv" ||
+    row.source === "sample"
+  )
+    return false;
   if (
     row.mergeSourceId &&
-    row.source !== "manual" &&
-    row.source !== "csv" &&
     !row.plaidTransactionId &&
     !row.simplefinTransactionId &&
     row.date === incoming.date
@@ -405,8 +398,8 @@ function descriptorTokens(value: string) {
 /**
  * Returns true when two bank/statement descriptions strongly refer to the same
  * merchant/purchase (exact normalized match, containment of a 4+ char core,
- * or shared leading/distinctive tokens). Used only for reconnect/merge
- * deduplication so two unrelated same-price purchases never collapse together.
+ * or at least half the shorter token set with two or more matches).
+ * Used only for reconnect and merge deduplication.
  */
 export function descriptionsMatch(a: string, b: string): boolean {
   const na = normalize(a);
@@ -415,17 +408,11 @@ export function descriptionsMatch(a: string, b: string): boolean {
   if (na === nb) return true;
   if (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na)))
     return true;
-  const ta = descriptorTokens(a);
+  const ta = new Set(descriptorTokens(a));
   const tb = new Set(descriptorTokens(b));
-  if (!ta.length || !tb.size) return false;
-  const shared = ta.filter((token) => tb.has(token));
-  if (!shared.length) return false;
-  // Require strong overlap: either the first meaningful word matches or at least
-  // half of the shorter description's tokens match.
-  return (
-    shared[0] === ta[0] &&
-    shared.length >= Math.min(2, Math.min(ta.length, tb.size))
-  );
+  const shared = [...ta].filter((token) => tb.has(token));
+  const shorter = Math.min(ta.size, tb.size);
+  return shared.length >= Math.max(2, Math.ceil(shorter / 2));
 }
 
 /**
@@ -467,7 +454,8 @@ export async function findBankDuplicateTransaction(
       descriptionsMatch(target.originalName, row.originalName) ||
       (!!wantedMerchant &&
         (descriptionsMatch(wantedMerchant, row.originalName) ||
-          row.searchText.includes(wantedMerchant)));
+          (wantedMerchant.length >= 4 &&
+            row.searchText.includes(wantedMerchant))));
     if (!strongDesc) continue;
     const distance = Math.abs(
       (Date.parse(row.date) - Date.parse(target.date)) / 86400000,

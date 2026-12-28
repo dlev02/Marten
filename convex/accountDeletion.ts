@@ -61,7 +61,11 @@ async function deleteStorage(
   ctx: MutationCtx,
   row: Doc<(typeof byUserId)[number]>,
 ) {
-  if ("storageId" in row && row.storageId)
+  if (
+    "storageId" in row &&
+    row.storageId &&
+    (await ctx.db.system.get("_storage", row.storageId))
+  )
     await ctx.storage.delete(row.storageId);
   if ("logoStorageId" in row && row.logoStorageId)
     await ctx.storage.delete(row.logoStorageId);

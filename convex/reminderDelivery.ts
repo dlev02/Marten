@@ -71,8 +71,8 @@ export const verifyEmail = userAction({
 
 async function sendClaimedBatch(
   ctx: Pick<ActionCtx, "runMutation">,
+  email: string,
   batch: {
-    email: string;
     ids: Id<"reminderDeliveries">[];
     batchId: string;
     count: number;
@@ -82,7 +82,7 @@ async function sendClaimedBatch(
   let status: "sent" | "failed" = "sent";
   try {
     await sendReminderEmail(
-      batch.email,
+      email,
       reminderEmailContent(batch.count, batch.firstDue, process.env.SITE_URL),
       batch.batchId,
     );
@@ -108,27 +108,24 @@ export const deliverBatch = internalAction({
   },
   returns: v.null(),
   handler: async (ctx, { userId, batchId, deliveryIds, count, firstDue }) => {
-    if (!process.env.AUTH_BREVO_KEY || !process.env.AUTH_EMAIL_FROM) {
-      await ctx.runMutation(internal.reminders.finishEmail, {
+    const cancel = () =>
+      ctx.runMutation(internal.reminders.finishEmail, {
         ids: deliveryIds,
         batchId,
         status: "canceled",
       });
+    if (!process.env.AUTH_BREVO_KEY || !process.env.AUTH_EMAIL_FROM) {
+      await cancel();
       return null;
     }
     const email = await ctx.runQuery(internal.reminders.emailRecipient, {
       userId,
     });
     if (!email) {
-      await ctx.runMutation(internal.reminders.finishEmail, {
-        ids: deliveryIds,
-        batchId,
-        status: "canceled",
-      });
+      await cancel();
       return null;
     }
-    await sendClaimedBatch(ctx, {
-      email,
+    await sendClaimedBatch(ctx, email, {
       ids: deliveryIds,
       batchId,
       count,
@@ -149,13 +146,7 @@ export const sendDue = internalAction({
       batchId: crypto.randomUUID(),
     });
     if (!batch?.email) return null;
-    await sendClaimedBatch(ctx, {
-      email: batch.email,
-      ids: batch.ids,
-      batchId: batch.batchId,
-      count: batch.count,
-      firstDue: batch.firstDue,
-    });
+    await sendClaimedBatch(ctx, batch.email, batch);
     return null;
   },
 });

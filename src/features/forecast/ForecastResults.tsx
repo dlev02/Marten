@@ -65,6 +65,18 @@ export function ForecastResults({
   const row =
     result.years.find((year) => year.date === selectedYear) ??
     result.years[Math.min(1, result.years.length - 1)];
+  const inflationFactor = Math.pow(
+    1 + inputs.inflationPct / 100,
+    row.month / 12,
+  );
+  const balanceRow = (label: string, cents: number) => (
+    <div>
+      <dt>{label}</dt>
+      <dd>
+        {money(real ? Math.round(cents / inflationFactor) : cents, false)}
+      </dd>
+    </div>
+  );
   const ending = real ? result.endRealAssetsCents : result.endAssetsCents;
   const retirement = real
     ? result.retirementRealAssetsCents
@@ -343,57 +355,9 @@ export function ForecastResults({
             }))}
           />
           <dl>
-            <div>
-              <dt>Cash</dt>
-              <dd>
-                {money(
-                  real
-                    ? Math.round(
-                        row.cashCents /
-                          Math.pow(
-                            1 + inputs.inflationPct / 100,
-                            row.month / 12,
-                          ),
-                      )
-                    : row.cashCents,
-                  false,
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Investments</dt>
-              <dd>
-                {money(
-                  real
-                    ? Math.round(
-                        row.investmentCents /
-                          Math.pow(
-                            1 + inputs.inflationPct / 100,
-                            row.month / 12,
-                          ),
-                      )
-                    : row.investmentCents,
-                  false,
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Retirement funds</dt>
-              <dd>
-                {money(
-                  real
-                    ? Math.round(
-                        row.retirementCents /
-                          Math.pow(
-                            1 + inputs.inflationPct / 100,
-                            row.month / 12,
-                          ),
-                      )
-                    : row.retirementCents,
-                  false,
-                )}
-              </dd>
-            </div>
+            {balanceRow("Cash", row.cashCents)}
+            {balanceRow("Investments", row.investmentCents)}
+            {balanceRow("Retirement funds", row.retirementCents)}
           </dl>
         </div>
         <div className="forecast-table-scroll">

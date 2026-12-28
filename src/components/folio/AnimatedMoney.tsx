@@ -13,15 +13,7 @@ const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
  * Tweens between money values so a total that changes after a checkmark or a
  * toggle glides rather than snapping. Reduced motion shows the new value at once.
  */
-export function AnimatedMoney({
-  cents,
-  decimals = true,
-  className,
-}: {
-  cents: number;
-  decimals?: boolean;
-  className?: string;
-}) {
+export function AnimatedMoney({ cents }: { cents: number }) {
   useAmountsHidden();
   const reduced = useReducedMotion();
   const [shown, setShown] = useState(cents);
@@ -44,8 +36,6 @@ export function AnimatedMoney({
     return () => cancelAnimationFrame(frame);
   }, [cents, reduced]);
   return (
-    <span className={className} style={{ fontVariantNumeric: "tabular-nums" }}>
-      {money(shown, decimals)}
-    </span>
+    <span style={{ fontVariantNumeric: "tabular-nums" }}>{money(shown)}</span>
   );
 }

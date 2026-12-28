@@ -101,7 +101,10 @@ export const settings = userQuery({
       email: user?.email ?? null,
       emailVerified: !!user?.email && preferences?.verifiedEmail === user.email,
       verificationPending:
+        !!user?.email &&
         !!verification &&
+        verification.purpose === undefined &&
+        verification.email === user.email &&
         verification.expiresAt > Date.now() &&
         verification.attempts < 5,
       lastEmailStatus:
@@ -269,7 +272,6 @@ async function collectUnclaimedDue(
   const candidates = dueReminders({
     accounts,
     schedules,
-    paid: new Set(),
     timing,
     now,
   });

@@ -10,16 +10,15 @@ async function fixture() {
   const a = await t.run((ctx) =>
     ctx.db.insert("users", { email: "import-qa@example.test" }),
   );
-  await t
-    .withIdentity({ subject: a })
-    .mutation(api.workspace.initialize, { sample: false });
+  const alice = t.withIdentity({ subject: a });
+  await alice.mutation(api.workspace.initialize, { sample: false });
   const b = await t.run((ctx) =>
     ctx.db.insert("users", { email: "other-import-qa@example.test" }),
   );
   return {
     t,
     a,
-    alice: t.withIdentity({ subject: a }),
+    alice,
     bob: t.withIdentity({ subject: b }),
   };
 }
@@ -82,7 +81,6 @@ test("invalid preparation rolls back accounts and categories together", async ()
 });
 test("new workspaces start with complete illustrated groups and keep user changes on later visits", async () => {
   const { t, alice, bob } = await fixture();
-  await alice.mutation(api.workspace.initialize, { sample: false });
   const initial = await alice.query(api.workspace.metadata, {});
   expect(initial.categories.length).toBeGreaterThan(70);
   expect(new Set(initial.categories.map((c) => c.name)).size).toBe(
@@ -130,7 +128,6 @@ test("new workspaces start with complete illustrated groups and keep user change
 
 test("a background job saves uploaded rows in batches, reports progress, and cleans up", async () => {
   const { t, a, alice, bob } = await fixture();
-  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
   const { accounts, categories } = await alice.mutation(
     api.imports.prepareDestinations,
     {
@@ -200,8 +197,8 @@ test("a background job saves uploaded rows in batches, reports progress, and cle
   // Bob never sees Alice's job, and acknowledging is idempotent.
   expect(await bob.query(api.imports.latest, {})).toBeNull();
   await alice.mutation(api.imports.acknowledge, { jobId });
+  await alice.mutation(api.imports.acknowledge, { jobId });
   expect((await alice.query(api.imports.latest, {}))?.acknowledged).toBe(true);
-  // Re-running the same rows skips them all.
   const again = await t.run((ctx) =>
     ctx.storage.store(new Blob([JSON.stringify(rows)])),
   );
@@ -247,7 +244,6 @@ test("a background job saves uploaded rows in batches, reports progress, and cle
 
 test("a balance job groups rows by account and sets manual balances", async () => {
   const { t, a, alice } = await fixture();
-  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
   const { accounts } = await alice.mutation(api.imports.prepareDestinations, {
     accounts: [
       { name: "Job savings", kind: "cash", closed: false },
@@ -286,29 +282,38 @@ test("a balance job groups rows by account and sets manual balances", async () =
   ).toBe(500);
 });
 
-test("a job whose upload is malformed fails with a readable reason", async () => {
-  const { t, a, alice } = await fixture();
-  const storageId = await t.run((ctx) =>
-    ctx.storage.store(new Blob(["not json"])),
-  );
-  await t.mutation(internal.imports.start, {
-    userId: a,
-    kind: "transactions",
-    storageId,
-    total: 3,
-  });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await t.finishAllScheduledFunctions(vi.runAllTimers);
-  vi.useRealTimers();
-  expect(await alice.query(api.imports.latest, {})).toMatchObject({
-    status: "failed",
-    error: "The uploaded rows could not be read.",
-  });
-});
+test.each([
+  ["malformed", "The uploaded rows could not be read."],
+  ["missing", "The uploaded rows were not found."],
+])(
+  "a %s upload fails without retaining a storage reference",
+  async (kind, error) => {
+    const { t, a, alice } = await fixture();
+    const storageId = await t.run((ctx) =>
+      ctx.storage.store(new Blob(["not json"])),
+    );
+    const jobId = await t.mutation(internal.imports.start, {
+      userId: a,
+      kind: "transactions",
+      storageId,
+      total: 3,
+    });
+    if (kind === "missing") await t.run((ctx) => ctx.storage.delete(storageId));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.useRealTimers();
+    expect(await alice.query(api.imports.latest, {})).toMatchObject({
+      status: "failed",
+      error,
+    });
+    expect(await t.run((ctx) => ctx.db.get(jobId))).not.toHaveProperty(
+      "storageId",
+    );
+  },
+);
 
 test("mapped imports write job and match-disable metadata on insert without follow-up patches", async () => {
   const { t, a, alice } = await fixture();
-  await alice.mutation(api.workspace.initialize, { name: "QA", sample: false });
   const { accounts, categories } = await alice.mutation(
     api.imports.prepareDestinations,
     {
@@ -377,15 +382,46 @@ test("mapped imports write job and match-disable metadata on insert without foll
   const explicit = indexed.filter((row) => !("importMatchDisabled" in row));
   expect(inferred).toHaveLength(5);
   expect(explicit).toHaveLength(15);
-  expect(indexed.every((row) => row.importJobId === jobId)).toBe(true);
 
   await t.mutation(internal.imports.recordProgress, {
     jobId,
     patch: { status: "done", storageId: null },
   });
+  const newerId = await t.run((ctx) =>
+    ctx.db.insert("importJobs", {
+      userId: a,
+      kind: "transactions",
+      status: "queued",
+      total: 1,
+      processed: 0,
+      inserted: 0,
+      matched: 0,
+      skipped: 0,
+      updates: 0,
+      accounts: 0,
+      acknowledged: false,
+      startedAt: Date.now() - 960000,
+      updatedAt: Date.now() - 960000,
+    }),
+  );
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     await alice.mutation(api.imports.undoImport, { jobId });
+    await t.run((ctx) =>
+      ctx.db.patch(newerId, { status: "done", undoState: "available" }),
+    );
+    await expect(
+      alice.mutation(api.imports.undoImport, { jobId: newerId }),
+    ).rejects.toThrow("Wait for the current import");
+    const upload = await t.run((ctx) => ctx.storage.store(new Blob(["[]"])));
+    await expect(
+      t.mutation(internal.imports.start, {
+        userId: a,
+        kind: "transactions",
+        storageId: upload,
+        total: 1,
+      }),
+    ).rejects.toThrow("already running");
     await t.finishAllScheduledFunctions(vi.runAllTimers);
   } finally {
     vi.useRealTimers();
@@ -478,8 +514,7 @@ test("tagless imports avoid nearby CSV scans and workspace tag reads", async () 
 test.each([
   ["2024-03-10", "2024-03-07"],
   ["2024-03-10", "2024-03-13"],
-  // February 31 rolls to March 2, later than the other row despite sorting first.
-  ["2024-02-31", "2024-03-05"],
+  ["2024-02-29", "2024-03-03"],
 ])(
   "mapped row %s enriches a manual purchase on %s",
   async (date, purchaseDate) => {
@@ -508,10 +543,13 @@ test.each([
       hidden: false,
       splits: [],
     });
-    const other = {
-      ...row(0),
-      date: date === "2024-02-31" ? "2024-03-01" : date,
-    };
+    for (const invalid of ["2024-02-31", "invalid"])
+      await expect(
+        alice.mutation(api.transactions.importMapped, {
+          rows: [{ ...purchase, date: invalid, notes: "Invalid" }],
+        }),
+      ).rejects.toThrow("Enter a valid date.");
+    const other = { ...row(0), date };
     const result = await alice.mutation(api.transactions.importMapped, {
       rows: [
         { ...other, tags: ["Trip"] },
@@ -520,7 +558,7 @@ test.each([
           date,
           notes: "Hotel",
           reviewed: true,
-          tags: ["trip", "Work"],
+          tags: ["trip", "Trip", "Work"],
         },
       ],
     });

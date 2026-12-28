@@ -55,7 +55,6 @@ export function useNotesDraft(
       // Drawer controls and SPA routes await flush. Keep a final handoff for
       // an external auth change that unmounts the application.
       void draft.flush();
-      draft.clearTimer();
     };
   }, [draft]);
   return { ...snapshot, setValue: draft.setValue, flush: draft.flush };

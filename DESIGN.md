@@ -242,7 +242,7 @@ a refund may be a negative expense, and a transfer is not income. Use the shared
 formatting and reporting helpers before choosing a label or color. Always pair
 color with a value, label, icon, or state text.
 
-The twelve-series palette lives in [constants.ts](src/lib/constants.ts).
+The twelve-series palette lives in [chartDefaults.ts](convex/lib/chartDefaults.ts).
 Reuse that ordered palette and existing series assignments for breakdowns.
 Cash-flow bars intentionally use their existing income/expense pair in
 [charts.tsx](src/components/folio/charts.tsx); those are data colors, not button

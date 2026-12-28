@@ -6,6 +6,7 @@ import { internal } from "../_generated/api";
 import type { ExecutionAuth } from "../agentAccess";
 import { agentToolSchemas, getAgentTool } from "./agentTools";
 import { agentData } from "./agentExecution";
+import { lookups } from "../../src/lib/lookups";
 import { summarize } from "../../src/lib/reporting";
 import type { Metadata } from "../../src/lib/types";
 import { date } from "./access";
@@ -169,26 +170,25 @@ async function report(ctx: ActionCtx, auth: ExecutionAuth, value: unknown) {
   // Money in that sits in an expense category nets expense down instead of
   // counting as income. Refunds do this legitimately; paychecks do not, so the
   // warning names what it saw and lets the assistant ask.
-  const expenseGroups = new Set(
-    data.groups.filter((group) => group.kind === "expense").map((g) => g._id),
-  );
+  const byId = lookups(data);
+  let transactionCount = 0;
   const inflows = new Map<string, { count: number; cents: number }>();
   let inflowCount = 0,
     inflowCents = 0;
-  for (const transaction of selected)
+  for (const transaction of selected) {
+    if (transaction.removedFromBank) continue;
+    let counted = false;
     for (const entry of entries(transaction)) {
-      const category = data.categories.find((c) => c._id === entry.categoryId);
-      if (
-        entry.amountCents >= 0 ||
-        !category ||
-        !expenseGroups.has(category.groupId)
-      )
-        continue;
+      if (input.categoryId && entry.categoryId !== input.categoryId) continue;
+      const category = byId.categories.get(entry.categoryId);
+      const group = category && byId.groups.get(category.groupId);
+      if (!category || !group || group.kind === "transfer") continue;
+      counted = true;
+      if (entry.amountCents >= 0 || group.kind !== "expense") continue;
       inflowCount++;
       inflowCents += -entry.amountCents;
       const merchant =
-        data.merchants.find((m) => m._id === entry.merchantId)?.name ??
-        "Unknown merchant";
+        byId.merchants.get(entry.merchantId)?.name ?? "Unknown merchant";
       const key = `${merchant} → ${category.name}`;
       const previous = inflows.get(key) ?? { count: 0, cents: 0 };
       inflows.set(key, {
@@ -196,6 +196,8 @@ async function report(ctx: ActionCtx, auth: ExecutionAuth, value: unknown) {
         cents: previous.cents + -entry.amountCents,
       });
     }
+    if (counted) transactionCount++;
+  }
   const warnings: string[] = [];
   if (inflowCount)
     warnings.push(
@@ -209,15 +211,6 @@ async function report(ctx: ActionCtx, auth: ExecutionAuth, value: unknown) {
           "; ",
         )}). Refunds belong there; paychecks and transfers do not. If these are income, recategorize them into an income-group category so summary.income and summary.expense are accurate.`,
     );
-  // Count the rows that contribute to this report: with a category filter that
-  // means rows with at least one allocation in the category.
-  const counted = input.categoryId
-    ? selected.filter((transaction) =>
-        entries(transaction).some(
-          (entry) => entry.categoryId === input.categoryId,
-        ),
-      )
-    : selected;
   return {
     warnings,
     complete: true,
@@ -225,7 +218,7 @@ async function report(ctx: ActionCtx, auth: ExecutionAuth, value: unknown) {
     to: input.to,
     currency: "USD",
     amounts: "integer cents",
-    transactionCount: counted.length,
+    transactionCount,
     nonUsdTransactionsExcluded:
       transactions.length -
       transactions.filter((transaction) => usd.has(transaction.accountId))

@@ -65,7 +65,6 @@ export function importedAccountMatch(
   incomingAccounts: IncomingAccount[],
   incomingInstitution?: string,
 ) {
-  const inst = incomingInstitution ?? incoming.institution;
   const matches = (account: Doc<"accounts">, bank: IncomingAccount) =>
     !!account.importName &&
     account.manual &&
@@ -76,7 +75,11 @@ export function importedAccountMatch(
     account.currency === bank.currency &&
     /^\d{4}$/.test(account.mask) &&
     account.mask === bank.mask &&
-    institutionsCompatible(account.institution, inst ?? bank.institution) &&
+    institutionsCompatible(
+      account.institution,
+      incomingInstitution ?? bank.institution,
+    ) &&
+    label(account.importName) !== "" &&
     label(account.importName) === label(bank.name);
   return uniquePair(accounts, incoming, incomingAccounts, matches);
 }
@@ -285,6 +288,7 @@ export function suggestExistingAccount(params: {
     incomingAccounts,
     (a, b) =>
       a.kind === b.kind &&
+      a.currency === b.currency &&
       /^\d{4}$/.test(a.mask) &&
       a.mask === b.mask &&
       !!b.institution &&
@@ -298,6 +302,7 @@ export function suggestExistingAccount(params: {
     incomingAccounts,
     (a, b) =>
       a.kind === b.kind &&
+      a.currency === b.currency &&
       !!b.institution &&
       sameInstitution(a.institution, b.institution) &&
       label(a.name) !== "" &&

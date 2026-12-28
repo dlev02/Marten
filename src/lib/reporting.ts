@@ -2,7 +2,7 @@ import type { Doc } from "../../convex/_generated/dataModel";
 import type { Metadata } from "./types";
 import { lookups } from "./lookups";
 import { entries } from "../../convex/lib/finance";
-import { chartColors } from "./constants";
+import { chartColors } from "../../convex/lib/chartDefaults";
 export function summarize(
   transactions: Doc<"transactions">[],
   data: Metadata,

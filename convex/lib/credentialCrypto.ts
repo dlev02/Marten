@@ -1,12 +1,12 @@
 import { ConvexError } from "convex/values";
 
 /**
- * Provider secrets that users enter in the app (for example a Sophtron access
- * key) are stored in Convex. When the deployment operator sets
- * `CREDENTIALS_KEY` (32 random bytes, base64), those secrets are additionally
- * sealed with AES-256-GCM so the raw value never appears in the database,
- * dashboard, or backups. New writes require a valid key; legacy plaintext can
- * still be read while the bounded security migration seals existing records.
+ * Provider secrets stored in Convex (such as Plaid access tokens, SimpleFIN
+ * bridge URLs, or Lunch Flow API keys) are sealed with AES-256-GCM using
+ * `CREDENTIALS_KEY` (32 random bytes, base64) so raw credentials never appear
+ * in the database, dashboard, or backups. New writes require a valid key;
+ * legacy plaintext can still be read while the bounded security migration seals
+ * existing records.
  */
 const PREFIX = "enc1.";
 const encoder = new TextEncoder();

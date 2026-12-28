@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { normalize } from "./finance";
 
 type Read = Pick<QueryCtx, "db">;
 type Exclusion = NonNullable<Doc<"plaidItems">["excludedAccounts"]>[number];
@@ -271,4 +272,124 @@ export async function releaseInvestments(
       Math.min(holdings.length, CLEANUP_BATCH) +
       Math.min(events.length, CLEANUP_BATCH),
   };
+}
+
+export type CategoryCache = {
+  categories?: Omit<Doc<"categories">, "_creationTime">[];
+  groups?: Omit<Doc<"groups">, "_creationTime">[];
+};
+
+const MAX_CATEGORIES = 500;
+const MAX_GROUPS = 200;
+
+export function splitDriftMessage(previousCents: number, nextCents: number) {
+  return `The bank changed the amount from ${(previousCents / 100).toFixed(2)} to ${(nextCents / 100).toFixed(2)} USD. Your original split allocations are saved for review. Reports use the posted total until the split is reconciled.`;
+}
+
+/**
+ * Resolves an enabled category matching name and group kind, or creates the
+ * fallback category (and its group if absent) within workspace bounds.
+ */
+export async function resolveDefaultCategory(
+  ctx: MutationCtx,
+  cache: CategoryCache,
+  userId: Id<"users">,
+  options: {
+    kind: Doc<"groups">["kind"];
+    name: string;
+    hints?: string[];
+  },
+): Promise<Id<"categories">> {
+  const categories = (cache.categories ??= await ctx.db
+    .query("categories")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .take(MAX_CATEGORIES + 1));
+  if (categories.length > MAX_CATEGORIES)
+    throw new ConvexError(
+      "This workspace has too many categories to safely apply bank import rules.",
+    );
+  const groups = (cache.groups ??= await ctx.db
+    .query("groups")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .take(MAX_GROUPS + 1));
+  if (groups.length > MAX_GROUPS)
+    throw new ConvexError("This workspace has too many category groups.");
+  const groupIdsForKind = new Set<string>(
+    groups.filter((g) => g.kind === options.kind).map((g) => g._id),
+  );
+  const findEnabled = (candidateName: string) => {
+    const normalized = normalize(candidateName);
+    return categories.find(
+      (c) =>
+        c.enabled &&
+        normalize(c.name) === normalized &&
+        groupIdsForKind.has(c.groupId),
+    );
+  };
+  for (const hint of options.hints ?? []) {
+    const matched = findEnabled(hint);
+    if (matched) return matched._id;
+  }
+  const existing = findEnabled(options.name);
+  if (existing) return existing._id;
+  if (categories.length >= MAX_CATEGORIES)
+    throw new ConvexError(
+      "This workspace has too many categories to safely apply bank import rules.",
+    );
+  let groupId = groups.find((g) => g.kind === options.kind)?._id;
+  if (!groupId) {
+    if (groups.length >= MAX_GROUPS)
+      throw new ConvexError("This workspace has too many category groups.");
+    const group = {
+      userId,
+      name:
+        options.kind === "expense"
+          ? "Expenses"
+          : options.kind === "income"
+            ? "Income"
+            : "Transfers",
+      kind: options.kind,
+      order: groups.length,
+    };
+    groupId = await ctx.db.insert("groups", group);
+    groups.push({ ...group, _id: groupId });
+  }
+  const category = {
+    userId,
+    groupId,
+    name: options.name,
+    emoji: options.kind === "transfer" ? "↔" : "•",
+    order: categories.length,
+    enabled: true,
+  };
+  const categoryId = await ctx.db.insert("categories", category);
+  categories.push({ ...category, _id: categoryId });
+  return categoryId;
+}
+
+/** Clears a removed bridge connection's ID from its saved holdings and securities. */
+export async function releaseConnectionInvestments(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  connectionId: Id<"simplefinConnections">,
+  accountIds: Id<"accounts">[],
+) {
+  for (const accountId of accountIds) {
+    const holdings = await ctx.db
+      .query("investmentHoldings")
+      .withIndex("by_userId_and_accountId", (q) =>
+        q.eq("userId", userId).eq("accountId", accountId),
+      )
+      .filter((q) => q.eq(q.field("simplefinConnectionId"), connectionId))
+      .take(1001);
+    for (const holding of holdings)
+      await ctx.db.patch(holding._id, { simplefinConnectionId: undefined });
+  }
+  const securities = await ctx.db
+    .query("investmentSecurities")
+    .withIndex("by_userId", (q) => q.eq("userId", userId))
+    .filter((q) => q.eq(q.field("simplefinConnectionId"), connectionId))
+    .take(2001);
+  for (const security of securities)
+    await ctx.db.patch(security._id, { simplefinConnectionId: undefined });
 }

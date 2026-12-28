@@ -22,11 +22,7 @@ afterEach(() => {
 type SeedCtx = MutationCtx & Pick<ActionCtx, "storage">;
 
 /** A user with sign-in records and a few rows in every user-owned table family. */
-async function seedUser(
-  ctx: SeedCtx,
-  label: string,
-  { plaid = true, rows = 3 }: { plaid?: boolean; rows?: number } = {},
-) {
+async function seedUser(ctx: SeedCtx, label: string, { rows = 3 } = {}) {
   const email = `${label}@example.test`;
   const userId = await ctx.db.insert("users", { email, name: label });
   const sessionId = await ctx.db.insert("authSessions", {
@@ -81,19 +77,17 @@ async function seedUser(
     allowPending: false,
     widgets: [],
   });
-  const itemId = plaid
-    ? await ctx.db.insert("plaidItems", {
-        userId,
-        plaidItemId: `${label}-item`,
-        accessToken: `${label}-fictional-token`,
-        institutionId: "ins_fictional",
-        institution: "Fictional Bank",
-        products: ["transactions"],
-        environment: "sandbox",
-        status: "connected",
-        syncVersion: 0,
-      })
-    : undefined;
+  const itemId = await ctx.db.insert("plaidItems", {
+    userId,
+    plaidItemId: `${label}-item`,
+    accessToken: `${label}-fictional-token`,
+    institutionId: "ins_fictional",
+    institution: "Fictional Bank",
+    products: ["transactions"],
+    environment: "sandbox",
+    status: "connected",
+    syncVersion: 0,
+  });
   const simplefinConnectionId = await ctx.db.insert("simplefinConnections", {
     userId,
     accessUrl: "https://fictional:secret@bridge.example.org/simplefin",
@@ -365,62 +359,60 @@ async function seedUser(
     success: true,
     createdAt: now,
   });
-  if (itemId) {
-    const securityId = await ctx.db.insert("investmentSecurities", {
-      userId,
-      itemId,
-      providerSecurityId: `${label}-security`,
-      name: "Fictional Index Fund",
-      ticker: "FICT",
-      type: "etf",
-      currency: "USD",
-      isCashEquivalent: false,
-      closePrice: 100,
-      closePriceDate: "2026-09-01",
-      cusip: null,
-      isin: null,
-    });
-    await ctx.db.insert("investmentHoldings", {
-      userId,
-      itemId,
-      accountId,
-      securityId,
-      quantity: 10,
-      basisCents: 90000,
-      valueCents: 100000,
-      price: 100,
-      priceDate: "2026-09-01",
-      currency: "USD",
-      syncedAt: now,
-    });
-    await ctx.db.insert("investmentTransactions", {
-      userId,
-      itemId,
-      accountId,
-      securityId,
-      providerTransactionId: `${label}-buy`,
-      date: "2026-08-01",
-      name: "Buy FICT",
-      type: "buy",
-      subtype: "buy",
-      quantity: 10,
-      amountCents: 90000,
-      price: 90,
-      feesCents: 0,
-      currency: "USD",
-      cancelTransactionId: null,
-      canceled: false,
-      removed: false,
-    });
-    await ctx.db.insert("investmentSyncStates", {
-      userId,
-      itemId,
-      syncedAt: now,
-      historyFrom: null,
-      historyTo: null,
-      error: null,
-    });
-  }
+  const securityId = await ctx.db.insert("investmentSecurities", {
+    userId,
+    itemId,
+    providerSecurityId: `${label}-security`,
+    name: "Fictional Index Fund",
+    ticker: "FICT",
+    type: "etf",
+    currency: "USD",
+    isCashEquivalent: false,
+    closePrice: 100,
+    closePriceDate: "2026-09-01",
+    cusip: null,
+    isin: null,
+  });
+  await ctx.db.insert("investmentHoldings", {
+    userId,
+    itemId,
+    accountId,
+    securityId,
+    quantity: 10,
+    basisCents: 90000,
+    valueCents: 100000,
+    price: 100,
+    priceDate: "2026-09-01",
+    currency: "USD",
+    syncedAt: now,
+  });
+  await ctx.db.insert("investmentTransactions", {
+    userId,
+    itemId,
+    accountId,
+    securityId,
+    providerTransactionId: `${label}-buy`,
+    date: "2026-08-01",
+    name: "Buy FICT",
+    type: "buy",
+    subtype: "buy",
+    quantity: 10,
+    amountCents: 90000,
+    price: 90,
+    feesCents: 0,
+    currency: "USD",
+    cancelTransactionId: null,
+    canceled: false,
+    removed: false,
+  });
+  await ctx.db.insert("investmentSyncStates", {
+    userId,
+    itemId,
+    syncedAt: now,
+    historyFrom: null,
+    historyTo: null,
+    error: null,
+  });
   return {
     userId,
     email,

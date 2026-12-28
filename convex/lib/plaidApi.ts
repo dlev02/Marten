@@ -35,12 +35,6 @@ export function configuration() {
  * Signup email is self-asserted; a restricted deployment must also require
  * Convex Auth's mailbox-verification timestamp, never a client-supplied flag.
  */
-export function plaidAllowedFor(
-  email: string | undefined,
-  emailVerificationTime: number | undefined,
-): boolean {
-  return plaidAccessFor(email, emailVerificationTime) === "allowed";
-}
 export function plaidAccessFor(
   email: string | undefined,
   emailVerificationTime: number | undefined,
@@ -169,12 +163,20 @@ export async function plaidRequest<T>(
         secret: env.PLAID_SECRET,
         ...requestBody,
       }),
+      redirect: "error",
       signal: AbortSignal.timeout(30000),
     });
   } catch {
     throw new PlaidFailure("NETWORK_ERROR");
   }
-  const data: unknown = await response.json();
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch (error) {
+    throw new PlaidFailure(
+      error instanceof SyntaxError ? "UNKNOWN" : "NETWORK_ERROR",
+    );
+  }
   if (!response.ok) {
     const code =
       data &&
@@ -286,10 +288,14 @@ export function bankCents(value: number): number {
     throw new PlaidFailure("INVALID_AMOUNT");
   return result;
 }
-export function safeLogo(value?: string | null): string | undefined {
+export function safeLogo(
+  value?: string | null,
+  { rejectCredentials = false } = {},
+): string | undefined {
   if (!value) return undefined;
   try {
     const url = new URL(value);
+    if (rejectCredentials && (url.username || url.password)) return undefined;
     return url.protocol === "https:" ? url.href : undefined;
   } catch {
     return undefined;
@@ -326,6 +332,7 @@ export function normalizeAccount(a: PlaidAccount): BankAccount {
 export function normalizeTransaction(t: PlaidTransaction): BankTransaction {
   if (t.iso_currency_code !== "USD")
     throw new PlaidFailure("UNSUPPORTED_CURRENCY");
+  const logoUrl = safeLogo(t.logo_url);
   return {
     transactionId: t.transaction_id,
     ...(t.pending_transaction_id
@@ -336,7 +343,7 @@ export function normalizeTransaction(t: PlaidTransaction): BankTransaction {
     amountCents: bankCents(t.amount),
     name: t.name.slice(0, 500),
     merchant: resolveProviderMerchant(t.merchant_name, t.name),
-    ...(safeLogo(t.logo_url) ? { logoUrl: safeLogo(t.logo_url) } : {}),
+    ...(logoUrl ? { logoUrl } : {}),
     pending: t.pending,
     category:
       t.personal_finance_category?.detailed ??

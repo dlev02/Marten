@@ -1,5 +1,5 @@
 import type { UserRead, UserMutationCtx } from "./lib/access";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { Infer } from "convex/values";
 import type { PaginationOptions } from "convex/server";
 import { v, ConvexError } from "convex/values";
@@ -169,6 +169,7 @@ export const clearPayments = internalMutation({
 export async function setRecurringPaidForUser(
   ctx: UserMutationCtx,
   args: { recurringId: Id<"recurring">; date: string; paid: boolean },
+  mismatch?: (recurring: Doc<"recurring">) => ConvexError<string>,
 ) {
   const recurring = await owned(ctx, args.recurringId);
   date(args.date);
@@ -180,7 +181,9 @@ export async function setRecurringPaidForUser(
       args.date,
     ).includes(args.date)
   )
-    throw new ConvexError("Choose a scheduled occurrence.");
+    throw (
+      mismatch?.(recurring) ?? new ConvexError("Choose a scheduled occurrence.")
+    );
   const payment = await ctx.db
     .query("recurringPayments")
     .withIndex("by_recurringId_and_date", (q) =>
@@ -190,12 +193,15 @@ export async function setRecurringPaidForUser(
   if (payment) await ctx.db.patch(payment._id, { paid: args.paid });
   else
     await ctx.db.insert("recurringPayments", { ...args, userId: ctx.userId });
-  return null;
+  return payment;
 }
 export const setPaid = userMutation({
   args: { recurringId: v.id("recurring"), date: v.string(), paid: v.boolean() },
   returns: v.null(),
-  handler: setRecurringPaidForUser,
+  handler: async (ctx, args) => {
+    await setRecurringPaidForUser(ctx, args);
+    return null;
+  },
 });
 export async function recurringPaymentsForUser(
   ctx: UserRead,

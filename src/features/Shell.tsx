@@ -1,3 +1,4 @@
+import { AgentNavigationBoundary } from "./agents/WebMCPProvider";
 import { lazy, Suspense, useEffect, useState, type ReactElement } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useAuthActions } from "@convex-dev/auth/react";
@@ -214,44 +215,52 @@ export function Shell() {
                 className="route-content"
                 key={location.pathname.split("/")[1] || "dashboard"}
               >
-                <Routes>
-                  <Route
-                    path="/dashboard"
-                    element={
-                      <Dashboard onAddAccount={() => setAccount(true)} />
-                    }
-                  />
-                  <Route
-                    path="/accounts"
-                    element={<Accounts onAddAccount={() => setAccount(true)} />}
-                  />
-                  <Route path="/transactions" element={<Transactions />} />
-                  <Route path="/cash-flow" element={<CashFlow />} />
-                  <Route path="/reports" element={<Reports />} />
-                  <Route path="/recurring" element={<Recurring />} />
-                  <Route
-                    path="/investments"
-                    element={
-                      <Investments onAddAccount={() => setAccount(true)} />
-                    }
-                  />
-                  <Route
-                    path="/forecast"
-                    element={<Forecast onAddAccount={() => setAccount(true)} />}
-                  />
-                  <Route path="/credit-scores" element={<CreditScores />} />
-                  <Route
-                    path="/settings/*"
-                    element={<Settings onAddAccount={() => setAccount(true)} />}
-                  />
-                  <Route path="/support" element={<Support />} />
-                  <Route
-                    path="*"
-                    element={
-                      <Dashboard onAddAccount={() => setAccount(true)} />
-                    }
-                  />
-                </Routes>
+                <AgentNavigationBoundary>
+                  <Routes>
+                    <Route
+                      path="/dashboard"
+                      element={
+                        <Dashboard onAddAccount={() => setAccount(true)} />
+                      }
+                    />
+                    <Route
+                      path="/accounts"
+                      element={
+                        <Accounts onAddAccount={() => setAccount(true)} />
+                      }
+                    />
+                    <Route path="/transactions" element={<Transactions />} />
+                    <Route path="/cash-flow" element={<CashFlow />} />
+                    <Route path="/reports" element={<Reports />} />
+                    <Route path="/recurring" element={<Recurring />} />
+                    <Route
+                      path="/investments"
+                      element={
+                        <Investments onAddAccount={() => setAccount(true)} />
+                      }
+                    />
+                    <Route
+                      path="/forecast"
+                      element={
+                        <Forecast onAddAccount={() => setAccount(true)} />
+                      }
+                    />
+                    <Route path="/credit-scores" element={<CreditScores />} />
+                    <Route
+                      path="/settings/*"
+                      element={
+                        <Settings onAddAccount={() => setAccount(true)} />
+                      }
+                    />
+                    <Route path="/support" element={<Support />} />
+                    <Route
+                      path="*"
+                      element={
+                        <Dashboard onAddAccount={() => setAccount(true)} />
+                      }
+                    />
+                  </Routes>
+                </AgentNavigationBoundary>
               </div>
             </RouteErrorBoundary>
           </Suspense>
@@ -317,10 +326,17 @@ export function Shell() {
   );
 }
 
-/**
- * Mobile bottom sheet opened by the More tab: remaining visible pages, utility
- * links, privacy/theme controls, and the same account links as the profile menu.
- */
+function useLeaveSession() {
+  const { signOut } = useAuthActions();
+  const task = useTask();
+  return () =>
+    void task.run(() =>
+      isDemoSession()
+        ? exitDemo(signOut)
+        : signOut().then(() => window.location.assign("/")),
+    );
+}
+
 function MobileMoreSheet({
   open,
   overflowNav,
@@ -339,8 +355,7 @@ function MobileMoreSheet({
   const { pathname } = useLocation();
   const hideAmounts = useAmountsHidden();
   const data = useData(),
-    { signOut } = useAuthActions(),
-    task = useTask(),
+    leave = useLeaveSession(),
     { resolvedTheme, setTheme } = useTheme();
   return (
     <Modal
@@ -466,13 +481,7 @@ function MobileMoreSheet({
           <button
             type="button"
             className="nav-sheet-row nav-sheet-danger"
-            onClick={() =>
-              void task.run(() =>
-                isDemoSession()
-                  ? exitDemo(signOut)
-                  : signOut().then(() => window.location.assign("/")),
-              )
-            }
+            onClick={leave}
           >
             <LogOut size={20} strokeWidth={1.7} />
             <span>{isDemoSession() ? "Exit demo" : "Sign out"}</span>
@@ -568,8 +577,7 @@ function SidebarContent({
   const hideAmounts = useAmountsHidden();
   const showLabels = collapsed && labels;
   const data = useData(),
-    { signOut } = useAuthActions(),
-    task = useTask(),
+    leave = useLeaveSession(),
     { resolvedTheme, setTheme } = useTheme();
   return (
     <>
@@ -583,7 +591,6 @@ function SidebarContent({
         {navItems.map((item) => (
           <SidebarHint key={item.path} label={item.label} enabled={showLabels}>
             <NavLink
-              end={item.path === "/"}
               to={item.path}
               onClick={onClose}
               aria-label={item.label}
@@ -727,13 +734,7 @@ function SidebarContent({
               <button
                 type="button"
                 className="profile-menu-danger"
-                onClick={() =>
-                  void task.run(() =>
-                    isDemoSession()
-                      ? exitDemo(signOut)
-                      : signOut().then(() => window.location.assign("/")),
-                  )
-                }
+                onClick={leave}
               >
                 <LogOut size={16} />
                 {isDemoSession() ? "Exit demo" : "Sign out"}

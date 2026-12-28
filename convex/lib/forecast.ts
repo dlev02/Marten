@@ -1,13 +1,5 @@
-/** Deterministic, monthly planning. Money is integer cents; rates are percent/year. */
-export type TravelPlan = {
-  id: string;
-  name: string;
-  tripsPerYear: number;
-  costPerTripCents: number;
-  startAge: number;
-  endAge: number;
-  month: number;
-};
+import type { Infer } from "convex/values";
+import type { forecastInputs } from "./forecastValidators";
 
 /**
  * Version 1 plans invest every unspent dollar automatically. Version 2 keeps
@@ -15,31 +7,8 @@ export type TravelPlan = {
  * investments, so a contribution slider has a visible effect, and adds
  * payroll retirement contributions that never appeared in observed income.
  */
-export type ForecastInputs = {
-  schemaVersion: 1 | 2;
-  asOfDate: string;
-  currentAge: number;
-  retirementAge: number;
-  endAge: number;
-  cashCents: number;
-  investmentCents: number;
-  retirementCents: number;
-  retirementAccessAge: number;
-  monthlyIncomeCents: number;
-  monthlySpendingCents: number;
-  retirementMonthlyIncomeCents: number;
-  retirementMonthlySpendingCents: number;
-  extraMonthlySavingsCents: number;
-  annualReturnPct: number;
-  inflationPct: number;
-  incomeGrowthPct: number;
-  legacyTargetCents: number;
-  travelPlans: TravelPlan[];
-  /** Version 2: moved from cash into accessible investments each working month. */
-  monthlyContributionCents?: number;
-  /** Version 2: paid into retirement funds each working month, on top of income. */
-  retirementContributionCents?: number;
-};
+export type ForecastInputs = Infer<typeof forecastInputs>;
+export type TravelPlan = ForecastInputs["travelPlans"][number];
 
 export type ForecastMonth = {
   month: number;
@@ -218,9 +187,13 @@ export function runForecast(input: ForecastInputs) {
   let cumulativeShortfall = 0;
   const months: ForecastMonth[] = [];
   const start = new Date(input.asOfDate + "T12:00:00Z");
-  const count = Math.round((input.endAge - input.currentAge) * 12);
+  const currentAgeMonths = Math.round(input.currentAge * 12);
+  const retirementAgeMonths = Math.round(input.retirementAge * 12);
+  const accessAgeMonths = Math.round(input.retirementAccessAge * 12);
+  const count = Math.round(input.endAge * 12) - currentAgeMonths;
   for (let month = 0; month <= count; month++) {
-    const age = input.currentAge + month / 12;
+    const ageMonths = currentAgeMonths + month;
+    const age = ageMonths / 12;
     const inflation = Math.pow(1 + input.inflationPct / 100, month / 12);
     const lastDay = new Date(
       Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + month + 1, 0),
@@ -234,7 +207,7 @@ export function runForecast(input: ForecastInputs) {
     )
       .toISOString()
       .slice(0, 10);
-    const retired = age >= input.retirementAge;
+    const retired = ageMonths >= retirementAgeMonths;
     let income = 0,
       spending = 0,
       travel = 0,
@@ -244,8 +217,8 @@ export function runForecast(input: ForecastInputs) {
       shortfall = 0;
     if (month > 0) {
       // Month's cash flow uses its opening age; the row records its closing age.
-      const openingAge = input.currentAge + (month - 1) / 12;
-      const isRetired = openingAge >= input.retirementAge;
+      const openingMonths = ageMonths - 1;
+      const isRetired = openingMonths >= retirementAgeMonths;
       const factor = Math.pow(1 + input.inflationPct / 100, (month - 1) / 12);
       const taxableGrowth = money(investments * monthlyReturn),
         retirementGrowth = money(retirement * monthlyReturn);
@@ -268,8 +241,8 @@ export function runForecast(input: ForecastInputs) {
       travel = input.travelPlans.reduce(
         (sum, plan) =>
           sum +
-          (openingAge >= plan.startAge &&
-          openingAge < plan.endAge &&
+          (openingMonths / 12 >= plan.startAge &&
+          openingMonths / 12 < plan.endAge &&
           calendarMonth === plan.month
             ? money(plan.tripsPerYear * plan.costPerTripCents * factor)
             : 0),
@@ -289,7 +262,7 @@ export function runForecast(input: ForecastInputs) {
         const fromInvestments = Math.min(investments, needed);
         investments -= fromInvestments;
         needed -= fromInvestments;
-        if (openingAge >= input.retirementAccessAge) {
+        if (openingMonths >= accessAgeMonths) {
           const fromRetirement = Math.min(retirement, needed);
           retirement -= fromRetirement;
           needed -= fromRetirement;
@@ -327,9 +300,7 @@ export function runForecast(input: ForecastInputs) {
       assetsCents: assets,
       realAssetsCents: money(assets / inflation),
       accessibleCents:
-        cash +
-        investments +
-        (age >= input.retirementAccessAge ? retirement : 0),
+        cash + investments + (ageMonths >= accessAgeMonths ? retirement : 0),
       incomeCents: income,
       spendingCents: spending,
       travelCents: travel,
@@ -341,7 +312,7 @@ export function runForecast(input: ForecastInputs) {
     });
   }
   const final = months[months.length - 1];
-  const retirementRow = months.find((row) => row.age >= input.retirementAge)!;
+  const retirementRow = months[retirementAgeMonths - currentAgeMonths];
   const firstShortfall = months.find((row) => row.shortfallCents > 0);
   const years: ForecastYear[] = [];
   for (let end = 0; end <= count; end = Math.min(count, end + 12)) {
@@ -396,7 +367,7 @@ export function runForecast(input: ForecastInputs) {
     retirementRealAssetsCents: retirementRow.realAssetsCents,
     endAssetsCents: final.assetsCents,
     endRealAssetsCents: final.realAssetsCents,
-    depletionAge: firstShortfall ? firstShortfall.age - 1 / 12 : null,
+    depletionAge: firstShortfall ? months[firstShortfall.month - 1].age : null,
     depletionDate: firstShortfall
       ? months[firstShortfall.month - 1].date
       : null,

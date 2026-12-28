@@ -62,6 +62,13 @@ export function environmentSummary() {
   ].join("\n");
 }
 
+type FeedbackRequest = {
+  kind: FeedbackKind;
+  title: string;
+  details: string;
+  includeEnvironment: boolean;
+};
+
 /**
  * Prefills a GitHub issue form. Field names match the ids declared in
  * .github/ISSUE_TEMPLATE/*.yml; GitHub reads them from the query string.
@@ -71,12 +78,7 @@ export function buildIssueUrl({
   title,
   details,
   includeEnvironment,
-}: {
-  kind: FeedbackKind;
-  title: string;
-  details: string;
-  includeEnvironment: boolean;
-}) {
+}: FeedbackRequest) {
   const params = new URLSearchParams();
   if (title.trim()) params.set("title", title.trim());
   const body = details.trim();
@@ -104,12 +106,7 @@ export function issueMarkdown({
   title,
   details,
   includeEnvironment,
-}: {
-  kind: FeedbackKind;
-  title: string;
-  details: string;
-  includeEnvironment: boolean;
-}) {
+}: FeedbackRequest) {
   const heading = { bug: "Bug", idea: "Idea", question: "Question" }[kind];
   return [
     `### ${heading}: ${title.trim() || "(untitled)"}`,

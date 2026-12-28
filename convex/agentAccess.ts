@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 import {
   internalMutation,
   internalQuery,
@@ -50,9 +50,7 @@ export const executionAuth = v.union(
   v.object({ kind: v.literal("browser"), userId: v.id("users") }),
   v.object({ kind: v.literal("mcp"), tokenHash: v.string() }),
 );
-export type ExecutionAuth =
-  | { kind: "browser"; userId: Id<"users"> }
-  | { kind: "mcp"; tokenHash: string };
+export type ExecutionAuth = Infer<typeof executionAuth>;
 
 async function eligibleOwner(ctx: QueryCtx, userId: Id<"users">) {
   const [user, profile] = await Promise.all([
@@ -261,6 +259,9 @@ async function revokeGrant(
   now: number,
 ) {
   await ctx.db.patch(grantId, { revokedAt: now });
+  return deleteTokenPage(ctx, grantId);
+}
+async function deleteTokenPage(ctx: MutationCtx, grantId: Id<"agentGrants">) {
   const tokens = await ctx.db
     .query("agentTokens")
     .withIndex("by_grantId", (q) => q.eq("grantId", grantId))
@@ -278,15 +279,7 @@ export const purgeGrantTokens = internalMutation({
   handler: async (ctx, { grantId }) => {
     const grant = await ctx.db.get(grantId);
     if (grant && grant.revokedAt === undefined) return null;
-    const tokens = await ctx.db
-      .query("agentTokens")
-      .withIndex("by_grantId", (q) => q.eq("grantId", grantId))
-      .take(REVOKE_TOKEN_BATCH);
-    for (const token of tokens) await ctx.db.delete(token._id);
-    if (tokens.length === REVOKE_TOKEN_BATCH)
-      await ctx.scheduler.runAfter(0, internal.agentAccess.purgeGrantTokens, {
-        grantId,
-      });
+    await deleteTokenPage(ctx, grantId);
     return null;
   },
 });
@@ -788,6 +781,13 @@ async function touchGrant(ctx: MutationCtx, grantId?: Id<"agentGrants">) {
   });
 }
 
+const accessKeyLifetime = v.union(
+  v.literal("30d"),
+  v.literal("90d"),
+  v.literal("1y"),
+  v.literal("never"),
+);
+
 /**
  * Personal access keys are for assistants that call Marten with a stored
  * bearer key instead of OAuth (for example Meta Muse custom connectors). A key
@@ -799,12 +799,7 @@ export const createAccessKey = userAction({
   args: {
     name: v.string(),
     allowEdits: v.boolean(),
-    lifetime: v.union(
-      v.literal("30d"),
-      v.literal("90d"),
-      v.literal("1y"),
-      v.literal("never"),
-    ),
+    lifetime: accessKeyLifetime,
   },
   handler: async (
     ctx,
@@ -832,12 +827,7 @@ export const insertAccessKey = internalMutation({
     userId: v.id("users"),
     name: v.string(),
     allowEdits: v.boolean(),
-    lifetime: v.union(
-      v.literal("30d"),
-      v.literal("90d"),
-      v.literal("1y"),
-      v.literal("never"),
-    ),
+    lifetime: accessKeyLifetime,
     tokenHash: v.string(),
   },
   handler: async (ctx, args) => {

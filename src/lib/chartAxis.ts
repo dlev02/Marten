@@ -72,7 +72,7 @@ const units: [number, string][] = [
 function compactParts(cents: number) {
   const dollars = Math.abs(cents) / 100;
   const [divisor, suffix] = units.find(([size]) => dollars >= size) ?? [1, ""];
-  return { amount: dollars / divisor, suffix };
+  return { amount: dollars / divisor, suffix, divisor };
 }
 
 /**
@@ -80,13 +80,17 @@ function compactParts(cents: number) {
  * such as "$1.5K" beside "$2K". Exact labels are always distinct.
  */
 export function axisMoneyFormatter(ticks: number[]) {
-  const decimals =
-    [0, 1, 2, 3].find((places) =>
-      ticks.every((tick) => {
-        const scaled = compactParts(tick).amount * 10 ** places;
-        return Math.abs(scaled - Math.round(scaled)) < 1e-6;
-      }),
-    ) ?? 3;
+  let decimals = 0;
+  for (const tick of ticks) {
+    const { divisor } = compactParts(tick);
+    let step = divisor * 100;
+    let places = 0;
+    while (step > 1 && tick % step !== 0) {
+      step /= 10;
+      places++;
+    }
+    decimals = Math.max(decimals, places);
+  }
   const number = new Intl.NumberFormat("en-US", {
     maximumFractionDigits: decimals,
   });

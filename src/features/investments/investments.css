@@ -245,8 +245,7 @@
   font-size: 12px;
   line-height: 1.6;
 }
-.investment-value-panel .investment-chart-empty,
-.investment-value-panel .investment-chart {
+.investment-value-panel .investment-chart-empty {
   margin-bottom: 8px;
 }
 .investment-allocation-panel .panel-header {
@@ -567,10 +566,6 @@
     grid-column: 1 / -1;
     width: 100%;
   }
-  /* Wide enough that its menu never outgrows the trigger. */
-  .investment-date-controls > .folio-select {
-    min-width: 178px;
-  }
   .investment-date-controls .date-picker-field {
     width: 100%;
     min-width: 0;
@@ -581,9 +576,6 @@
   }
   .investment-summary > div:first-child {
     grid-column: 1 / -1;
-  }
-  .investment-summary strong {
-    font-size: 25px;
   }
   .investment-summary > div:first-child strong {
     font-size: 37px;

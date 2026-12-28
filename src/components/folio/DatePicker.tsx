@@ -20,9 +20,7 @@ export function DatePicker({
   required = false,
   min,
   max,
-  placeholder = "MM/DD/YYYY",
   id,
-  className = "",
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -31,9 +29,7 @@ export function DatePicker({
   required?: boolean;
   min?: string;
   max?: string;
-  placeholder?: string;
   id?: string;
-  className?: string;
 }) {
   const generatedId = useId();
   const portalContainer = useContext(PickerPortalContext);
@@ -86,7 +82,7 @@ export function DatePicker({
     setMonth(new Date(month.getFullYear(), month.getMonth() + delta, 1, 12));
   const today = localDate();
   return (
-    <div className={`date-picker-field ${className}`}>
+    <div className="date-picker-field">
       <Popover.Root
         open={open}
         onOpenChange={(next) => {
@@ -106,7 +102,7 @@ export function DatePicker({
               disabled={disabled}
               type="text"
               inputMode="numeric"
-              placeholder={placeholder}
+              placeholder="MM/DD/YYYY"
               value={draft}
               maxLength={10}
               onChange={(event) => {

@@ -27,8 +27,7 @@
   line-height: 1.6;
   color: var(--muted);
 }
-.simplefin-steps a,
-.simplefin-note a {
+.simplefin-steps a {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -36,16 +35,6 @@
 .simplefin-steps a svg {
   display: inline;
   vertical-align: -2px;
-}
-.simplefin-token {
-  width: 100%;
-  resize: vertical;
-  font:
-    12px/1.5 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-  overflow-wrap: anywhere;
 }
 .simplefin-price {
   margin: 0;
@@ -165,12 +154,6 @@
   background: var(--hover);
   color: var(--accent);
 }
-.simplefin-note {
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.55;
-  margin: 15px 0 0;
-}
 @media (max-width: 580px) {
   .simplefin-account-check {
     flex-wrap: wrap;
@@ -186,8 +169,5 @@
   }
   .simplefin-account-options {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .simplefin-section .institution-actions {
-    flex-wrap: wrap;
   }
 }

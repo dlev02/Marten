@@ -50,6 +50,7 @@ import { PageHeader, AddAccountButton } from "../components/folio/PageHeader";
 import { Select } from "../components/folio/Select";
 import { CreditScoreWidget, InvestmentsWidget } from "./dashboard/widgets";
 import { ConnectionAttention } from "./accounts/ConnectionAttention";
+import { useRecurringPayments } from "./Recurring";
 const widgetNames: Record<string, string> = {
   netWorth: "Net worth",
   transactions: "Recent transactions",
@@ -59,7 +60,6 @@ const widgetNames: Record<string, string> = {
   investments: "Investments",
   creditScore: "Credit score",
 };
-/** A new dashboard starts with these; the rest are offered in Customize. */
 const defaultWidgets = [
   "netWorth",
   "transactions",
@@ -122,7 +122,6 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
     .filter((a) => a.currency === "USD")
     .reduce((sum, a) => sum + accountNetWorth(a), 0);
   const chart = useMemo(() => {
-    // Points arrive summed on the server; only the period cutoff is applied here.
     const cutoff =
       range === "1M"
         ? monthOffset(from, -1)
@@ -138,22 +137,41 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
       }));
   }, [history, range, from, sixMonths]);
   const change = chart.length > 1 ? networth - chart[0].value : 0;
+  const payments = useRecurringPayments(
+    from,
+    to,
+    widgets.includes("recurring"),
+  );
+  const paid = new Set(
+    payments?.filter((p) => p.paid).map((p) => `${p.recurringId}:${p.date}`),
+  );
   const schedules = data.recurring
     .filter((r) => r.active)
     .flatMap((r) => {
       const merchant = byId.merchants.get(r.merchantId);
-      return recurringDates(r.nextDate, r.frequency, today, to).map((date) => ({
-        ...r,
-        date,
-        name: r.name ?? merchant?.name ?? "Recurring transaction",
-        account: byId.accounts.get(r.accountId)?.name ?? "",
-        color: merchant?.color,
-        logo: merchant?.resolvedLogoUrl,
-      }));
+      return recurringDates(r.nextDate, r.frequency, today, to)
+        .filter((date) => !paid.has(`${r._id}:${date}`))
+        .map((date) => ({
+          ...r,
+          date,
+          name: r.name ?? merchant?.name ?? "Recurring transaction",
+          account: byId.accounts.get(r.accountId)?.name ?? "",
+          color: merchant?.color,
+          logo: merchant?.resolvedLogoUrl,
+        }));
     })
     .map((r) => ({ ...r, kind: "schedule" as const }));
   // A card or loan statement is due every month, so it belongs with upcoming items.
   const statements = data.accounts
+    .map((a) => {
+      const statement = a.statementReminder ?? a;
+      return {
+        ...a,
+        dueDate: statement.dueDate,
+        minimumCents: statement.minimumCents,
+        statementCents: statement.statementCents,
+      };
+    })
     .filter(
       (a) =>
         (a.kind === "credit" || a.kind === "loan") &&
@@ -164,7 +182,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
         a.statementPaidDate !== a.dueDate &&
         (a.paymentPlan === "minimum"
           ? a.minimumCents !== undefined
-          : a.statementCents !== undefined || a.minimumCents !== undefined),
+          : a.statementCents !== undefined),
     )
     .map((a) => ({
       _id: a._id,
@@ -176,9 +194,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
       color: undefined,
       logo: a.logoUrl,
       amountCents:
-        a.paymentPlan === "minimum"
-          ? a.minimumCents!
-          : (a.statementCents ?? a.minimumCents!),
+        a.paymentPlan === "minimum" ? a.minimumCents! : a.statementCents!,
     }));
   const allUpcoming = [...schedules, ...statements].sort((a, b) =>
     a.date.localeCompare(b.date),
@@ -188,7 +204,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
   const dueThisMonthCents = allUpcoming
     .filter((r) => r.kind === "statement" || r.amountCents > 0)
     .reduce((sum, r) => sum + r.amountCents, 0);
-  const complete = report !== undefined;
+  const loaded = report !== undefined;
   const panels: Record<string, React.ReactNode> = {
     netWorth: (
       <Panel
@@ -310,7 +326,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
         title={
           <span className="panel-title-inline">
             Upcoming recurring
-            {dueThisMonthCents > 0 && (
+            {payments && dueThisMonthCents > 0 && (
               <span className="panel-title-meta">
                 {money(dueThisMonthCents)} due this month
               </span>
@@ -323,7 +339,9 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </Link>
         }
       >
-        {upcoming.length ? (
+        {!payments ? (
+          <Loading text="Checking payments…" />
+        ) : upcoming.length ? (
           <>
             {upcoming.map((r) => (
               <button
@@ -393,7 +411,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </Link>
         }
       >
-        {!complete ? (
+        {!loaded ? (
           <Loading text="Calculating monthly spending…" />
         ) : report.spending.length ? (
           <div className="spending-widget">
@@ -402,7 +420,6 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
               total={report.expense}
               active={activeSpending}
               onHover={setActiveSpending}
-              small
             />
             <div
               className="spending-legend"
@@ -411,9 +428,9 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
               {report.spending.slice(0, 5).map((s) => (
                 <button
                   key={s.id}
-                  className={activeSpending === s.name ? "active" : ""}
-                  onMouseEnter={() => setActiveSpending(s.name)}
-                  onFocus={() => setActiveSpending(s.name)}
+                  className={activeSpending === s.id ? "active" : ""}
+                  onMouseEnter={() => setActiveSpending(s.id)}
+                  onFocus={() => setActiveSpending(s.id)}
                   onBlur={() => setActiveSpending(null)}
                   onClick={() => {
                     void navigate("/cash-flow");
@@ -444,7 +461,7 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </Link>
         }
       >
-        {!complete ? (
+        {!loaded ? (
           <Loading text="Calculating cash flow…" />
         ) : (
           <>
@@ -505,6 +522,12 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </Button>
         </div>
       )}
+      {report?.complete === false && (
+        <p role="status">
+          This period exceeds the transaction limit. Dashboard report totals are
+          partial.
+        </p>
+      )}
       <div className="dashboard-grid">
         {widgets.map((w) => (
           <div className={`dashboard-widget widget-${w}`} key={w}>
@@ -512,35 +535,34 @@ export function Dashboard({ onAddAccount }: { onAddAccount: () => void }) {
           </div>
         ))}
       </div>
-      <CustomizeDashboard
-        open={customize}
-        onClose={() => setCustomize(false)}
-        initial={widgets}
-      />
+      {customize && (
+        <CustomizeDashboard
+          onClose={() => setCustomize(false)}
+          initial={widgets}
+        />
+      )}
     </>
   );
 }
 function CustomizeDashboard({
-  open,
   onClose,
   initial,
 }: {
-  open: boolean;
   onClose: () => void;
   initial: string[];
 }) {
-  useAmountsHidden();
   const save = useMutation(api.workspace.saveProfile),
     toast = useToast();
-  const [order, setOrder] = useState(initial);
+  const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
+  const order = pendingOrder ?? initial;
   // Changes apply as they are made; closing the dialog never discards them.
   function commit(next: string[]) {
-    setOrder(next);
     if (!next.length) return;
+    setPendingOrder(next);
     return save({ widgets: next })
       .then(() => true)
       .catch((error: unknown) => {
-        setOrder(order);
+        setPendingOrder((current) => (current === next ? null : current));
         toast(message(error), true);
         return false;
       });
@@ -552,7 +574,7 @@ function CustomizeDashboard({
   }
   return (
     <Modal
-      open={open}
+      open
       onClose={onClose}
       title="Customize dashboard"
       description="Choose what you see and arrange it the way it appears on your dashboard."
@@ -589,6 +611,7 @@ function CustomizeDashboard({
                       <input
                         type="checkbox"
                         checked={order.includes(w)}
+                        disabled={order.length === 1 && order.includes(w)}
                         onChange={(e) =>
                           void commit(
                             e.target.checked
@@ -623,7 +646,7 @@ function CustomizeDashboard({
         </SortableList>
       </div>
       <div className="modal-actions">
-        {!order.length && (
+        {order.length === 1 && (
           <span className="muted">Keep at least one section.</span>
         )}
         <Button tone="primary" icon={<Check size={16} />} onClick={onClose}>

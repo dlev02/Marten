@@ -7,10 +7,9 @@ import { Button, useTask } from "../components/folio/ui";
 import { message } from "../lib/format";
 import { PasswordRecovery } from "./PasswordRecovery";
 import "./auth.css";
-import "./demo.css";
 export function Brand({ markOnly = false }: { markOnly?: boolean }) {
   return (
-    <span className={`brand ${markOnly ? "brand-compact" : ""}`}>
+    <span className="brand">
       <span className="brand-mark" aria-hidden="true" />
       {!markOnly && <span>Marten</span>}
     </span>

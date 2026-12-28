@@ -1,5 +1,7 @@
 import type { Doc } from "../_generated/dataModel";
-import { recurringDates } from "./finance";
+import { addCalendarDays, recurringDates } from "./finance";
+
+export { addCalendarDays };
 
 export const defaultReminderPreferences = {
   daysBefore: 3,
@@ -41,23 +43,15 @@ export function localReminderTime(now: number, timeZone: string) {
     minutes: Number(part("hour")) * 60 + Number(part("minute")),
   };
 }
-export function addCalendarDays(date: string, days: number) {
-  const result = new Date(`${date}T12:00:00Z`);
-  result.setUTCDate(result.getUTCDate() + days);
-  return result.toISOString().slice(0, 10);
-}
-
 /** A missed lead-day check may catch up through the due date, never after it. */
 export function dueReminders({
   schedules,
   accounts,
-  paid,
   timing,
   now,
 }: {
   schedules: Doc<"recurring">[];
   accounts: Doc<"accounts">[];
-  paid: Set<string>;
   timing: ReminderTiming;
   now: number;
 }): DueReminder[] {
@@ -83,7 +77,6 @@ export function dueReminders({
       local.date,
       through,
     )) {
-      if (paid.has(`${schedule._id}:${date}`)) continue;
       result.push({
         occurrenceKey: `recurring:${schedule._id}:${date}`,
         dueDate: date,

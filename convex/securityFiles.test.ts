@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
+import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
@@ -124,6 +125,19 @@ test("file capabilities cannot cross owners or survive revocation, migration or 
   ).toMatchObject({ changed: 1, done: true });
   expect(await t.run((ctx) => ctx.storage.get(ids.storageId))).toBeNull();
   expect((await alice.fetch(`/receipts?id=${ids.receiptId}`)).status).toBe(200);
+  // Revoke one session while the receipt still exists and another session can still read it.
+  const secondSessionId = await t.run((ctx) =>
+    ctx.db.insert("authSessions", {
+      userId: a,
+      expirationTime: Date.now() + 86400_000,
+    }),
+  );
+  const aliceSecond = t.withIdentity({ subject: `${a}|${secondSessionId}` });
+  await t.run((ctx) => ctx.db.delete(sessionId));
+  expect((await alice.fetch(`/receipts?id=${ids.receiptId}`)).status).toBe(404);
+  expect(
+    (await aliceSecond.fetch(`/receipts?id=${ids.receiptId}`)).status,
+  ).toBe(200);
   const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["[]"])));
   const jobId = await t.mutation(internal.imports.start, {
     userId: a,
@@ -132,7 +146,9 @@ test("file capabilities cannot cross owners or survive revocation, migration or 
     total: 1,
   });
   // First clear call fences a job even if its scheduled action was already running.
-  await alice.mutation(api.workspace.clearWorkspace, { confirmation: "CLEAR" });
+  await aliceSecond.mutation(api.workspace.clearWorkspace, {
+    confirmation: "CLEAR",
+  });
   await expect(
     t.mutation(internal.imports.balanceBatch, {
       jobId,
@@ -143,7 +159,7 @@ test("file capabilities cannot cross owners or survive revocation, migration or 
   ).rejects.toThrow();
   while (
     !(
-      await alice.mutation(api.workspace.clearWorkspace, {
+      await aliceSecond.mutation(api.workspace.clearWorkspace, {
         confirmation: "CLEAR",
       })
     ).done
@@ -155,8 +171,10 @@ test("file capabilities cannot cross owners or survive revocation, migration or 
   expect(
     await t.run((ctx) => ctx.db.query("merchantAliases").collect()),
   ).toEqual([]);
-  await t.run((ctx) => ctx.db.delete(sessionId));
-  expect((await alice.fetch(`/receipts?id=${ids.receiptId}`)).status).toBe(404);
+  await t.run((ctx) => ctx.db.delete(secondSessionId));
+  expect(
+    (await aliceSecond.fetch(`/receipts?id=${ids.receiptId}`)).status,
+  ).toBe(404);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   vi.useRealTimers();
@@ -166,13 +184,83 @@ test("file capabilities cannot cross owners or survive revocation, migration or 
     "169.254.169.254",
     "172.16.0.1",
     "192.168.0.1",
+    "192.0.0.1",
+    "192.0.2.1",
     "100.64.0.1",
     "198.18.0.1",
     "224.0.0.1",
+    "010.0.0.1",
+    " 1.1.1.1",
+    "",
     "::1",
   ])
     expect(publicIpv4(blocked)).toBe(false);
   expect(publicIpv4("1.1.1.1")).toBe(true);
+  expect(publicIpv4("192.0.78.24")).toBe(true);
+});
+
+test("uploadMerchantLogo validates image bytes and clears stale logoUrl; deleteTag clears saved report references", async () => {
+  const t = convexTest(schema, modules);
+  rateLimiterTest.register(t);
+  const userId = await t.run((ctx) =>
+    ctx.db.insert("users", { email: "logo-owner@example.test" }),
+  );
+  const owner = t.withIdentity({ subject: userId });
+  await owner.mutation(api.workspace.initialize, { sample: false });
+  const merchantId = await t.run((ctx) =>
+    ctx.db.insert("merchants", {
+      userId,
+      name: "Logo Shop",
+      normalizedName: "logo shop",
+      color: "#356587",
+      transactionCount: 0,
+      logoUrl: "/logos/stale.svg",
+    }),
+  );
+  await expect(
+    owner.action(api.settings.uploadMerchantLogo, {
+      merchantId,
+      contentType: "image/png",
+      bytes: new TextEncoder().encode("<html>not an image</html>").buffer,
+    }),
+  ).rejects.toThrow("JPEG, PNG, or WebP");
+  expect(
+    await t.run((ctx) => ctx.db.system.query("_storage").collect()),
+  ).toHaveLength(0);
+  const png = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5xkAAAAASUVORK5CYII=",
+    ),
+    (c) => c.charCodeAt(0),
+  ).buffer;
+  await owner.action(api.settings.uploadMerchantLogo, {
+    merchantId,
+    contentType: "image/png",
+    bytes: png,
+  });
+  const updatedMerchant = await t.run((ctx) => ctx.db.get(merchantId));
+  expect(updatedMerchant?.logoStorageId).toBeDefined();
+  expect(updatedMerchant?.logoUrl).toBeUndefined();
+
+  const tagId = await owner.mutation(api.settings.saveTag, {
+    name: "Trip",
+    color: "#356587",
+    order: 0,
+  });
+  const reportId = await t.run((ctx) =>
+    ctx.db.insert("savedReports", {
+      userId,
+      name: "Trip Report",
+      report: "spending",
+      groupBy: "category",
+      chart: "bar",
+      from: "2026-01-01",
+      to: "2026-12-31",
+      tagId,
+    }),
+  );
+  await owner.mutation(api.settings.deleteTag, { id: tagId });
+  expect((await t.run((ctx) => ctx.db.get(reportId)))?.tagId).toBeUndefined();
 });
 
 test("sniffImage rejects namespaced, XHTML, processing-instruction and encoded SVG payloads while keeping ordinary logos", () => {

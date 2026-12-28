@@ -119,6 +119,34 @@ describe("cash runway", () => {
     expect(result.otherCurrencyAccounts).toHaveLength(1);
   });
 
+  test("includes the last day only for eligible unpaid cash schedules", () => {
+    const lastDay = "2026-10-10";
+    const paid = schedule({
+      _id: "paid" as Id<"recurring">,
+      nextDate: lastDay,
+    });
+    const excluded = schedule({
+      accountId: "missing" as Id<"accounts">,
+      nextDate: lastDay,
+    });
+    const result = cashRunway({
+      ...baseline,
+      schedules: [
+        schedule({ nextDate: lastDay }),
+        paid,
+        excluded,
+        schedule({ nextDate: "2026-10-11" }),
+      ],
+      payments: [{ recurringId: paid._id, date: lastDay, paid: true }],
+    });
+    expect(result.events.map((event) => event.date)).toEqual([lastDay]);
+    expect(result.excludedSchedules).toEqual([excluded]);
+    expect(result.endingCents).toBe(95000);
+    expect(() => cashRunway({ ...baseline, days: 31 as 30 })).toThrow(
+      "30, 90, or 365",
+    );
+  });
+
   test("preserves month-end and leap-year recurrence dates", () => {
     const monthEnds = cashRunway({
       ...baseline,

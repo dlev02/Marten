@@ -47,6 +47,7 @@ import {
 } from "./lib/transactions";
 import type { Id } from "./_generated/dataModel";
 import { entries, normalize } from "./lib/finance";
+import { TRANSACTION_LIMITS } from "./lib/limits";
 import { chartColors } from "./lib/chartDefaults";
 import {
   type RecurringInput,
@@ -275,18 +276,14 @@ export async function listTransactionsForUser(
   const search = args.search?.trim();
   const txFiltered = hasTransactionFilters(args);
   const reviewFiltered = hasReviewFilters(filters);
-  const prefiltered =
-    txFiltered || reviewFiltered || (!!args.accountId && !!args.merchantId);
   const result = search
     ? await searchQuery(ctx, search).paginate(args.paginationOpts)
-    : prefiltered
-      ? await rangeQuery(ctx, args)
-          .filter((q) => listPrefilter(q, args, filters))
-          .paginate({
-            ...args.paginationOpts,
-            maximumRowsRead: FILTERED_SCAN_ROWS,
-          })
-      : await rangeQuery(ctx, args).paginate(args.paginationOpts);
+    : await rangeQuery(ctx, args)
+        .filter((q) => listPrefilter(q, args, filters))
+        .paginate({
+          ...args.paginationOpts,
+          maximumRowsRead: FILTERED_SCAN_ROWS,
+        });
   return {
     ...result,
     page: result.page.filter(
@@ -521,7 +518,14 @@ export const reportSummary = userQuery({
       ) {
         const inPrimary = tx.date >= args.from && tx.date <= args.to;
         const inTimeline = tx.date >= tlFrom && tx.date <= tlTo;
-        if (inPrimary) count++;
+        if (
+          inPrimary &&
+          (!args.categoryId ||
+            (tx.splits.length
+              ? tx.splits.some((line) => line.categoryId === args.categoryId)
+              : tx.categoryId === args.categoryId))
+        )
+          count++;
         if (inPrimary || inTimeline) {
           for (const entry of entries(tx)) {
             if (args.categoryId && entry.categoryId !== args.categoryId)
@@ -787,7 +791,7 @@ export const detail = userQuery({
     const attachments = await ctx.db
       .query("attachments")
       .withIndex("by_transactionId", (q) => q.eq("transactionId", id))
-      .take(21);
+      .collect();
     const activity = await ctx.db
       .query("activity")
       .withIndex("by_transactionId", (q) => q.eq("transactionId", id))
@@ -976,7 +980,7 @@ export const bulkUpdate = userMutation({
       if (tagChange)
         changes.tagIds =
           tagChange.mode === "add"
-            ? [...new Set([...tx.tagIds, ...tagChange.ids])]
+            ? unionTags(tx.tagIds, tagChange.ids)
             : tagChange.mode === "remove"
               ? tx.tagIds.filter((id) => !tagChange.ids.includes(id))
               : [...new Set(tagChange.ids)];
@@ -1025,7 +1029,7 @@ export async function deleteTransactionRow(
   const attachments = await ctx.db
     .query("attachments")
     .withIndex("by_transactionId", (q) => q.eq("transactionId", tx._id))
-    .take(21);
+    .collect();
   for (const a of attachments) {
     await ctx.storage.delete(a.storageId);
     await ctx.db.delete(a._id);
@@ -1297,8 +1301,9 @@ async function ensureTags(
     byName.set(key, id);
   }
   for (const id of byName.values()) verified.verifiedIds.add(id);
-  return (rowNames: string[]) =>
-    rowNames.map((name) => byName.get(name.trim().toLowerCase())!);
+  return (rowNames: string[]) => [
+    ...new Set(rowNames.map((name) => byName.get(name.trim().toLowerCase())!)),
+  ];
 }
 export const importedRow = v.object({
   key: v.string(),
@@ -1384,163 +1389,161 @@ async function probeImportMatches(
   return hasNonCsv;
 }
 
-/** Saves one batch of prepared spreadsheet rows; shared by the dialog and the background job. */
 export async function importMappedRows(
   ctx: UserWrite,
   rows: Infer<typeof importedRow>[],
   importJobId?: Id<"importJobs">,
 ) {
-  {
-    if (rows.length > 100)
-      throw new ConvexError("Import at most 100 rows per batch.");
-    const merchantDeltas: MerchantCountDeltas = new Map();
-    const verified = createVerifiedRefs();
-    const ruleContext = await loadRuleContext(ctx);
-    const merchantsByName = new Map<
-      string,
-      Pick<Doc<"merchants">, "_id" | "name">
-    >();
-    const tagNames = rows.flatMap((row) => row.tags ?? []);
-    const tagIdsFor = tagNames.length
-      ? await ensureTags(ctx, tagNames, verified)
-      : () => [];
-    const hasNonCsv = await probeImportMatches(ctx, rows);
-    let inserted = 0,
-      skipped = 0,
-      matched = 0;
-    for (const {
-      key,
-      merchantName,
-      tags = [],
-      reviewed = false,
-      categoryMatched = false,
-      descriptionInferred = false,
-      ...fields
-    } of rows) {
-      if (!/^[a-f0-9]{64}$/.test(key))
-        throw new ConvexError("Invalid import row key.");
-      if (tags.length > 30)
-        throw new ConvexError("Use at most 30 tags per row.");
-      const importKey = `mapped-v1:${key}`;
-      const existing = await ctx.db
-        .query("transactions")
-        .withIndex("by_userId_and_importKey", (q) =>
-          q.eq("userId", ctx.userId).eq("importKey", importKey),
-        )
-        .unique();
-      if (existing) {
-        skipped++;
-        continue;
-      }
-      if (!verified.verifiedIds.has(fields.accountId)) {
-        await owned(ctx, fields.accountId);
-        verified.verifiedIds.add(fields.accountId);
-      }
-      const tagIds = tagIdsFor(tags);
-      // A bank sync or manual entry that already holds this purchase gains the
-      // spreadsheet's notes, tags, category, and review state instead of a twin.
-      const synced =
-        descriptionInferred || hasNonCsv.get(fields.accountId) === false
-          ? null
-          : await findMatchingTransaction(
-              ctx,
-              {
-                accountId: fields.accountId,
-                date: fields.date,
-                amountCents: fields.amountCents,
-                originalName: fields.originalName,
-              },
-              (row) =>
-                row.source !== "csv" && !row.importKey && !row.removedFromBank,
-            );
-      if (synced) {
-        const editedFields = [...synced.editedFields];
-        const patch: Partial<TransactionFields> = {
-          tagIds: unionTags(synced.tagIds, tagIds),
-          reviewed: synced.reviewed || reviewed,
-        };
-        if (!synced.notes && fields.notes) {
-          patch.notes = fields.notes;
-          if (!editedFields.includes("notes")) editedFields.push("notes");
-        }
-        if (categoryMatched && !editedFields.includes("categoryId")) {
-          if (!verified.verifiedIds.has(fields.categoryId)) {
-            await owned(ctx, fields.categoryId);
-            verified.verifiedIds.add(fields.categoryId);
-          }
-          patch.categoryId = fields.categoryId;
-          editedFields.push("categoryId");
-        }
-        const merged = { ...synced, ...patch };
-        await ctx.db.patch(synced._id, {
-          referenceCommit: ctx.db.vars.commitTs,
-          ...patch,
-          editedFields,
-          importKey,
-          updatedAt: Date.now(),
-          searchText: await refreshSearch(ctx, merged, verified),
-        });
-        await ctx.db.insert("activity", {
-          userId: ctx.userId,
-          transactionId: synced._id,
-          message: `Matched a spreadsheet row dated ${fields.date} and added its details instead of importing a duplicate.`,
-        });
-        matched++;
-        continue;
-      }
-      // Merchant creation and transaction insertion share the same atomic batch.
-      // A validation failure cannot leave behind partial rows or empty merchants.
-      const name = descriptionInferred
-        ? "No merchant supplied"
-        : text(merchantName);
-      const normalizedName = normalize(name);
-      let merchant = merchantsByName.get(normalizedName);
-      if (!merchant) {
-        merchant = (await findMerchantByName(
-          ctx,
-          ctx.userId,
-          normalizedName,
-        )) ?? {
-          _id: await ctx.db.insert("merchants", {
-            userId: ctx.userId,
-            name,
-            normalizedName,
-            color: "#648981",
-            transactionCount: 0,
-          }),
-          name,
-        };
-        merchantsByName.set(normalizedName, merchant);
-        rememberOwnedMerchant(verified, merchant);
-      }
-      await insertTransaction(
-        ctx,
-        {
-          ...fields,
-          merchantId: merchant._id,
-          tagIds,
-          reviewed,
-          hidden: false,
-          pending: false,
-          splits: [],
-        },
-        "csv",
-        importKey,
-        ruleContext,
-        // A category the file named is the person's choice; rules keep it.
-        categoryMatched ? ["categoryId"] : [],
-        merchantDeltas,
-        verified,
-        {
-          ...(importJobId ? { importJobId } : {}),
-          ...(descriptionInferred ? { importMatchDisabled: true } : {}),
-        },
-      );
-      inserted++;
+  if (rows.length > 100)
+    throw new ConvexError("Import at most 100 rows per batch.");
+  const merchantDeltas: MerchantCountDeltas = new Map();
+  const verified = createVerifiedRefs();
+  const ruleContext = await loadRuleContext(ctx);
+  const merchantsByName = new Map<
+    string,
+    Pick<Doc<"merchants">, "_id" | "name">
+  >();
+  const tagNames = rows.flatMap((row) => row.tags ?? []);
+  const tagIdsFor = tagNames.length
+    ? await ensureTags(ctx, tagNames, verified)
+    : () => [];
+  const hasNonCsv = await probeImportMatches(ctx, rows);
+  let inserted = 0,
+    skipped = 0,
+    matched = 0;
+  for (const {
+    key,
+    merchantName,
+    tags = [],
+    reviewed = false,
+    categoryMatched = false,
+    descriptionInferred = false,
+    ...fields
+  } of rows) {
+    if (!/^[a-f0-9]{64}$/.test(key))
+      throw new ConvexError("Invalid import row key.");
+    if (tags.length > 30) throw new ConvexError("Use at most 30 tags per row.");
+    const importKey = `mapped-v1:${key}`;
+    const existing = await ctx.db
+      .query("transactions")
+      .withIndex("by_userId_and_importKey", (q) =>
+        q.eq("userId", ctx.userId).eq("importKey", importKey),
+      )
+      .unique();
+    if (existing) {
+      skipped++;
+      continue;
     }
-    await flushMerchantCountDeltas(ctx, merchantDeltas);
-    return { inserted, skipped, matched };
+    date(fields.date);
+    if (!verified.verifiedIds.has(fields.accountId)) {
+      await owned(ctx, fields.accountId);
+      verified.verifiedIds.add(fields.accountId);
+    }
+    const tagIds = tagIdsFor(tags);
+    // A bank sync or manual entry that already holds this purchase gains the
+    // spreadsheet's notes, tags, category, and review state instead of a twin.
+    const synced =
+      descriptionInferred || hasNonCsv.get(fields.accountId) === false
+        ? null
+        : await findMatchingTransaction(
+            ctx,
+            {
+              accountId: fields.accountId,
+              date: fields.date,
+              amountCents: fields.amountCents,
+              originalName: fields.originalName,
+            },
+            (row) =>
+              row.source !== "csv" && !row.importKey && !row.removedFromBank,
+          );
+    if (synced) {
+      const editedFields = [...synced.editedFields];
+      const patch: Partial<TransactionFields> = {
+        tagIds: unionTags(synced.tagIds, tagIds),
+        reviewed: synced.reviewed || reviewed,
+      };
+      if (!synced.notes && fields.notes) {
+        patch.notes = fields.notes;
+        if (!editedFields.includes("notes")) editedFields.push("notes");
+      }
+      if (categoryMatched && !editedFields.includes("categoryId")) {
+        if (!verified.verifiedIds.has(fields.categoryId)) {
+          await owned(ctx, fields.categoryId);
+          verified.verifiedIds.add(fields.categoryId);
+        }
+        patch.categoryId = fields.categoryId;
+        editedFields.push("categoryId");
+      }
+      const merged = { ...synced, ...patch };
+      await validateTransaction(ctx, merged, verified);
+      await ctx.db.patch(synced._id, {
+        referenceCommit: ctx.db.vars.commitTs,
+        ...patch,
+        editedFields,
+        importKey,
+        updatedAt: Date.now(),
+        searchText: await refreshSearch(ctx, merged, verified),
+      });
+      await ctx.db.insert("activity", {
+        userId: ctx.userId,
+        transactionId: synced._id,
+        message: `Matched a spreadsheet row dated ${fields.date} and added its details instead of importing a duplicate.`,
+      });
+      matched++;
+      continue;
+    }
+    // Merchant creation and transaction insertion share the same atomic batch.
+    // A validation failure cannot leave behind partial rows or empty merchants.
+    const name = descriptionInferred
+      ? "No merchant supplied"
+      : text(merchantName);
+    const normalizedName = normalize(name);
+    let merchant = merchantsByName.get(normalizedName);
+    if (!merchant) {
+      merchant = (await findMerchantByName(
+        ctx,
+        ctx.userId,
+        normalizedName,
+      )) ?? {
+        _id: await ctx.db.insert("merchants", {
+          userId: ctx.userId,
+          name,
+          normalizedName,
+          color: "#648981",
+          transactionCount: 0,
+        }),
+        name,
+      };
+      merchantsByName.set(normalizedName, merchant);
+      rememberOwnedMerchant(verified, merchant);
+    }
+    await insertTransaction(
+      ctx,
+      {
+        ...fields,
+        merchantId: merchant._id,
+        tagIds,
+        reviewed,
+        hidden: false,
+        pending: false,
+        splits: [],
+      },
+      "csv",
+      importKey,
+      ruleContext,
+      // A category the file named is the person's choice; rules keep it.
+      categoryMatched ? ["categoryId"] : [],
+      merchantDeltas,
+      verified,
+      {
+        ...(importJobId ? { importJobId } : {}),
+        ...(descriptionInferred ? { importMatchDisabled: true } : {}),
+      },
+    );
+    inserted++;
   }
+  await flushMerchantCountDeltas(ctx, merchantDeltas);
+  return { inserted, skipped, matched };
 }
 export const attachStored = internalMutation({
   args: {
@@ -1562,8 +1565,8 @@ export const attachStored = internalMutation({
       .withIndex("by_transactionId", (q) =>
         q.eq("transactionId", args.transactionId),
       )
-      .take(20);
-    if (existing.length >= 20)
+      .take(TRANSACTION_LIMITS.receipts);
+    if (existing.length >= TRANSACTION_LIMITS.receipts)
       throw new ConvexError("A transaction can have up to 20 receipts.");
     await ctx.db.patch(transaction._id, {
       attachmentCount: existing.length + 1,
