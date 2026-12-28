@@ -36,10 +36,25 @@ describe("search destinations", () => {
     expect(new Set(searchDestinations.map((item) => item.id)).size).toBe(
       searchDestinations.length,
     );
-    expect(
-      searchDestinations.every(
-        (item) => item.path.startsWith("/") && item.title.length > 0,
-      ),
-    ).toBe(true);
+    for (const { id, path, title } of searchDestinations) {
+      expect(title.trim(), id).not.toBe("");
+      expect(path, id).toMatch(
+        /^\/[a-z-]+(?:\/[a-z-]+)*(?:[?#][a-z-]+(?:=[a-z0-9-]+)?)?$/,
+      );
+    }
+    const routes = Object.fromEntries(
+      searchDestinations.map(({ id, path }) => [id, path]),
+    );
+    expect(routes).toMatchObject({
+      receipts: "/transactions?tab=receipts",
+      import: "/transactions?import=true",
+      "layout-sample": "/transactions?import=sample",
+      appearance: "/settings/preferences#appearance",
+      font: "/settings/preferences#appearance",
+      "agent-access-keys": "/settings/agents#access-keys",
+      "agent-remote": "/settings/agents#remote-mcp",
+      "agent-connected": "/settings/agents#connected-assistants",
+      "agent-activity": "/settings/agents#agent-activity",
+    });
   });
 });

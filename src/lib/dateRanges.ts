@@ -54,13 +54,11 @@ export function dateRangeLabel(
   if (!from && !to) return emptyLabel;
   const preset = presets.find((item) => item.from === from && item.to === to);
   if (preset) return preset.label;
-  const label = (date: string) =>
-    dateLabel(date, { month: "short", day: "numeric", year: "numeric" });
   return from && to
-    ? `${label(from)} – ${label(to)}`
+    ? `${dateLabel(from)} – ${dateLabel(to)}`
     : from
-      ? `Since ${label(from)}`
-      : `Through ${label(to)}`;
+      ? `Since ${dateLabel(from)}`
+      : `Through ${dateLabel(to)}`;
 }
 
 export function transactionRangeLabel(from: string, to: string) {

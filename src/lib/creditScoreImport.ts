@@ -1,3 +1,4 @@
+import { namedMonth } from "./format";
 import {
   creditBureaus,
   type CreditBureau,
@@ -35,22 +36,9 @@ function reportedDate(value: string) {
       normalized,
     );
     if (!written) return undefined;
-    const month = [
-      "jan",
-      "feb",
-      "mar",
-      "apr",
-      "may",
-      "jun",
-      "jul",
-      "aug",
-      "sep",
-      "oct",
-      "nov",
-      "dec",
-    ].indexOf(written[1].slice(0, 3).toLowerCase());
-    if (month < 0) return undefined;
-    normalized = `${written[3]}-${String(month + 1).padStart(2, "0")}-${written[2].padStart(2, "0")}`;
+    const month = namedMonth(written[1].toLowerCase());
+    if (!month) return undefined;
+    normalized = `${written[3]}-${String(month).padStart(2, "0")}-${written[2].padStart(2, "0")}`;
   }
   return Number.isFinite(Date.parse(normalized)) &&
     new Date(normalized).toISOString().slice(0, 10) === normalized
@@ -78,13 +66,11 @@ export function suggestCreditScore(pages: string[]): CreditScoreImport {
     // A label may name its bureau before the number, as Discover does with
     // "FICO Score 8 based on TransUnion data: 763".
     const pattern =
-      /\b(?:FICO\s+(?:credit\s+)?Score(?:\s+(?:10\s*T|10|9|8))?(?:\s+based\s+on\s+(?:Equifax|Experian|TransUnion)\s+data)?|credit\s+score|VantageScore(?:\s*[34](?:\.0)?)?)\s*(?:is\s*|:\s*|[-–—]\s*)?(\d{3})(?![\d.,])/gi;
+      /\b(?:FICO\s+(?:credit\s+)?Score(?:\s+(?:10\s*T|10|9|8))?(?:\s+based\s+on\s+(?:Equifax|Experian|TransUnion)\s+data)?|credit\s+score|VantageScore(?:\s*[34](?:\.0)?)?)\s*(?:is\s*|:\s*|[-–—]\s*)?(\d{3})(?!\d|[.,]\d)/gi;
     for (const match of page.matchAll(pattern)) {
       const score = Number(match[1]);
-      const after = page.slice(
-        (match.index ?? 0) + match[0].length,
-        (match.index ?? 0) + match[0].length + 24,
-      );
+      const end = match.index + match[0].length;
+      const after = page.slice(end, end + 24);
       if (
         score < 300 ||
         score > 850 ||
@@ -94,7 +80,7 @@ export function suggestCreditScore(pages: string[]): CreditScoreImport {
       candidates.push({
         score,
         page,
-        index: match.index ?? 0,
+        index: match.index,
         evidence: match[0].replace(/\s+/g, " ").trim(),
       });
     }

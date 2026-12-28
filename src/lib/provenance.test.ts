@@ -8,7 +8,7 @@ describe("provenance labels", () => {
     expect(elapsedLabel(now - 5 * 60_000, now)).toBe("5m ago");
     expect(elapsedLabel(now - 2 * 3_600_000, now)).toBe("2h ago");
     expect(elapsedLabel(now - 3 * 86_400_000, now)).toBe("3d ago");
-    expect(elapsedLabel(Date.parse("2026-09-12T15:00:00Z"), now)).toBe(
+    expect(elapsedLabel(new Date(2026, 8, 12, 12).getTime(), now)).toBe(
       "Sep 12",
     );
     // A clock slightly behind the server never shows negative time.

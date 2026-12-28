@@ -40,10 +40,26 @@ function options(headers: (string | number | null)[]): ImportOptions {
   };
 }
 describe("spreadsheet transaction imports", () => {
-  test("recognizes a Monarch Money export and maps its columns", async () => {
-    const { detectExportFormat, suggestMapping } = await import(
-      "./transactionImport"
-    );
+  test("only uses a generic reference as an ID when explicitly mapped", () => {
+    const headers = ["Date", "Description", "Amount", "Reference"];
+    const sheet = {
+      date1904: false,
+      rows: [
+        headers,
+        ["2026-09-01", "Lunch", 10, 7],
+        ["2026-09-01", "Dinner", 20, 7],
+      ],
+    };
+    const config = { ...options(headers), keepDuplicates: true };
+    expect(
+      previewImport(sheet, config, accounts, categories).valid,
+    ).toHaveLength(2);
+    config.mapping.id = 3;
+    const retry = previewImport(sheet, config, accounts, categories);
+    expect(retry.valid).toHaveLength(1);
+    expect(retry.duplicates).toBe(1);
+  });
+  test("recognizes a Monarch Money export and maps its columns", () => {
     const headers = [
       "Date",
       "Merchant",
@@ -92,6 +108,8 @@ describe("spreadsheet transaction imports", () => {
     expect(parseImportMoney("$1,234.56")).toBe(123456);
     expect(parseImportMoney("($42.50)")).toBe(-4250);
     expect(parseImportMoney("−42.50")).toBe(-4250);
+    expect(parseImportMoney(1234567890.12)).toBe(123456789012);
+    expect(() => parseImportMoney(1234567890.123)).toThrow();
     expect(parseImportMoney(0.1 + 0.2)).toBe(30);
     for (const invalid of [
       "",
@@ -383,7 +401,7 @@ describe("Month / Date expense worksheets", () => {
     expect(result.valid).toHaveLength(3);
     expect(new Set(keys).size).toBe(3);
     const retry = previewImport(
-      { rows: [[], headers, ...rows.slice(2).reverse()], date1904: false },
+      { rows: [[], headers, rows[3], rows[2], rows[4]], date1904: false },
       config(),
       accounts,
       categories,
@@ -572,6 +590,11 @@ describe("Monarch Money exports", () => {
         { _id: "b", name: "Other", mask: "1111" },
       ]),
     ).toBe("");
+    expect(
+      matchAccount("Checking (...2222)", [
+        { _id: "a", name: "Checking", mask: "1111" },
+      ]),
+    ).toBe("");
     expect(matchAccount("Unknown", monarchAccounts)).toBe("");
     expect(parseImportTags("Travel, travel; Reimbursable | ")).toEqual([
       "Travel",
@@ -677,8 +700,12 @@ describe("import template", () => {
     const headers = rows[0];
     expect(detectExportFormat(headers)).toBeNull();
     const mapping = suggestMapping(headers);
-    expect(Object.values(mapping).every((index) => index >= 0)).toBe(false);
-    expect(mapping).toMatchObject({
+    expect(mapping).toEqual({
+      month: -1,
+      year: -1,
+      type: -1,
+      debit: -1,
+      credit: -1,
       date: 0,
       description: 1,
       amount: 2,

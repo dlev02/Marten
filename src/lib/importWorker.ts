@@ -5,13 +5,7 @@ import type { planImport } from "./importPlan";
 type Operations = {
   layoutSample: typeof import("./layoutSample").layoutSample;
   planImport: typeof planImport;
-} & Pick<
-  typeof Import,
-  | "loadImportSource"
-  | "loadImportSheet"
-  | "previewImport"
-  | "previewBalanceImport"
->;
+} & Pick<typeof Import, "loadImportSource" | "loadImportSheet">;
 export function runImportWorker<K extends keyof Operations>(
   operation: K,
   args: Parameters<Operations[K]>,

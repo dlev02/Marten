@@ -21,10 +21,16 @@ export function getCategoryIcon(emoji: string) {
 
 export function searchCategoryIcons(search: string, group = "") {
   const words = search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  return catalog.filter((icon) => {
+  const matches = catalog.filter((icon) => {
     if (group && icon.group !== group) return false;
     const text =
       `${icon.name} ${icon.group} ${icon.keywords} ${icon.emoji} ${icon.aliases.join(" ")}`.toLocaleLowerCase();
     return words.every((word) => text.includes(word));
   });
+  const query = words.join(" ");
+  const exact = matches.findIndex(
+    (icon) => icon.name.toLocaleLowerCase() === query,
+  );
+  if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+  return matches;
 }

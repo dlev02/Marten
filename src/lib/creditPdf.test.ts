@@ -9,12 +9,16 @@ import {
 } from "./creditPdf";
 import { suggestCreditScore } from "./creditScoreImport";
 
-test("PDF.js reads the actual fictional score PDF and yields a reviewed suggestion", async () => {
-  const bytes = new Uint8Array(
+async function fixture(name: string) {
+  return new Uint8Array(
     await readFile(
-      new URL("../../docs/fixtures/credit-score-qa.pdf", import.meta.url),
+      new URL(`../../docs/fixtures/credit-score-${name}.pdf`, import.meta.url),
     ),
   );
+}
+
+test("PDF.js reads the actual fictional score PDF and yields a reviewed suggestion", async () => {
+  const bytes = await fixture("qa");
   const pages = await readCreditPdfText(bytes, pdfjs);
   expect(pages).toHaveLength(1);
   expect(pages[0]).toContain("FICO Score 8: 742");
@@ -33,37 +37,17 @@ test("local reader rejects oversized, non-PDF and more-than-20-page files", asyn
   await expect(
     readCreditPdfText(new TextEncoder().encode("FICO Score 8: 742"), pdfjs),
   ).rejects.toThrow("valid PDF");
-  const bytes = new Uint8Array(
-    await readFile(
-      new URL(
-        "../../docs/fixtures/credit-score-too-many-pages.pdf",
-        import.meta.url,
-      ),
-    ),
-  );
+  const bytes = await fixture("too-many-pages");
   await expect(readCreditPdfText(bytes, pdfjs)).rejects.toThrow("20 pages");
 });
 
 test("encrypted and no-text PDFs fall back without invented suggestions", async () => {
-  const encrypted = new Uint8Array(
-    await readFile(
-      new URL(
-        "../../docs/fixtures/credit-score-encrypted.pdf",
-        import.meta.url,
-      ),
-    ),
-  );
+  const encrypted = await fixture("encrypted");
   await expect(readCreditPdfText(encrypted, pdfjs)).rejects.toMatchObject({
     name: "PasswordException",
   });
-  const blank = new Uint8Array(
-    await readFile(
-      new URL("../../docs/fixtures/credit-score-no-text.pdf", import.meta.url),
-    ),
-  );
-  expect(
-    suggestCreditScore(await readCreditPdfText(blank, pdfjs)),
-  ).toMatchObject({
+  const blank = await fixture("no-text");
+  expect(suggestCreditScore(await readCreditPdfText(blank, pdfjs))).toEqual({
     fields: {},
     message: expect.stringContaining("no readable text"),
   });
