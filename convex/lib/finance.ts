@@ -36,17 +36,19 @@ export function matchesRule(
   const results = rule.conditions.map((c) => {
     const actual = values[c.field];
     if (c.field === "amount") {
+      if (!c.value.trim()) return false;
       const n = Number(c.value);
       if (!Number.isFinite(n)) return false;
       return c.operator === "greater"
         ? Number(actual) > n
         : c.operator === "less"
           ? Number(actual) < n
-          : Number(actual) === n;
+          : c.operator === "equals" && Number(actual) === n;
     }
     return c.operator === "contains"
       ? normalize(String(actual)).includes(normalize(c.value))
-      : normalize(String(actual)) === normalize(c.value);
+      : c.operator === "equals" &&
+          normalize(String(actual)) === normalize(c.value);
   });
   return rule.match === "all" ? results.every(Boolean) : results.some(Boolean);
 }

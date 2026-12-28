@@ -125,6 +125,18 @@ test("the transactions summary totals exactly the filtered rows", async () => {
   const alice = t.withIdentity({ subject: ids.userId });
   const september = { from: "2026-09-01", to: "2026-09-30" };
 
+  const recent = await alice.query(api.transactions.list, {
+    ...september,
+    paginationOpts: { cursor: null, numItems: 1 },
+  });
+  expect(recent.page.map((row) => row.date)).toEqual(["2026-09-12"]);
+  expect(
+    await alice.query(api.transactions.reportSummary, {
+      ...september,
+      categoryId: ids.groceries,
+      groupBy: "category",
+    }),
+  ).toMatchObject({ count: 2, expense: 5200 });
   expect(await alice.query(api.transactions.summary, september)).toEqual({
     count: 3,
     totalCents: 9000,

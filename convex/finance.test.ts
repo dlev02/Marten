@@ -186,6 +186,23 @@ describe("rule predicates", () => {
     ).toBe(true);
   });
 
+  test("invalid comparisons never match by implicit equality", () => {
+    expect(
+      matchesRule(
+        rule(
+          [
+            { field: "amount", operator: "contains", value: "0" },
+            { field: "amount", operator: "equals", value: "  " },
+            { field: "merchant", operator: "greater", value: "Market" },
+          ],
+          "any",
+        ),
+        { ...transaction, amountCents: 0 },
+        "Market",
+      ),
+    ).toBe(false);
+  });
+
   test("compares dollar amounts against stored signed cents", () => {
     expect(
       matchesRule(

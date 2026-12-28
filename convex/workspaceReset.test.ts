@@ -192,7 +192,7 @@ test("clearing a workspace empties everything owned, keeps the sign-in and prefe
       createdAt: now,
       updatedAt: now,
     });
-    return { userId, otherId, profileId, storageId };
+    return { userId, otherId, profileId, storageId, categoryId };
   });
   const asUser = t.withIdentity({ subject: seeded.userId });
   await expect(
@@ -239,6 +239,7 @@ test("clearing a workspace empties everything owned, keeps the sign-in and prefe
       (row) => row.userId === seeded.userId,
     );
     expect(categories.length).toBeGreaterThan(5);
+    expect(await ctx.db.get(seeded.categoryId)).toBeNull();
     expect(categories.some((row) => row.name === "Groceries")).toBe(true);
     expect(await ctx.db.get(seeded.profileId)).toMatchObject({
       name: "Fictional owner",
@@ -249,7 +250,7 @@ test("clearing a workspace empties everything owned, keeps the sign-in and prefe
     expect(await ctx.db.query("reminderPreferences").collect()).toHaveLength(1);
     expect(await ctx.db.query("agentPreferences").collect()).toHaveLength(1);
   });
-  // A workspace that is fresh already clears in one step.
+  // A second reset still has the restored defaults to clear.
   expect(
     await asUser.mutation(api.workspace.clearWorkspace, {
       confirmation: "CLEAR",

@@ -182,14 +182,14 @@ test("ambiguous charges or schedules do not pay either occurrence; owners are is
   expect(await f.matches()).toEqual([]);
   await f.alice.mutation(api.transactions.remove, { id: duplicate });
   expect(await f.matches()).toHaveLength(1);
-  await f.schedule({ name: "Second subscription" });
-  expect(await f.matches()).toEqual([]);
   expect(
     await f.bob.query(api.recurring.automaticPayments, {
       from: "2026-09-01",
       to: "2026-09-30",
     }),
   ).toEqual([]);
+  await f.schedule({ name: "Second subscription" });
+  expect(await f.matches()).toEqual([]);
   await expect(
     f.t.query(api.recurring.automaticPayments, {
       from: "2026-09-01",

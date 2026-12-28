@@ -5,6 +5,7 @@
  */
 export const TRANSACTION_LIMITS = {
   notes: 10000,
+  receipts: 20,
   tags: 30,
   splitLines: 50,
   /** Transactions one bulk edit may change. */

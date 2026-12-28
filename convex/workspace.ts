@@ -880,7 +880,9 @@ export const saveReport = userMutation({
       !["category", "merchant", "group", "account", "month"].includes(
         fields.groupBy,
       ) ||
-      !["bar", "line", "sankey", "pie", "donut"].includes(fields.chart)
+      !["bar", "line", "sankey", "pie", "donut", "treemap"].includes(
+        fields.chart,
+      )
     )
       throw new ConvexError("Choose a supported report type.");
     if (id) {
@@ -894,6 +896,12 @@ export const saveReport = userMutation({
       });
       return id;
     }
+    const reports = await ctx.db
+      .query("savedReports")
+      .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
+      .take(100);
+    if (reports.length >= 100)
+      throw new ConvexError("This workspace supports up to 100 saved reports.");
     return await ctx.db.insert("savedReports", {
       userId: ctx.userId,
       ...fields,
@@ -929,60 +937,58 @@ export async function importBalancesForUser(
     rows: { date: string; balanceCents: number }[];
   },
 ) {
-  {
-    const account = await owned(ctx, accountId);
-    if (rows.length > 100)
-      throw new ConvexError("Import at most 100 balance rows per batch.");
-    // Connected accounts keep today's provider snapshot and current balance;
-    // older dates fill in history the provider never supplied.
-    const today = new Date().toISOString().slice(0, 10);
-    let updates = 0;
-    for (const row of rows) {
-      date(row.date);
-      cents(row.balanceCents);
-      if (row.date > today)
-        throw new ConvexError("Balance history cannot be dated in the future.");
-      if (!account.manual && row.date === today) continue;
-      updates++;
-      const existing = await ctx.db
-        .query("balances")
-        .withIndex("by_accountId_and_date", (q) =>
-          q.eq("accountId", accountId).eq("date", row.date),
-        )
-        .unique();
-      // An imported row replaces an assistant's value for that day; the
-      // agent tool stamps its own rows again after this runs.
-      if (existing)
-        await ctx.db.patch(existing._id, {
-          balanceCents: row.balanceCents,
-          writtenBy: undefined,
-        });
-      else
-        await ctx.db.insert("balances", {
-          userId: ctx.userId,
-          accountId,
-          ...row,
-        });
-    }
-    // A manually tracked account has no provider snapshot, so its newest
-    // imported balance becomes the current balance unless a later day is
-    // already saved. Otherwise a history-only account shows $0 forever.
-    if (account.manual && rows.length) {
-      const newest = rows.reduce((a, b) => (b.date > a.date ? b : a));
-      const latest = await ctx.db
-        .query("balances")
-        .withIndex("by_accountId_and_date", (q) => q.eq("accountId", accountId))
-        .order("desc")
-        .first();
-      if (latest && latest.date === newest.date)
-        await ctx.db.patch(accountId, {
-          balanceCents: newest.balanceCents,
-          writtenBy: undefined,
-          updatedAt: Date.now(),
-        });
-    }
-    return updates;
+  const account = await owned(ctx, accountId);
+  if (rows.length > 100)
+    throw new ConvexError("Import at most 100 balance rows per batch.");
+  // Connected accounts keep today's provider snapshot and current balance;
+  // older dates fill in history the provider never supplied.
+  const today = new Date().toISOString().slice(0, 10);
+  let updates = 0;
+  for (const row of rows) {
+    date(row.date);
+    cents(row.balanceCents);
+    if (row.date > today)
+      throw new ConvexError("Balance history cannot be dated in the future.");
+    if (!account.manual && row.date === today) continue;
+    updates++;
+    const existing = await ctx.db
+      .query("balances")
+      .withIndex("by_accountId_and_date", (q) =>
+        q.eq("accountId", accountId).eq("date", row.date),
+      )
+      .unique();
+    // An imported row replaces an assistant's value for that day; the
+    // agent tool stamps its own rows again after this runs.
+    if (existing)
+      await ctx.db.patch(existing._id, {
+        balanceCents: row.balanceCents,
+        writtenBy: undefined,
+      });
+    else
+      await ctx.db.insert("balances", {
+        userId: ctx.userId,
+        accountId,
+        ...row,
+      });
   }
+  // A manually tracked account has no provider snapshot, so its newest
+  // imported balance becomes the current balance unless a later day is
+  // already saved. Otherwise a history-only account shows $0 forever.
+  if (account.manual && rows.length) {
+    const newest = rows.reduce((a, b) => (b.date > a.date ? b : a));
+    const latest = await ctx.db
+      .query("balances")
+      .withIndex("by_accountId_and_date", (q) => q.eq("accountId", accountId))
+      .order("desc")
+      .first();
+    if (latest && latest.date === newest.date)
+      await ctx.db.patch(accountId, {
+        balanceCents: latest.balanceCents,
+        writtenBy: undefined,
+        updatedAt: Date.now(),
+      });
+  }
+  return updates;
 }
 
 /**
@@ -1016,6 +1022,40 @@ function accountNetWorthValue(account: Doc<"accounts">) {
   return account.kind === "credit" || account.kind === "loan"
     ? -account.balanceCents
     : account.balanceCents;
+}
+
+async function mergeDetails(
+  ctx: UserRead,
+  source: Doc<"transactions">,
+  target: Doc<"transactions">,
+) {
+  const notes =
+    source.notes && source.notes !== target.notes
+      ? [target.notes, source.notes].filter(Boolean).join("\n\n")
+      : target.notes;
+  const tagIds = unionTags(target.tagIds, source.tagIds);
+  const receipts = (transactionId: Id<"transactions">) =>
+    ctx.db
+      .query("attachments")
+      .withIndex("by_transactionId", (q) =>
+        q.eq("transactionId", transactionId),
+      )
+      .take(TRANSACTION_LIMITS.receipts + 1);
+  const [attachments, kept] = await Promise.all([
+    receipts(source._id),
+    receipts(target._id),
+  ]);
+  const attachmentCount = attachments.length + kept.length;
+  let blockReason: string | undefined;
+  if (notes.length > TRANSACTION_LIMITS.notes)
+    blockReason = "Shorten the combined notes to 10,000 characters or fewer.";
+  else if (tagIds.length > TRANSACTION_LIMITS.tags)
+    blockReason = "Reduce the combined tags to 30 or fewer.";
+  else if (attachmentCount > TRANSACTION_LIMITS.receipts)
+    blockReason = "Reduce the combined receipts to 20 or fewer.";
+  if (blockReason)
+    blockReason = `${source.originalName} (${source.date}): ${blockReason}`;
+  return { notes, tagIds, attachments, attachmentCount, blockReason };
 }
 
 /**
@@ -1079,6 +1119,7 @@ export const previewAccountMerge = userQuery({
     const capped = sourceTxs.length > 500;
     const rows = sourceTxs.slice(0, 500);
     const claimedTargets = new Set<string>();
+    let blockReason: string | undefined;
     let transactionsToMove = 0,
       duplicateTransactions = 0,
       pendingDropped = 0;
@@ -1094,6 +1135,7 @@ export const previewAccountMerge = userQuery({
           claimedTargets,
         );
         if (match) {
+          blockReason ??= (await mergeDetails(ctx, row, match)).blockReason;
           claimedTargets.add(match._id);
           outcome = "matched";
         }
@@ -1105,7 +1147,8 @@ export const previewAccountMerge = userQuery({
       else transactionsToMove++;
     }
     return {
-      eligible: true,
+      eligible: !blockReason,
+      blockReason,
       transactionsToMove,
       duplicateTransactions,
       pendingDropped,
@@ -1189,19 +1232,15 @@ export const mergeAccounts = userMutation({
         continue;
       }
       claimedTargets.add(synced._id);
+      const details = await mergeDetails(ctx, row, synced);
+      if (details.blockReason) throw new ConvexError(details.blockReason);
       const editedFields = [...synced.editedFields];
       const patch: Partial<TransactionFields> = {
-        tagIds: unionTags(synced.tagIds, row.tagIds),
+        tagIds: details.tagIds,
         reviewed: synced.reviewed || row.reviewed,
       };
-      // Preserve distinct notes from both copies instead of losing either.
-      if (row.notes && row.notes !== synced.notes) {
-        patch.notes = synced.notes
-          ? `${synced.notes}\n\n${row.notes}`.slice(
-              0,
-              TRANSACTION_LIMITS.notes,
-            )
-          : row.notes;
+      if (details.notes !== synced.notes) {
+        patch.notes = details.notes;
         if (!editedFields.includes("notes")) editedFields.push("notes");
       }
       // Preserve user edits from the removed copy when the kept copy is untouched.
@@ -1232,18 +1271,8 @@ export const mergeAccounts = userMutation({
         patch.splits = row.splits;
         if (!editedFields.includes("splits")) editedFields.push("splits");
       }
-      let movedAttachments = 0;
-      for (;;) {
-        const attachments = await ctx.db
-          .query("attachments")
-          .withIndex("by_transactionId", (q) => q.eq("transactionId", row._id))
-          .take(50);
-        if (!attachments.length) break;
-        for (const attachment of attachments) {
-          await ctx.db.patch(attachment._id, { transactionId: synced._id });
-          movedAttachments++;
-        }
-      }
+      for (const attachment of details.attachments)
+        await ctx.db.patch(attachment._id, { transactionId: synced._id });
       for (;;) {
         const activity = await ctx.db
           .query("activity")
@@ -1262,8 +1291,7 @@ export const mergeAccounts = userMutation({
         ...(row.importKey && !synced.importKey
           ? { importKey: row.importKey }
           : {}),
-        attachmentCount:
-          (synced.attachmentCount ?? 0) + movedAttachments || undefined,
+        attachmentCount: details.attachmentCount || undefined,
         updatedAt: Date.now(),
         searchText: await refreshSearch(ctx, merged, verified),
       });
@@ -1359,22 +1387,27 @@ export const mergeAccounts = userMutation({
           simplefinConnectionId: undefined,
         });
     }
-    const nextEvents = await ctx.db
+    // Never split a day. Moved trades would look like original target copies
+    // when the next batch compares the remaining trades from that day.
+    const events: Doc<"investmentTransactions">[] = [];
+    for await (const row of ctx.db
       .query("investmentTransactions")
       .withIndex("by_userId_and_accountId_and_date", (q) =>
         q.eq("userId", ctx.userId).eq("accountId", sourceId),
-      )
-      .take(101);
-    // Finish whole days, so two identical trades on one day are both compared
-    // with the kept account's original activity rather than with each other.
-    const lastDay = nextEvents.at(-1)?.date;
-    const wholeDays = nextEvents.filter((row) => row.date !== lastDay);
-    const events =
-      nextEvents.length > 100 && wholeDays.length
-        ? wholeDays
-        : nextEvents.slice(0, 100);
+      )) {
+      if (events.length >= 100) {
+        if (row.date !== events.at(-1)?.date) break;
+        if (row.date !== events[0].date) {
+          // Leave the partial day for a fresh batch with its full write budget.
+          while (events.at(-1)?.date === row.date) events.pop();
+          break;
+        }
+      }
+      events.push(row);
+    }
     if (events.length) {
       const free = new Map<string, number>();
+      const providerIds = new Set<string>();
       for await (const row of ctx.db
         .query("investmentTransactions")
         .withIndex("by_userId_and_accountId_and_date", (q) =>
@@ -1385,9 +1418,16 @@ export const mergeAccounts = userMutation({
             .lte("date", events[events.length - 1].date),
         )) {
         if (row.removed) continue;
+        providerIds.add(row.providerTransactionId);
         const key = investmentEventKey(row);
         free.set(key, (free.get(key) ?? 0) + 1);
       }
+      // Claim exact IDs before using the fallback for rotated provider IDs.
+      events.sort(
+        (a, b) =>
+          Number(providerIds.has(b.providerTransactionId)) -
+          Number(providerIds.has(a.providerTransactionId)),
+      );
       for (const row of events) {
         const key = investmentEventKey(row);
         const copies = free.get(key) ?? 0;
@@ -1480,7 +1520,11 @@ export const clearSample = userMutation({
         .take(100);
       if (!rows.length) continue;
       for (const row of rows) {
-        if ("storageId" in row && row.storageId)
+        if (
+          "storageId" in row &&
+          row.storageId &&
+          (await ctx.db.system.get("_storage", row.storageId))
+        )
           await ctx.storage.delete(row.storageId);
         if ("logoStorageId" in row && row.logoStorageId)
           await ctx.storage.delete(row.logoStorageId);
@@ -1619,7 +1663,11 @@ export const clearWorkspace = userMutation({
         .take(100);
       if (!rows.length) continue;
       for (const row of rows) {
-        if ("storageId" in row && row.storageId)
+        if (
+          "storageId" in row &&
+          row.storageId &&
+          (await ctx.db.system.get("_storage", row.storageId))
+        )
           await ctx.storage.delete(row.storageId);
         if ("logoStorageId" in row && row.logoStorageId)
           await ctx.storage.delete(row.logoStorageId);
