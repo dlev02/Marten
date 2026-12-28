@@ -27,11 +27,6 @@ export const AGENT_USED_REFRESH_RETAIN_MS = DAY;
 export const AGENT_GRANT_TOUCH_MS = 60 * 60_000;
 
 export type GrantLifetime = "idle" | "fixed" | "untilRevoked";
-export const grantLifetimes: readonly GrantLifetime[] = [
-  "idle",
-  "fixed",
-  "untilRevoked",
-];
 /** Access keys have a fixed length of life chosen at creation, or none. */
 export const accessKeyLifetimes = {
   "30d": 30 * DAY,
@@ -39,17 +34,11 @@ export const accessKeyLifetimes = {
   "1y": 365 * DAY,
   never: null,
 } as const;
-export type AccessKeyLifetime = keyof typeof accessKeyLifetimes;
 
-/** The deadline a grant gets when created, or when used if it slides. */
-export function grantDeadline(
-  lifetime: GrantLifetime | undefined,
-  now: number,
-  fixedEnd?: number,
-) {
+export function grantDeadline(lifetime: GrantLifetime, now: number) {
   if (lifetime === "untilRevoked") return AGENT_NEVER;
   if (lifetime === "idle") return now + AGENT_IDLE_MS;
-  return fixedEnd ?? now + AGENT_GRANT_MS;
+  return now + AGENT_GRANT_MS;
 }
 
 /** Personal access keys: a scannable prefix, then 256 random bits. */
@@ -364,6 +353,7 @@ export function validateRegistration(body: unknown): {
   const responseTypes = metadata.response_types ?? ["code"];
   if (
     !Array.isArray(responseTypes) ||
+    !responseTypes.includes("code") ||
     responseTypes.some((type) => type !== "code")
   )
     throw new RegistrationError(

@@ -82,11 +82,44 @@ export const sweep = internalMutation({
       const live = grants.some(
         (grant) => grant.revokedAt === undefined && grant.expiresAt > now,
       );
-      if (!live && grants.length < 50) await ctx.db.delete(client._id);
+      if (live) continue;
+      if (grants.length < 50) await ctx.db.delete(client._id);
+      else
+        await ctx.scheduler.runAfter(0, internal.agentClients.sweepClient, {
+          id: client._id,
+          cursor: null,
+        });
     }
     if (!page.isDone)
       await ctx.scheduler.runAfter(0, internal.agentClients.sweep, {
         cursor: page.continueCursor,
+      });
+    return null;
+  },
+});
+
+// Walk large histories oldest first so new grants appear before the final deletion check.
+export const sweepClient = internalMutation({
+  args: { id: v.id("agentClients"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { id, cursor }) => {
+    const client = await ctx.db.get("agentClients", id);
+    if (!client) return null;
+    const grants = await ctx.db
+      .query("agentGrants")
+      .withIndex("by_clientId", (q) => q.eq("clientId", client.clientId))
+      .paginate({ cursor, numItems: 200 });
+    const now = Date.now();
+    if (
+      grants.page.some(
+        (grant) => grant.revokedAt === undefined && grant.expiresAt > now,
+      )
+    )
+      return null;
+    if (grants.isDone) await ctx.db.delete("agentClients", id);
+    else
+      await ctx.scheduler.runAfter(0, internal.agentClients.sweepClient, {
+        id,
+        cursor: grants.continueCursor,
       });
     return null;
   },

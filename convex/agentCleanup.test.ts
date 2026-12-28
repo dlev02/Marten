@@ -620,9 +620,14 @@ describe("cleanup tools", () => {
     await expect(
       f.call("list_transactions", { tagId: f.seed.bob.tagId }),
     ).rejects.toThrow("unavailable");
-    await expect(
-      f.call("list_transactions", { updatedSince: "last tuesday" }),
-    ).rejects.toThrow("updatedSince");
+    for (const updatedSince of [
+      "last tuesday",
+      "2026-02-31",
+      "2026-09-01T24:00Z",
+    ])
+      await expect(
+        f.call("list_transactions", { updatedSince }),
+      ).rejects.toThrow("updatedSince");
   });
 
   test("filtered pages stay bounded and continue with a cursor", async () => {
@@ -763,19 +768,40 @@ describe("cleanup tools", () => {
       "https://fictional-grocer.com/",
       "https://fictional-grocer.com/touch.png",
     ]);
-    // Another owner's merchant is refused and the stored image is removed.
-    const before = await f.t.run((ctx) =>
-      ctx.db.system.query("_storage").collect(),
-    );
+    const requestCount = requested.length;
     await expect(
       f.call("set_merchant_logo", {
         merchantId: f.seed.bob.merchantId,
         domain: "fictional-grocer.com",
       }),
     ).rejects.toThrow("unavailable");
+    expect(requested).toHaveLength(requestCount);
+  });
+
+  test("removes a stored logo when edit access is withdrawn during download", async () => {
+    const f = await fixture();
+    await f.enable();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await f.enable(false);
+        return new Response(
+          new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1, 2, 3,
+          ]),
+          { status: 200, headers: { "Content-Type": "image/png" } },
+        );
+      }),
+    );
+    await expect(
+      f.call("set_merchant_logo", {
+        merchantId: f.seed.alice.merchantId,
+        domain: "fictional-grocer.com",
+      }),
+    ).rejects.toThrow("read-only");
     expect(
       await f.t.run((ctx) => ctx.db.system.query("_storage").collect()),
-    ).toHaveLength(before.length);
+    ).toEqual([]);
   });
 
   test("create_merchant is idempotent and merge_merchants moves every reference", async () => {

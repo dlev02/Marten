@@ -175,14 +175,16 @@ function snapshotDateProblem(input: SnapshotInput) {
     if (input.statementDate && input.dueDate < input.statementDate)
       return "dueDate cannot be before statementDate.";
   }
-  if (
-    input.minimumCents !== undefined &&
-    input.statementCents !== undefined &&
-    input.statementCents >= 0 &&
-    input.minimumCents > input.statementCents
-  )
-    return "minimumCents cannot exceed statementCents.";
-  return null;
+  return statementProblem(input);
+}
+
+function statementProblem({ minimumCents, statementCents }: StatementValues) {
+  return minimumCents !== undefined &&
+    statementCents !== undefined &&
+    statementCents >= 0 &&
+    minimumCents > statementCents
+    ? "minimumCents cannot exceed statementCents."
+    : null;
 }
 
 async function upsertBalanceRow(
@@ -366,6 +368,8 @@ function reminderPatch(
     minimumCents:
       wanted.minimumCents ?? (newStatement ? undefined : current?.minimumCents),
   };
+  const problem = statementProblem(next);
+  if (problem) return refuseAll(problem);
   let changed = false;
   for (const field of ["dueDate", "statementCents", "minimumCents"] as const) {
     if (next[field] === current?.[field]) continue;
@@ -450,6 +454,17 @@ async function applySnapshot(
       }
   }
 
+  if (
+    account.manual &&
+    !account.statementReminder &&
+    (statement.dueDate === undefined ||
+      statement.dueDate === account.dueDate) &&
+    (statement.minimumCents !== undefined ||
+      statement.statementCents !== undefined)
+  ) {
+    const problem = statementProblem({ ...account, ...statement });
+    if (problem) return refuse(problem, account.name);
+  }
   let patch: Partial<Doc<"accounts">> = {};
   if (account.manual) {
     patch = await applyManualBalances(ctx, account, input, changes, warnings);
@@ -565,6 +580,13 @@ export async function recordBalanceHistory(
     // The same import path the Balance history dialog uses.
     await importBalancesForUser(ctx, { accountId, rows: changed });
     const writtenBy = writerStamp(ctx.agent);
+    const latest = await ctx.db
+      .query("balances")
+      .withIndex("by_accountId_and_date", (q) => q.eq("accountId", accountId))
+      .order("desc")
+      .first();
+    if (changed.some((row) => row.date === latest?.date))
+      await ctx.db.patch("accounts", accountId, { writtenBy });
     for (const row of changed) {
       const saved = await ctx.db
         .query("balances")
@@ -577,8 +599,6 @@ export async function recordBalanceHistory(
   }
   const after = await owned(ctx, accountId);
   const currentChanged = after.balanceCents !== account.balanceCents;
-  if (currentChanged)
-    await ctx.db.patch(accountId, { writtenBy: writerStamp(ctx.agent) });
   return {
     accountId,
     name: account.name,

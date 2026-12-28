@@ -1,4 +1,5 @@
 import type { Doc } from "../_generated/dataModel";
+import { advanceDate } from "./finance";
 import { matchesRecurringCriteria } from "./recurring";
 
 type Transaction = Pick<
@@ -45,28 +46,18 @@ const daysBetween = (a: string, b: string) =>
   (Date.parse(a) - Date.parse(b)) / 86400000;
 
 /** Always step from the original anchor: month ends and leap years do not drift. */
-function shiftPeriod(
-  anchor: string,
-  frequency: Frequency,
-  periods: number,
-  anchorDay?: number,
-) {
+function previousPeriod(anchor: string, frequency: Frequency, periods: number) {
   const date = new Date(`${anchor}T12:00:00Z`);
   if (frequency === "weekly" || frequency === "biweekly") {
     date.setUTCDate(
       date.getUTCDate() + periods * (frequency === "weekly" ? 7 : 14),
     );
   } else {
-    const day = anchorDay ?? date.getUTCDate();
-    date.setUTCDate(1);
-    date.setUTCMonth(
-      date.getUTCMonth() +
-        periods * { monthly: 1, quarterly: 3, yearly: 12 }[frequency],
-    );
-    const last = new Date(
-      Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0),
-    ).getUTCDate();
-    date.setUTCDate(Math.min(day, last));
+    const day = date.getUTCDate();
+    const months =
+      periods * { monthly: 1, quarterly: 3, yearly: 12 }[frequency];
+    date.setUTCMonth(date.getUTCMonth() + months + 1, 0);
+    date.setUTCDate(Math.min(day, date.getUTCDate()));
   }
   return date.toISOString().slice(0, 10);
 }
@@ -84,14 +75,19 @@ function pattern(rows: Transaction[], today: string) {
   // from the same merchant, without an unbounded pairwise search.
   for (const [anchorIndex, anchor] of rows.slice(0, 12).entries()) {
     for (const cadence of cadences) {
-      if (shiftPeriod(anchor.date, cadence.frequency, 2) < today) continue;
+      const first = advanceDate(anchor.date, cadence.frequency);
+      if (
+        advanceDate(first, cadence.frequency, Number(anchor.date.slice(-2))) <
+        today
+      )
+        continue;
       const matches = [anchor];
       let previousDate = anchor.date;
       let cursor = anchorIndex + 1;
       let missing = 0;
-      let slots = 1;
+      let observedSlots = 1;
       for (let period = -1; period >= -120; period--) {
-        const expected = shiftPeriod(anchor.date, cadence.frequency, period);
+        const expected = previousPeriod(anchor.date, cadence.frequency, period);
         if (
           expected < rows[rows.length - 1].date &&
           daysBetween(rows[rows.length - 1].date, expected) > cadence.tolerance
@@ -118,17 +114,17 @@ function pattern(rows: Transaction[], today: string) {
             closest = i;
         }
         const candidate = closest >= 0 ? rows[closest] : undefined;
-        slots++;
         if (!candidate) {
           if (++missing > 1) break;
           continue;
         }
         matches.push(candidate);
+        observedSlots = 1 - period;
         previousDate = candidate.date;
         cursor = closest + 1;
       }
       // A trailing failed slot is not a missing payment within the observed span.
-      const coverage = matches.length / Math.max(matches.length, slots - 1);
+      const coverage = matches.length / observedSlots;
       if (matches.length < cadence.minimum || coverage < 0.7) continue;
       const withinSpan = rows.filter(
         (row) =>
@@ -140,9 +136,9 @@ function pattern(rows: Transaction[], today: string) {
         .map((row) => Number(row.date.slice(8)))
         .sort((a, b) => a - b);
       const anchorDay = days[Math.floor(days.length / 2)];
-      let nextDate = shiftPeriod(anchor.date, cadence.frequency, 1, anchorDay);
+      let nextDate = advanceDate(anchor.date, cadence.frequency, anchorDay);
       for (let i = 2; nextDate < today && i <= 3; i++)
-        nextDate = shiftPeriod(anchor.date, cadence.frequency, i, anchorDay);
+        nextDate = advanceDate(nextDate, cadence.frequency, anchorDay);
       if (
         !best ||
         matches.length > best.rows.length ||
@@ -225,9 +221,12 @@ export function detectRecurringPatterns(
         accountId: latest.accountId,
         categoryId: latest.categoryId,
         amountCents: latest.amountCents,
-        amountToleranceCents: Math.max(
-          ...found.rows.map((row) =>
-            Math.abs(row.amountCents - latest.amountCents),
+        amountToleranceCents: Math.min(
+          Math.abs(latest.amountCents),
+          Math.max(
+            ...found.rows.map((row) =>
+              Math.abs(row.amountCents - latest.amountCents),
+            ),
           ),
         ),
         frequency: found.frequency,

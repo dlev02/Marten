@@ -2,7 +2,7 @@ import { automaticPaymentsForUser } from "./recurringPayments";
 import { ConvexError } from "convex/values";
 import { z } from "zod";
 import type { Doc, Id, TableNames } from "../_generated/dataModel";
-import { owned, date, type UserRead } from "./access";
+import { owned, date, text, type UserRead } from "./access";
 import {
   COMPACT_EXTRA_FIELDS,
   DEFAULT_PAGE_SIZE,
@@ -14,7 +14,6 @@ import {
   readRecurring,
   readRules,
   readTaxonomy,
-  saveAccountForUser,
 } from "../workspace";
 import {
   listTransactionsForUser,
@@ -48,7 +47,7 @@ import {
   saveTagForUser,
 } from "../settings";
 import { runForecast, type ForecastInputs } from "./forecast";
-import { normalize, recurringDates } from "./finance";
+import { normalize, advanceDate } from "./finance";
 import {
   createVerifiedRefs,
   flushMerchantCountDeltas,
@@ -89,6 +88,7 @@ export function agentData(value: unknown): unknown {
       "providerAccountId",
       "providerSecurityId",
       "providerTransactionId",
+      "cancelTransactionId",
       "cusip",
       "isin",
       "accessUrl",
@@ -177,14 +177,18 @@ const ISO_INSTANT =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 /** updatedSince accepts a calendar date (midnight UTC) or an ISO timestamp. */
 export function parseInstant(value: string) {
-  const ms = ISO_INSTANT.test(value)
-    ? Date.parse(value.length === 10 ? `${value}T00:00:00Z` : value)
-    : NaN;
-  if (!Number.isFinite(ms))
-    throw new ConvexError(
-      "updatedSince must be an ISO date such as 2026-09-27 or a timestamp such as 2026-09-27T14:00:00Z.",
-    );
-  return ms;
+  try {
+    date(value.slice(0, 10));
+    if (ISO_INSTANT.test(value) && value.slice(11, 13) !== "24") {
+      const ms = Date.parse(value);
+      if (Number.isFinite(ms)) return ms;
+    }
+  } catch (error) {
+    if (!(error instanceof ConvexError)) throw error;
+  }
+  throw new ConvexError(
+    "updatedSince must be an ISO date such as 2026-09-27 or a timestamp such as 2026-09-27T14:00:00Z.",
+  );
 }
 /** The categories named Uncategorized; none means nothing can match. */
 async function uncategorizedIds(ctx: UserRead) {
@@ -299,20 +303,25 @@ export function netWorthCents(accounts: Doc<"accounts">[]) {
 const NET_WORTH_RULE =
   "USD accounts that are open and not excludeNetWorth; credit and loan balances subtract.";
 
-export function returnAssumptionApplies(inputs: ForecastInputs) {
-  return inputs.investmentCents !== 0 || inputs.retirementCents !== 0;
-}
-export function forecastWarnings(inputs: ForecastInputs) {
+function forecastNotes(
+  inputs: ForecastInputs,
+  months: ReturnType<typeof runForecast>["months"],
+) {
+  const returnAssumptionApplies = months.some(
+    (row, index) =>
+      index < months.length - 1 &&
+      (row.investmentCents > 0 || row.retirementCents > 0),
+  );
   const warnings: string[] = [];
-  if (inputs.annualReturnPct !== 0 && !returnAssumptionApplies(inputs))
+  if (inputs.annualReturnPct !== 0 && !returnAssumptionApplies)
     warnings.push(
-      "annualReturnPct only compounds investmentCents and retirementCents, and both are 0, so the return assumption changes nothing. Move invested money into those fields if it should grow.",
+      "annualReturnPct only compounds investmentCents and retirementCents, and both are 0 at the start of every month, so the return assumption changes nothing. Move invested money into those fields if it should grow.",
     );
   if (inputs.monthlyIncomeCents === 0 && inputs.monthlySpendingCents === 0)
     warnings.push(
       "monthlyIncomeCents and monthlySpendingCents are both 0; the scenario models no cash flow before retirement.",
     );
-  return warnings;
+  return { returnAssumptionApplies, warnings };
 }
 
 async function profileFor(ctx: UserRead) {
@@ -332,7 +341,7 @@ function preferenceView(profile: Doc<"profiles">) {
     widgets: profile.widgets,
   };
 }
-async function nextOrder(rows: { order: number }[]) {
+function nextOrder(rows: { order: number }[]) {
   return rows.reduce((max, row) => Math.max(max, row.order), -1) + 1;
 }
 
@@ -419,8 +428,6 @@ export async function executeAgentRead(
             matchedBy: "statement text",
           })),
         ];
-        // Complete only if nothing was cut off: the merchant scan, the
-        // statement hits, and the page itself.
         const complete =
           scanned.length <= MERCHANT_SEARCH_SCAN &&
           statementRows.length <= STATEMENT_SEARCH_HITS &&
@@ -680,8 +687,7 @@ export async function executeAgentRead(
         modeled: true,
         interval: "annual",
         modeledMonths: months.length - 1,
-        returnAssumptionApplies: returnAssumptionApplies(inputs),
-        warnings: forecastWarnings(inputs),
+        ...forecastNotes(inputs, months),
         ...result,
       };
     }
@@ -732,7 +738,7 @@ const logoWriteSchema = agentToolSchemas.set_merchant_logo.extend({
 type TransactionPatch = NonNullable<
   ReturnType<(typeof agentToolSchemas)["update_transaction"]["parse"]>["patch"]
 >;
-function resolvePatch(ctx: UserRead, patch: TransactionPatch) {
+function resolvePatch<T extends TransactionPatch>(ctx: UserRead, patch: T) {
   const { categoryId, merchantId, tagIds, splits, ...annotations } = patch;
   return {
     ...annotations,
@@ -832,45 +838,11 @@ export async function executeAgentWrite(
       const args = agentToolSchemas[name].parse(input);
       const id = agentId(ctx, "accounts", args.id),
         before = await owned(ctx, id);
-      const {
-        name: accountName,
-        institution,
-        mask,
-        kind,
-        subtype,
-        balanceCents,
-        currency,
-        hidden,
-        excludeNetWorth,
-        closed,
-        availableCents,
-        limitCents,
-        statementCents,
-        minimumCents,
-        dueDate,
-        statementDate,
-        apy,
-      } = before;
-      await saveAccountForUser(ctx, {
-        id,
-        name: accountName,
-        institution,
-        mask,
-        kind,
-        subtype,
-        balanceCents,
-        currency,
-        hidden,
-        excludeNetWorth,
-        closed,
-        availableCents,
-        limitCents,
-        statementCents,
-        minimumCents,
-        dueDate,
-        statementDate,
-        apy,
+      if (args.patch.name !== undefined)
+        args.patch.name = text(args.patch.name);
+      await ctx.db.patch("accounts", id, {
         ...args.patch,
+        updatedAt: Date.now(),
       });
       return { before, after: await owned(ctx, id) };
     }
@@ -958,13 +930,13 @@ export async function executeAgentWrite(
         .query("categories")
         .withIndex("by_userId", (q) => q.eq("userId", ctx.userId))
         .take(501);
-      if (categories.length > 500)
+      if (categories.length >= 500)
         throw new ConvexError("A workspace can have up to 500 categories.");
       const id = await saveCategoryForUser(ctx, {
         groupId: agentId(ctx, "groups", args.groupId),
         name: args.name,
         emoji: args.emoji ?? "🏷️",
-        order: await nextOrder(categories),
+        order: nextOrder(categories),
         enabled: true,
       });
       return { created: await owned(ctx, id) };
@@ -1023,7 +995,7 @@ export async function executeAgentWrite(
       const id = await saveTagForUser(ctx, {
         name: args.name,
         color: args.color ?? "#64748b",
-        order: await nextOrder(tags),
+        order: nextOrder(tags),
       });
       return { created: await owned(ctx, id) };
     }
@@ -1049,7 +1021,6 @@ export async function executeAgentWrite(
         .withIndex("by_userId_and_order", (q) => q.eq("userId", ctx.userId))
         .order("desc")
         .first();
-      const { merchantId, categoryId, tagIds, splits, ...flags } = args.actions;
       const saved = await saveRuleForUser(ctx, {
         id,
         name: args.name,
@@ -1063,26 +1034,7 @@ export async function executeAgentWrite(
                 ? agentId(ctx, "categories", condition.value)
                 : condition.value,
         })),
-        actions: {
-          ...flags,
-          ...(merchantId
-            ? { merchantId: agentId(ctx, "merchants", merchantId) }
-            : {}),
-          ...(categoryId
-            ? { categoryId: agentId(ctx, "categories", categoryId) }
-            : {}),
-          ...(tagIds
-            ? { tagIds: tagIds.map((tag) => agentId(ctx, "tags", tag)) }
-            : {}),
-          ...(splits
-            ? {
-                splits: splits.map((split) => ({
-                  ...split,
-                  categoryId: agentId(ctx, "categories", split.categoryId),
-                })),
-              }
-            : {}),
-        },
+        actions: resolvePatch(ctx, args.actions),
         enabled: args.enabled ?? before?.enabled ?? true,
         order: before?.order ?? (lastRule ? lastRule.order + 1 : 0),
       });
@@ -1098,10 +1050,7 @@ export async function executeAgentWrite(
         ctx,
         args.ids.map((value) => agentId(ctx, "rules", value)),
       );
-      const rules = await ctx.db
-        .query("rules")
-        .withIndex("by_userId_and_order", (q) => q.eq("userId", ctx.userId))
-        .take(201);
+      const rules = await readRules(ctx);
       return {
         rules: rules.map(({ _id, name: ruleName, order, enabled }) => ({
           _id,
@@ -1148,32 +1097,21 @@ export async function executeAgentWrite(
     case "set_recurring_paid": {
       const args = agentToolSchemas[name].parse(input);
       const recurringId = agentId(ctx, "recurring", args.recurringId);
-      const recurring = await owned(ctx, recurringId);
-      const upcoming = recurringDates(
-        recurring.nextDate,
-        recurring.frequency,
-        recurring.nextDate,
-        "9999-12-31",
-      ).slice(0, 4);
-      if (!upcoming.includes(args.date) && upcoming.length === 4) {
-        const later = recurringDates(
-          recurring.nextDate,
-          recurring.frequency,
-          args.date,
-          args.date,
-        );
-        if (!later.includes(args.date))
-          throw new ConvexError(
+      const previous = await setRecurringPaidForUser(
+        ctx,
+        { ...args, recurringId },
+        (recurring) => {
+          const upcoming = [recurring.nextDate];
+          const anchor = Number(recurring.nextDate.slice(-2));
+          for (let i = 1; i < 4; i++)
+            upcoming.push(
+              advanceDate(upcoming[i - 1], recurring.frequency, anchor),
+            );
+          return new ConvexError(
             `${args.date} is not an occurrence of this ${recurring.frequency} schedule. Occurrences start at nextDate ${recurring.nextDate}: ${upcoming.join(", ")}, and so on. nextDate is the anchor the series repeats from, so to track ${args.date} set nextDate to it with update_recurring; later occurrences keep repeating from there and posted transactions on those dates match automatically.`,
           );
-      }
-      const previous = await ctx.db
-        .query("recurringPayments")
-        .withIndex("by_recurringId_and_date", (q) =>
-          q.eq("recurringId", recurringId).eq("date", args.date),
-        )
-        .unique();
-      await setRecurringPaidForUser(ctx, { ...args, recurringId });
+        },
+      );
       return {
         recurringId,
         date: args.date,
@@ -1192,8 +1130,7 @@ export async function executeAgentWrite(
       return {
         before,
         after: await owned(ctx, saved._id),
-        returnAssumptionApplies: returnAssumptionApplies(args.inputs),
-        warnings: forecastWarnings(args.inputs),
+        ...forecastNotes(args.inputs, saved.modeled.months),
       };
     }
     case "create_account":

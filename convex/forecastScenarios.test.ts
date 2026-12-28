@@ -102,6 +102,11 @@ describe("independent forecast scenario checks", () => {
       expect(stressed.cumulativeShortfallCents).toBeGreaterThanOrEqual(
         baseline.cumulativeShortfallCents,
       );
+      expect(
+        stressed.endAssetsCents - stressed.cumulativeShortfallCents,
+      ).toBeLessThan(
+        baseline.endAssetsCents - baseline.cumulativeShortfallCents,
+      );
       stressed.months.slice(1).forEach((row, index) => {
         expect(row.assetsCents - stressed.months[index].assetsCents).toBe(
           row.growthCents +

@@ -158,15 +158,12 @@ export async function automaticPaymentsForUser(
 }
 
 /** Explicit paid and unpaid choices always override inferred payment status. */
-export function mergePaymentStatus<T extends PaymentStatus>(
-  automatic: T[],
+export function mergePaymentStatus(
+  automatic: PaymentStatus[],
   manual: PaymentStatus[],
 ): PaymentStatus[] {
   const statuses = new Map(
-    automatic.map((row) => [
-      `${row.recurringId}:${row.date}`,
-      row as PaymentStatus,
-    ]),
+    automatic.map((row) => [`${row.recurringId}:${row.date}`, row]),
   );
   for (const row of manual) statuses.set(`${row.recurringId}:${row.date}`, row);
   return [...statuses.values()];

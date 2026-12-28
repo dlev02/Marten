@@ -29,8 +29,9 @@ export async function saveForecastForUser(
   },
 ) {
   const name = text(args.name, 80);
+  let modeled;
   try {
-    runForecast(args.inputs);
+    modeled = runForecast(args.inputs);
   } catch (error) {
     throw new ConvexError(
       error instanceof Error ? error.message : "Review forecast assumptions.",
@@ -49,7 +50,7 @@ export async function saveForecastForUser(
       revision,
       updatedAt: Date.now(),
     });
-    return { _id: args.id, revision };
+    return { _id: args.id, revision, modeled };
   }
   const rows = await ctx.db
     .query("forecastScenarios")
@@ -64,7 +65,7 @@ export async function saveForecastForUser(
     createdAt: Date.now(),
     updatedAt: Date.now(),
   });
-  return { _id, revision: 1 };
+  return { _id, revision: 1, modeled };
 }
 export const save = userMutation({
   args: {
@@ -73,7 +74,10 @@ export const save = userMutation({
     name: v.string(),
     inputs: forecastInputs,
   },
-  handler: saveForecastForUser,
+  handler: async (ctx, args) => {
+    const { _id, revision } = await saveForecastForUser(ctx, args);
+    return { _id, revision };
+  },
 });
 
 export const remove = userMutation({
@@ -204,11 +208,21 @@ export async function forecastBaselineForUser(
     accountRows
       .filter((a) => a.bucket === bucket && a.currency === "USD")
       .reduce((total, a) => total + a.balanceCents, 0);
-  const excludedDebtCents = accountRows
-    .filter(
-      (a) => a.currency === "USD" && (a.kind === "credit" || a.kind === "loan"),
+  let excludedDebtCents = 0,
+    excludedAssetCents = 0;
+  for (const account of accounts) {
+    if (
+      account.currency !== "USD" ||
+      account.closed ||
+      account.hidden ||
+      account.excludeNetWorth
     )
-    .reduce((total, a) => total + a.balanceCents, 0);
+      continue;
+    if (account.kind === "credit" || account.kind === "loan")
+      excludedDebtCents += account.balanceCents;
+    else if (account.kind === "asset" || account.balanceCents < 0)
+      excludedAssetCents += account.balanceCents;
+  }
   const averagingMonths = activeMonths.size;
   const monthlyIncomeCents = Math.max(
       0,
@@ -261,7 +275,7 @@ export async function forecastBaselineForUser(
     warnings.push(
       "More than 12,000 transactions fall in the baseline window. Income and spending estimates are unavailable; enter them manually.",
     );
-  if (activeMonths.size < 12)
+  else if (activeMonths.size < 12)
     warnings.push(
       `Only ${activeMonths.size} of 12 months contain included income or expense entries. This does not establish complete bank coverage.`,
     );
@@ -269,19 +283,19 @@ export async function forecastBaselineForUser(
     inputs,
     accounts: accountRows,
     excludedDebtCents,
-    excludedAssetCents: sum("excluded") - excludedDebtCents,
+    excludedAssetCents,
     needsManualIncomeSpending: !complete || averagingMonths === 0,
     history: {
       from,
       to,
       complete,
       monthsInWindow: 12,
-      observedMonths: activeMonths.size,
-      averagingMonths,
-      transactionCount: transactions.length,
-      countedEntries,
-      incomeCents,
-      spendingCents,
+      observedMonths: complete ? activeMonths.size : null,
+      averagingMonths: complete ? averagingMonths : null,
+      transactionCount: complete ? transactions.length : null,
+      countedEntries: complete ? countedEntries : null,
+      incomeCents: complete ? incomeCents : null,
+      spendingCents: complete ? spendingCents : null,
     },
     warnings,
   };
