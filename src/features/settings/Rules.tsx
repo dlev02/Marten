@@ -376,6 +376,7 @@ function RuleEditor({
     // A merchant name typed into the picker is created when the rule is saved,
     // so cancelling never leaves an empty merchant behind.
     [newMerchant, setNewMerchant] = useState(""),
+    [creatingMerchant, setCreatingMerchant] = useState(false),
     [on, setOn] = useState<Record<ActionKey, boolean>>({
       merchant: !!rule?.actions.merchantId,
       category: !!rule?.actions.categoryId,
@@ -509,6 +510,7 @@ function RuleEditor({
       existing?._id ?? (await saveMerchant({ name: typed, color: "#64748b" }));
     updateActions({ merchantId });
     setNewMerchant("");
+    setCreatingMerchant(false);
     return merchantId;
   }
   async function saveRule() {
@@ -743,6 +745,7 @@ function RuleEditor({
                     onChange={(value) => {
                       if (value === "new") return;
                       setNewMerchant("");
+                      setCreatingMerchant(false);
                       updateActions({
                         merchantId: value
                           ? (value as Id<"merchants">)
@@ -751,8 +754,8 @@ function RuleEditor({
                     }}
                     onCreate={(search) => {
                       const trimmed = search.trim();
-                      if (!trimmed) return;
                       setNewMerchant(trimmed);
+                      setCreatingMerchant(!trimmed);
                       updateActions({ merchantId: undefined });
                     }}
                     createLabel="Create merchant"
@@ -763,6 +766,17 @@ function RuleEditor({
                       ...merchantOptions(data),
                     ]}
                   />
+                  {creatingMerchant && (
+                    <input
+                      aria-label="New merchant name"
+                      maxLength={120}
+                      autoFocus
+                      value={newMerchant}
+                      onChange={(event) => setNewMerchant(event.target.value)}
+                      placeholder="Enter a new merchant"
+                      required
+                    />
+                  )}
                 </ActionRow>
                 <ActionRow
                   label="Update category"

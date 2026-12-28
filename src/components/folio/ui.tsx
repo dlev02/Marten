@@ -380,12 +380,13 @@ export function Picker({
   }, [open, options, search]);
   const visible = filtered.slice(0, limit);
   const trimmedSearch = search.trim();
+  const normalizedSearch = trimmedSearch.replace(/\s+/g, " ").toLocaleLowerCase();
   const hasExactMatch =
-    !!trimmedSearch &&
+    !!normalizedSearch &&
     options.some(
       (o) =>
-        o.label.trim().toLocaleLowerCase() ===
-        trimmedSearch.toLocaleLowerCase(),
+        o.label.trim().replace(/\s+/g, " ").toLocaleLowerCase() ===
+        normalizedSearch,
     );
   const showCreate = !!onCreate && !hasExactMatch;
   return (
