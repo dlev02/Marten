@@ -51,13 +51,11 @@ export function addCalendarDays(date: string, days: number) {
 export function dueReminders({
   schedules,
   accounts,
-  paid,
   timing,
   now,
 }: {
   schedules: Doc<"recurring">[];
   accounts: Doc<"accounts">[];
-  paid: Set<string>;
   timing: ReminderTiming;
   now: number;
 }): DueReminder[] {
@@ -83,7 +81,6 @@ export function dueReminders({
       local.date,
       through,
     )) {
-      if (paid.has(`${schedule._id}:${date}`)) continue;
       result.push({
         occurrenceKey: `recurring:${schedule._id}:${date}`,
         dueDate: date,

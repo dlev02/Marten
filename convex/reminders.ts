@@ -272,7 +272,6 @@ async function collectUnclaimedDue(
   const candidates = dueReminders({
     accounts,
     schedules,
-    paid: new Set(),
     timing,
     now,
   });

@@ -535,6 +535,8 @@ async function validateRule(
     text(c.value, RULE_LIMITS.conditionText);
     if (c.field === "amount" && !Number.isFinite(Number(c.value)))
       throw new ConvexError("Enter a valid rule amount.");
+    if (c.field === "amount" && c.operator === "contains")
+      throw new ConvexError("Choose a valid comparison for amounts.");
     if (c.field !== "amount" && ["greater", "less"].includes(c.operator))
       throw new ConvexError("This comparison is only supported for amounts.");
     if (c.field === "account" || c.field === "category") {

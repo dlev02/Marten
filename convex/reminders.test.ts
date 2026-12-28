@@ -511,7 +511,6 @@ describe("local calendar boundaries", () => {
       dueReminders({
         accounts: [account],
         schedules: [schedule],
-        paid: new Set(),
         timing: defaultReminderPreferences,
         now,
       }),
@@ -520,7 +519,6 @@ describe("local calendar boundaries", () => {
       dueReminders({
         accounts: [{ ...account, statementCents: 0 }],
         schedules: [schedule],
-        paid: new Set(),
         timing: defaultReminderPreferences,
         now,
       }),

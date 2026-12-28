@@ -415,7 +415,6 @@ describe("record_account_snapshot", () => {
     const reminders = dueReminders({
       schedules: [],
       accounts: [card],
-      paid: new Set(),
       timing: defaultReminderPreferences,
       now,
     });
